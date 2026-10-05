@@ -1,6 +1,6 @@
 # BUG-017: Cart page line-item thumbnail image broken
 
-**Status:** `open`
+**Status:** `fixed`
 **Reported:** 2026-10-04
 **Severity:** `medium`
 **Area:** frontend, cart, media
@@ -43,7 +43,7 @@ backend/src/cart/*.spec.ts        — update mocks; add test that a cloud URL is
 
 ## Completion Report
 
-> _Fill in after fix is deployed._
+> _Fixed in `f778a8a`: `CartService` resolves thumbnails through `StorageProvider.getUrl()` instead of hand-building `/uploads/` URLs. Deployed 2026-10-05 and verified live by the owner._
 
 ---
 
@@ -52,3 +52,4 @@ backend/src/cart/*.spec.ts        — update mocks; add test that a cloud URL is
 | Date | Status | Note |
 |------|--------|------|
 | 2026-10-04 | open | Initial report during live Stripe checkout testing |
+| 2026-10-05 | fixed | Deployed; owner confirmed thumbnails render in the cart |

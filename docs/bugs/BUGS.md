@@ -10,9 +10,7 @@ Known bugs, planned fixes, and fix history. One file per bug under `docs/bugs/`.
 
 ## Open
 
-| ID | Severity | Area | Description |
-|----|----------|------|-------------|
-| [BUG-017](BUG-017-cart-line-item-thumbnail-broken.md) | medium | frontend, cart, media | Cart page line-item thumbnail image broken on live site (possibly related to `image` 400) |
+_None_
 
 ## In Dev
 
@@ -26,6 +24,7 @@ Known bugs, planned fixes, and fix history. One file per bug under `docs/bugs/`.
 | ID | Severity | Area | Description |
 |----|----------|------|-------------|
 | [BUG-020](BUG-020-internal-links-wrong-public-routes.md) | high | editor, widgets, email, routing | Internal links used wrong routes (`/products/…` instead of `/shop/…`) — central route config (`lib/routes.config.mjs`) + helpers, all generators migrated, legacy-segment redirects, guard tests |
+| [BUG-017](BUG-017-cart-line-item-thumbnail-broken.md) | medium | frontend, cart, media | Cart thumbnails broken on cloud storage — cart built `/uploads/…` URLs by hand; now resolved via `StorageProvider.getUrl()` |
 | [BUG-016](BUG-016-email-case-sensitivity.md) | high | auth, backend | Email case-sensitive at all auth entry points — `.toLowerCase()` added to register, login, adminLogin, resendVerification, forgotPassword, Resend webhook |
 | [BUG-015](BUG-015-verify-email-link-404.md) | critical | auth, email | Verify-email link in registration email returns 404 — URL was `/verify-email` instead of `/auth/verify-email`; approval email also linked to `/login` instead of `/auth/login` |
 | [BUG-014](BUG-014-favicon-not-applied-from-settings.md) | medium | frontend, settings | Favicon set in Site Identity has no effect — `app/favicon.ico` auto-injection overrides dynamic icon; fixed by moving to `public/` + `generateMetadata()` with mime type |
