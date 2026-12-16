@@ -484,6 +484,31 @@ Caddy automatically gets Let's Encrypt certificates.
 - Cloudflare provides free SSL
 - Also provides DDoS protection and caching
 
+## Domain Aliasing (Secondary Domains)
+
+*Added 2026-07-13 — backfilling original design intent that predates this document's last revision. Built across Phase 8 (`docs/phases/PHASE_8_COMPLETION_REPORT.md` — data model, DNS verification, backstage CRUD) and Phase 17 (`docs/phases/PHASE_17_PLAN.md` — routing logic). See PRD 04 § Domain Aliasing Architecture for the technical mechanism.*
+
+### Why this exists
+
+Single-tenant-per-installation (see Master PRD § Key Decisions) doesn't mean single-*domain*. A site owner frequently owns more than one domain — commonly a personal/vanity domain alongside the primary site domain — and wants visitors of a secondary domain routed into a specific section of the one CMS instance, without standing up a second deployment. Domain Aliasing lets the owner register any number of secondary domains and mount each onto an internal route of the primary site, entirely from the backstage.
+
+### Capabilities
+
+- **Mount-point routing**: a secondary domain is bound to one internal path (e.g. `secondary.com` → `/author`). Sub-paths flow through automatically — `secondary.com/bio` resolves to `/author/bio` on the primary site — so the alias behaves as a scoped micro-site rooted at that path, not a single-URL redirect.
+- **Ownership verification**: a DNS TXT record challenge (`_aecms-verify.<domain>`) proves control of the domain before an alias can be activated.
+- **Two routing modes**:
+  - **Redirect** (implemented, live) — a 301 sends the visitor's browser to the primary domain; the address bar changes.
+  - **Transparent proxy** (partially implemented; see PRD 04 and FR-018) — content is served under the secondary domain without changing the address bar, via a same-server rewrite. This is the more technically involved mode — see PRD 04 for the caveats (absolute links, canonical URLs, TLS coverage).
+- **Path-specific overrides** (planned — FR-018) — beyond the domain's single default mount point, an owner will be able to map an individual sub-path on the secondary domain to an entirely unrelated part of the primary site's content tree (e.g. `secondary.com/reviews` → `primary.com/fantasy/reviews`, independent of that domain's default `/author` mount point).
+
+### Explicitly not multi-tenancy
+
+This feature routes multiple *domains* to one *single-tenant installation* — it does not create isolated tenants, separate databases, or separate content trees. It is the inverse of multi-tenancy: many entry points, one site. This is consistent with the Master PRD's explicit rejection of multi-tenancy as a project goal.
+
+### Current status
+
+Redirect mode is live and in production use (`fantasyvreality.com` is the primary domain; at least one secondary domain aliases to it). Path-specific overrides and transparent proxy mode are specified in FR-018 (not yet built).
+
 ## Performance Optimization for Free Tier
 
 ### Database

@@ -1178,3 +1178,32 @@ After Phase 10A migration:
 Both are topologically identical. `Article.featured_image_id` (direct FK) is removed — the junction table is the sole source of truth for both content types.
 
 Pages will get a `page_media` junction table when the Page Builder phase is designed.
+
+## Domain Aliasing Architecture (Phase 8, Phase 17)
+
+*Added 2026-07-13. See PRD 06 § Domain Aliasing for product intent; `docs/phases/PHASE_8_COMPLETION_REPORT.md` and `docs/phases/PHASE_17_PLAN.md` for build history; FR-018 for planned extensions.*
+
+### Data model
+
+`DomainAlias` (one row per secondary domain): `domain` (unique), `target_route` (single internal path — the mount point), `alias_type` (`'redirect' | 'proxy'`), `is_active`, `verification_token` / `verified_at` (DNS TXT ownership proof), `owner_id`.
+
+### Routing mechanism
+
+Routing is resolved entirely in Next.js middleware (`frontend/middleware.ts`), not in the backend router. On every request:
+
+1. Middleware reads the `Host` header and compares it against the primary domain (`NEXT_PUBLIC_BASE_DOMAIN`). Requests to the primary domain, `localhost`, or Codespaces hosts pass through untouched.
+2. For any other host, middleware checks a routing table cached from the backend's unauthenticated `GET /domain-routing` endpoint (active + verified aliases only; 5-minute TTL).
+3. If the host matches an alias, the incoming path is appended to `target_route` (mount-point semantics — see PRD 06): `targetPath = target_route + incomingPath`.
+4. `alias_type` decides the response:
+   - `'redirect'` → `NextResponse.redirect()`, 301, to `https://<primaryDomain><targetPath>`.
+   - `'proxy'` → `NextResponse.rewrite()` to the primary domain with `targetPath`; the browser's address bar is untouched.
+
+This makes alias routing a purely frontend/edge concern — the backend only ever sees requests for its own domain's routes; it has no awareness that a request originated via an alias.
+
+### Known constraint: mount-point scoping under proxy mode
+
+Because a request under an active alias is *always* rewritten with `target_route` prepended, any path outside the CMS content subtree rooted at `target_route` — application routes like `/shop`, `/cart`, `/auth/login`, `/api-proxy/*` — would today also get incorrectly prefixed and fail to resolve. In `redirect` mode this is invisible (the visitor leaves the alias domain immediately, before any such navigation occurs). In `proxy` mode, where the visitor stays on the alias domain and continues to navigate/interact client-side, this becomes a real correctness gap: client-side `<Link>` navigation and same-origin API calls made while browsing under an alias both re-enter this same middleware, so anything not covered by the mount point or an explicit override is at risk of resolving incorrectly rather than working transparently. FR-018 addresses this (reserved top-level application routes bypass the mount-point rewrite entirely) as a prerequisite for proxy mode being practically usable.
+
+### Verification and CRUD
+
+`backend/src/domain-aliases/` — `DomainAliasesService` (CRUD, DNS TXT verification via Node's `dns.resolveTxt`), `DomainAliasesController` (authenticated backstage CRUD, gated by the `domain.manage` capability), `DomainRoutingController` (unauthenticated `GET /domain-routing`, consumed only by the Next.js middleware — the data returned, active public URL mappings, is not sensitive).
