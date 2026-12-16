@@ -14,6 +14,7 @@ import { MediaGalleryField } from '@/components/widgets';
 import type { GalleryEntry } from '@/components/widgets';
 import { TagField } from '@/components/admin/TagField';
 import adminApi from '@/lib/adminApi';
+import { useHasCap } from '@/lib/backstageCaps';
 import { getErrorMessage } from '@/lib/api';
 import type { MediaItem } from '@/types';
 
@@ -57,6 +58,7 @@ export function ArticleForm({ articleId, initialData, onSaved }: ArticleFormProp
   const [tags, setTags] = useState<Tag[]>(() => initialData?.tags ?? []);
   const [isDirtyExtra, setIsDirtyExtra] = useState(false);
   const [saved, setSaved] = useState(false);
+  const canPublish = useHasCap()('article.publish');
 
   const {
     register,
@@ -214,9 +216,14 @@ export function ArticleForm({ articleId, initialData, onSaved }: ArticleFormProp
                   className="w-full px-3 py-2 border border-foreground/20 rounded-lg bg-background focus:outline-none focus:ring-2 focus:ring-foreground/20"
                 >
                   <option value="draft">Draft</option>
-                  <option value="published">Published</option>
+                  <option value="published" disabled={!canPublish}>Published</option>
                   <option value="archived">Archived</option>
                 </select>
+                {!canPublish && (
+                  <p className="text-xs text-foreground/60 mt-1">
+                    Publishing, or changing a published article, needs the publish capability.
+                  </p>
+                )}
               </div>
 
               <div>

@@ -94,7 +94,7 @@ export async function generateMetadata({ params }): Promise<Metadata> {
 
 ### Canonical URLs
 
-Inject `<link rel="canonical">` on every page pointing to the primary domain. Critical for the domain alias setup — if `wccollier.com` aliases to `fantasyvreality.com`, the canonical must declare `fantasyvreality.com` (or whichever is primary) to prevent duplicate content signals.
+Inject `<link rel="canonical">` on every page pointing to the primary domain. Critical for the domain alias setup (see PRD 06 § Domain Aliasing) — if `wccollier.com` aliases to `fantasyvreality.com`, the canonical must declare `fantasyvreality.com` (or whichever is primary) to prevent duplicate content signals.
 
 Add `seo.canonical_domain` ISM key so the owner can declare the primary domain explicitly.
 

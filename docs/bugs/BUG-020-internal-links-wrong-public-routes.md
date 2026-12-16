@@ -1,6 +1,6 @@
 # BUG-020: Auto-generated internal links use wrong public routes
 
-**Status:** `in-dev`
+**Status:** `fixed`
 **Reported:** 2026-10-05
 **Severity:** `high`
 **Area:** editor, widgets, email, routing
@@ -46,7 +46,7 @@ Renaming a segment later: change `routes.config.mjs` (+ backend mirror), rename 
 
 ## Completion Report
 
-> _Implemented 2026-10-05; awaiting deploy. Replaced hand-written links in ~25 frontend files (cards, embeds, cart, account, header/footer, SEO/JSON-LD/sitemap/RSS, link dialog) and the 4 subscriber-email URLs. API-call paths (`/products/...` backend endpoints) are a separate namespace and unchanged. The dead legacy `app/(site)/latest/` pages (unreachable behind the redirect) were left untouched._
+> _Implemented, deployed and verified live by the owner 2026-10-05 (commit `7b064ba`, deploy run 37254759985). Replaced hand-written links in ~25 frontend files (cards, embeds, cart, account, header/footer, SEO/JSON-LD/sitemap/RSS, link dialog) and the 4 subscriber-email URLs. API-call paths (`/products/...` backend endpoints) are a separate namespace and unchanged. The dead legacy `app/(site)/latest/` pages (unreachable behind the redirect) were left untouched._
 
 ---
 
@@ -56,3 +56,4 @@ Renaming a segment later: change `routes.config.mjs` (+ backend mirror), rename 
 |------|--------|------|
 | 2026-10-05 | open | Reported from live testing; full link-generator audit recorded; fix pending owner decision |
 | 2026-10-05 | in-dev | Owner approved items 1-4; implemented, awaiting deploy |
+| 2026-10-05 | fixed | Deployed; legacy redirects verified (308); owner confirmed fix live |

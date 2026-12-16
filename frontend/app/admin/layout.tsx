@@ -29,6 +29,8 @@ import {
 import { getAdminAccessToken, clearAdminSession } from '@/lib/api';
 import adminApi from '@/lib/adminApi';
 import { useBackstageActivity } from '@/hooks/useBackstageActivity';
+import { canOpen } from '@/lib/adminPanels';
+import { BackstageCapsContext } from '@/lib/backstageCaps';
 
 interface AdminUser {
   id: string;
@@ -38,33 +40,25 @@ interface AdminUser {
   role: string;
 }
 
-const CONFIGURE_CAPS = [
-  'system.configure.general',
-  'system.configure.email',
-  'system.configure.payments',
-  'system.configure.storage',
-  'broadcast.config',
-] as const;
-
-const navItems: { href: string; label: string; icon: React.ElementType; requiredCap?: string | readonly string[] }[] = [
+const navItems: { href: string; label: string; icon: React.ElementType }[] = [
   { href: '/admin', label: 'Dashboard', icon: LayoutDashboard },
   { href: '/admin/products', label: 'Products', icon: Package },
   { href: '/admin/articles', label: 'Articles', icon: FileText },
-  { href: '/admin/tags', label: 'Tags', icon: Tag, requiredCap: 'tag.edit' },
+  { href: '/admin/tags', label: 'Tags', icon: Tag },
   { href: '/admin/pages', label: 'Pages', icon: LayoutTemplate },
-  { href: '/admin/mul-converter', label: 'Mul Converter', icon: Wand2, requiredCap: 'mul.convert' },
-  { href: '/admin/media', label: 'Media', icon: Images, requiredCap: 'media.upload' },
+  { href: '/admin/mul-converter', label: 'Mul Converter', icon: Wand2 },
+  { href: '/admin/media', label: 'Media', icon: Images },
   { href: '/admin/orders', label: 'Orders', icon: ShoppingCart },
-  { href: '/admin/shop-config', label: 'Shop Config', icon: Store, requiredCap: 'shop.configure' },
-  { href: '/admin/tax-report', label: 'Tax Report', icon: Receipt, requiredCap: 'shop.configure' },
-  { href: '/admin/users', label: 'Users', icon: Users, requiredCap: 'user.assign_role' },
-  { href: '/admin/roles', label: 'Roles', icon: Shield, requiredCap: 'role.manage' },
-  { href: '/admin/registrations', label: 'Registrations', icon: UserCheck, requiredCap: 'registration.approve' },
-  { href: '/admin/broadcasts', label: 'Broadcasts', icon: Mail, requiredCap: 'broadcast.send' },
-  { href: '/admin/audit-log', label: 'Audit Log', icon: ClipboardList, requiredCap: 'system.view_audit' },
-  { href: '/admin/domains', label: 'Domains', icon: Globe, requiredCap: 'domain.manage' },
-  { href: '/admin/settings/appearance', label: 'Appearance', icon: Paintbrush, requiredCap: 'system.appearance' },
-  { href: '/admin/settings', label: 'Settings', icon: Settings, requiredCap: CONFIGURE_CAPS },
+  { href: '/admin/shop-config', label: 'Shop Config', icon: Store },
+  { href: '/admin/tax-report', label: 'Tax Report', icon: Receipt },
+  { href: '/admin/users', label: 'Users', icon: Users },
+  { href: '/admin/roles', label: 'Roles', icon: Shield },
+  { href: '/admin/registrations', label: 'Registrations', icon: UserCheck },
+  { href: '/admin/broadcasts', label: 'Broadcasts', icon: Mail },
+  { href: '/admin/audit-log', label: 'Audit Log', icon: ClipboardList },
+  { href: '/admin/domains', label: 'Domains', icon: Globe },
+  { href: '/admin/settings/appearance', label: 'Appearance', icon: Paintbrush },
+  { href: '/admin/settings', label: 'Settings', icon: Settings },
 ];
 
 export default function AdminLayout({ children }: { children: React.ReactNode }) {
@@ -203,11 +197,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
 
             <nav className="flex-1 p-4 space-y-1 overflow-y-auto">
               {navItems
-                .filter(item => {
-                  if (!item.requiredCap) return true;
-                  const caps = Array.isArray(item.requiredCap) ? item.requiredCap : [item.requiredCap];
-                  return caps.some(c => userCaps.includes(c));
-                })
+                .filter(item => canOpen(item.href, userCaps))
                 .map(item => {
                   const Icon = item.icon;
                   const isActive = pathname === item.href;
@@ -275,7 +265,13 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
         )}
 
         <main className="flex-1 min-h-screen lg:min-h-0">
-          {children}
+          <BackstageCapsContext.Provider value={userCaps}>
+            {canOpen(pathname ?? '/admin', userCaps) ? (
+              children
+            ) : (
+              <p className="p-8 text-foreground/60">You don&apos;t have access to this panel.</p>
+            )}
+          </BackstageCapsContext.Provider>
         </main>
       </div>
     </div>

@@ -25,6 +25,7 @@ export const CAPABILITY_DEFINITIONS: CapabilityDefinition[] = [
   { name: 'page.delete',         category: 'content',   scope: 'backstage', description: 'Delete pages' },
   { name: 'media.upload',        category: 'content',   scope: 'backstage', description: 'Upload media files' },
   { name: 'media.delete',        category: 'content',   scope: 'backstage', description: 'Delete media files' },
+  { name: 'media.manage',        category: 'content',   scope: 'backstage', description: 'Bulk-delete media files and replace file content' },
   // Ecommerce
   { name: 'product.create',      category: 'ecommerce', scope: 'backstage', description: 'Create products' },
   { name: 'product.edit.own',    category: 'ecommerce', scope: 'backstage', description: 'Edit own products' },
@@ -41,10 +42,10 @@ export const CAPABILITY_DEFINITIONS: CapabilityDefinition[] = [
   { name: 'user.assign_role',    category: 'users',     scope: 'backstage', description: 'Assign user roles' },
   { name: 'user.assign_capability', category: 'users',  scope: 'backstage', description: 'Assign capabilities to users' },
   // Comments & Reviews
-  { name: 'comment.view.all',    category: 'content',   scope: 'backstage', description: 'View all comments' },
-  { name: 'comment.moderate',    category: 'content',   scope: 'backstage', description: 'Moderate comments' },
-  { name: 'comment.delete',      category: 'content',   scope: 'backstage', description: 'Delete any comment' },
-  { name: 'review.moderate',     category: 'ecommerce', scope: 'backstage', description: 'Moderate reviews' },
+  { name: 'comment.view.all',    category: 'content',   scope: 'customer', description: 'View all comments' },
+  { name: 'comment.moderate',    category: 'content',   scope: 'customer', description: 'Moderate comments' },
+  { name: 'comment.delete',      category: 'content',   scope: 'customer', description: 'Delete any comment' },
+  { name: 'review.moderate',     category: 'ecommerce', scope: 'customer', description: 'Moderate reviews' },
   // System — granular configure atoms
   { name: 'system.configure.general',  category: 'system', scope: 'backstage', description: 'Edit General and Site Identity settings' },
   { name: 'system.configure.email',    category: 'system', scope: 'backstage', description: 'Edit SMTP / email settings and send test emails' },
@@ -82,8 +83,18 @@ export const CAPABILITY_DEFINITIONS: CapabilityDefinition[] = [
   { name: 'review.product',      category: 'ecommerce', scope: 'customer',  description: 'Post a review on a product' },
   { name: 'comment.edit.own',    category: 'content',   scope: 'customer',  description: 'Edit own comments' },
   { name: 'comment.delete.own',  category: 'content',   scope: 'customer',  description: 'Delete own comments' },
+  { name: 'comment.edit.any',    category: 'content',   scope: 'customer',  description: 'Edit other users\' comments and reviews' },
   { name: 'checkout.guest',      category: 'ecommerce', scope: 'customer',  description: 'Checkout without an account' },
   { name: 'purchase.physical',   category: 'ecommerce', scope: 'customer',  description: 'Purchase physical products' },
   { name: 'purchase.digital',    category: 'ecommerce', scope: 'customer',  description: 'Purchase digital products' },
   { name: 'purchase.service',    category: 'ecommerce', scope: 'customer',  description: 'Purchase service products' },
 ];
+
+const CUSTOMER_CAPABILITIES = new Set(
+  CAPABILITY_DEFINITIONS.filter((c) => c.scope === 'customer').map((c) => c.name),
+);
+
+/** Does exercising this capability require a backstage session? Unknown names do. */
+export function requiresBackstage(capabilityName: string): boolean {
+  return !CUSTOMER_CAPABILITIES.has(capabilityName);
+}

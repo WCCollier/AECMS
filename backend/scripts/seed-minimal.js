@@ -27,6 +27,7 @@ const capabilities = [
   { name: 'page.delete',         category: 'content',   scope: 'backstage', description: 'Delete pages' },
   { name: 'media.upload',        category: 'content',   scope: 'backstage', description: 'Upload media files' },
   { name: 'media.delete',        category: 'content',   scope: 'backstage', description: 'Delete media files' },
+  { name: 'media.manage',        category: 'content',   scope: 'backstage', description: 'Bulk-delete media files and replace file content' },
   // Ecommerce
   { name: 'product.create',      category: 'ecommerce', scope: 'backstage', description: 'Create products' },
   { name: 'product.edit.own',    category: 'ecommerce', scope: 'backstage', description: 'Edit own products' },
@@ -43,10 +44,10 @@ const capabilities = [
   { name: 'user.assign_role',    category: 'users',     scope: 'backstage', description: 'Assign user roles' },
   { name: 'user.assign_capability', category: 'users',  scope: 'backstage', description: 'Assign capabilities' },
   // Comments & Reviews
-  { name: 'comment.view.all',    category: 'content',   scope: 'backstage', description: 'View all comments' },
-  { name: 'comment.moderate',    category: 'content',   scope: 'backstage', description: 'Moderate comments' },
-  { name: 'comment.delete',      category: 'content',   scope: 'backstage', description: 'Delete any comment' },
-  { name: 'review.moderate',     category: 'ecommerce', scope: 'backstage', description: 'Moderate reviews' },
+  { name: 'comment.view.all',    category: 'content',   scope: 'customer', description: 'View all comments' },
+  { name: 'comment.moderate',    category: 'content',   scope: 'customer', description: 'Moderate comments' },
+  { name: 'comment.delete',      category: 'content',   scope: 'customer', description: 'Delete any comment' },
+  { name: 'review.moderate',     category: 'ecommerce', scope: 'customer', description: 'Moderate reviews' },
   // System — granular configure atoms
   { name: 'system.configure.general',  category: 'system', scope: 'backstage', description: 'Edit General and Site Identity settings' },
   { name: 'system.configure.email',    category: 'system', scope: 'backstage', description: 'Edit SMTP / email settings and send test emails' },
@@ -84,6 +85,7 @@ const capabilities = [
   { name: 'review.product',      category: 'ecommerce', scope: 'customer',  description: 'Post a rated review on a product' },
   { name: 'comment.edit.own',    category: 'content',   scope: 'customer',  description: 'Edit own comments and reviews' },
   { name: 'comment.delete.own',  category: 'content',   scope: 'customer',  description: 'Delete own comments and reviews' },
+  { name: 'comment.edit.any',    category: 'content',   scope: 'customer',  description: 'Edit other users\' comments and reviews' },
   { name: 'checkout.guest',      category: 'ecommerce', scope: 'customer',  description: 'Complete a purchase without creating an account' },
   { name: 'purchase.physical',   category: 'ecommerce', scope: 'customer',  description: 'Purchase physical products' },
   { name: 'purchase.digital',    category: 'ecommerce', scope: 'customer',  description: 'Purchase digital products' },
@@ -105,7 +107,7 @@ const adminBackstageCaps = [
   'article.delete.any', 'article.publish', 'page.create', 'page.edit', 'page.delete',
   'media.upload', 'media.delete', 'product.create', 'product.edit.own', 'product.edit',
   'product.delete.own', 'product.delete', 'order.view.all', 'order.edit',
-  'user.edit', 'comment.view.all', 'comment.moderate', 'comment.delete',
+  'user.edit', 'comment.view.all', 'comment.moderate', 'comment.delete', 'comment.edit.any',
   'review.moderate', 'digital.deliver', 'registration.approve', 'account.delete.limited',
   'tag.edit',
 ];
@@ -135,9 +137,12 @@ const defaultSettings = [
   { key: 'subscription.default_news_alerts',       value: 'false' },
 ];
 
-async function assignCapsToRole(role, capNames) {
+// Defaults are granted only for capabilities that did not exist before this run.
+// Granting them on every start would undo removals made in the Role Manager.
+async function assignCapsToRole(role, capNames, newCapNames) {
   let count = 0;
   for (const capName of capNames) {
+    if (!newCapNames.has(capName)) continue;
     const cap = await prisma.capability.findUnique({ where: { name: capName } });
     if (!cap) continue;
     const existing = await prisma.roleCapability.findFirst({
@@ -153,6 +158,8 @@ async function assignCapsToRole(role, capNames) {
 
 async function main() {
   console.log('[seed-minimal] Seeding capabilities...');
+  const known = new Set((await prisma.capability.findMany({ select: { name: true } })).map((c) => c.name));
+  const newCapNames = new Set(capabilities.map((c) => c.name).filter((n) => !known.has(n)));
   for (const cap of capabilities) {
     await prisma.capability.upsert({
       where: { name: cap.name },
@@ -188,9 +195,9 @@ async function main() {
   console.log('[seed-minimal] ✓ roles upserted');
 
   console.log('[seed-minimal] Seeding role capabilities...');
-  const adminCount  = await assignCapsToRole('admin',  [...adminBackstageCaps, ...memberCustomerCaps]);
-  const memberCount = await assignCapsToRole('member', memberCustomerCaps);
-  const guestCount  = await assignCapsToRole('guest',  guestCaps);
+  const adminCount  = await assignCapsToRole('admin',  [...adminBackstageCaps, ...memberCustomerCaps], newCapNames);
+  const memberCount = await assignCapsToRole('member', memberCustomerCaps, newCapNames);
+  const guestCount  = await assignCapsToRole('guest',  guestCaps, newCapNames);
   console.log(`[seed-minimal] ✓ admin:${adminCount} member:${memberCount} guest:${guestCount} caps assigned`);
 
   console.log('[seed-minimal] Seeding default site settings...');

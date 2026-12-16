@@ -30,10 +30,7 @@ export class CapabilityGuard implements CanActivate {
       return this.capabilitiesService.guestHasAnyCapability(requiredCapabilities);
     }
 
-    // Authenticated user — check role + user-specific capabilities
-    return this.capabilitiesService.userHasAnyCapability(
-      user.id,
-      requiredCapabilities,
-    );
+    // Authenticated user — role + user-specific capabilities, on an adequate login
+    return this.capabilitiesService.canAny(user, requiredCapabilities);
   }
 }

@@ -49,7 +49,8 @@ export class ArticlesService {
   /**
    * Create a new article
    */
-  async create(dto: CreateArticleDto, authorId: string) {
+  async create(dto: CreateArticleDto, authorId: string, canPublish = false) {
+    this.checkPublishAccess(undefined, dto.status, canPublish);
     const slug = dto.slug || this.generateSlug(dto.title);
 
     const existing = await this.prisma.article.findUnique({ where: { slug } });
@@ -123,6 +124,7 @@ export class ArticlesService {
     isAdmin = false,
     canDeleteOwn = false,
     canDeleteAny = false,
+    seeOwn = false,
   ) {
     const {
       status, visibility, tag_id, tag, tags, tag_logic,
@@ -148,12 +150,22 @@ export class ArticlesService {
       where.deleted_at = null;
     }
 
-    // Non-admins can only ever see published articles.
-    if (!isAdmin) {
-      where.status = ContentStatus.published;
-      where.visibility = userId
+    // Without access to drafts: published only (plus your own, if you write).
+    const deletedView = !!include_deleted && (canDeleteAny || canDeleteOwn);
+    const published: Prisma.ArticleWhereInput = {
+      status: ContentStatus.published,
+      visibility: userId
         ? { in: [ContentVisibility.public, ContentVisibility.logged_in_only] }
-        : ContentVisibility.public;
+        : ContentVisibility.public,
+    };
+    if (!isAdmin && !deletedView) {
+      if (seeOwn && userId) {
+        where.AND = [{ OR: [published, { author_id: userId }] }];
+        if (status) where.status = status;
+        if (visibility) where.visibility = visibility;
+      } else {
+        Object.assign(where, published);
+      }
     } else {
       if (status) where.status = status;
       if (visibility) where.visibility = visibility;
@@ -223,36 +235,44 @@ export class ArticlesService {
   /**
    * Find article by ID
    */
-  async findById(id: string, userId?: string, isAdmin = false) {
+  async findById(id: string, userId?: string, isAdmin = false, seeOwn = false) {
     const article = await this.prisma.article.findFirst({
       where: { id, deleted_at: null },
       include: this.getArticleInclude(true),
     });
     if (!article) throw new NotFoundException('Article not found');
-    this.checkVisibilityAccess(article, userId, isAdmin);
+    this.checkVisibilityAccess(article, userId, isAdmin || (seeOwn && article.author_id === userId));
     return await this.transformArticle(article);
   }
 
   /**
    * Find article by slug
    */
-  async findBySlug(slug: string, userId?: string, isAdmin = false) {
+  async findBySlug(slug: string, userId?: string, isAdmin = false, seeOwn = false) {
     const article = await this.prisma.article.findFirst({
       where: { slug, deleted_at: null },
       include: this.getArticleInclude(true),
     });
     if (!article) throw new NotFoundException('Article not found');
-    this.checkVisibilityAccess(article, userId, isAdmin);
+    this.checkVisibilityAccess(article, userId, isAdmin || (seeOwn && article.author_id === userId));
     return await this.transformArticle(article);
   }
 
   /**
    * Update article
    */
-  async update(id: string, dto: UpdateArticleDto, userId: string, canEditOwn = false, canEditAny = false) {
+  async update(
+    id: string,
+    dto: UpdateArticleDto,
+    userId: string,
+    canEditOwn = false,
+    canEditAny = false,
+    canPublish = false,
+  ) {
     const article = await this.prisma.article.findUnique({ where: { id } });
     if (!article) throw new NotFoundException('Article not found');
     this.checkEditAccess(article, userId, canEditOwn, canEditAny);
+    this.checkPublishAccess(article.status, dto.status, canPublish);
 
     if (dto.slug && dto.slug !== article.slug) {
       const existing = await this.prisma.article.findUnique({ where: { slug: dto.slug } });
@@ -401,10 +421,12 @@ export class ArticlesService {
     return version;
   }
 
-  async restoreVersion(articleId: string, versionNumber: number, userId: string) {
+  async restoreVersion(articleId: string, versionNumber: number, userId: string, canPublish = false) {
     const version = await this.getVersion(articleId, versionNumber);
     const article = await this.prisma.article.findUnique({ where: { id: articleId } });
     if (!article) throw new NotFoundException('Article not found');
+    // Restoring sets the article back to draft, which takes a live article down
+    this.checkPublishAccess(article.status, undefined, canPublish);
 
     await this.prisma.article.update({
       where: { id: articleId },
@@ -447,8 +469,23 @@ export class ArticlesService {
 
   private checkVisibilityAccess(article: any, userId?: string, isAdmin = false) {
     if (isAdmin) return;
+    if (article.status !== ContentStatus.published) throw new NotFoundException('Article not found');
     if (article.visibility === ContentVisibility.admin_only) throw new ForbiddenException('Access denied');
     if (article.visibility === ContentVisibility.logged_in_only && !userId) throw new ForbiddenException('Login required');
+  }
+
+  async assertEditAccess(id: string, userId: string, canEditOwn: boolean, canEditAny: boolean) {
+    const article = await this.prisma.article.findUnique({ where: { id } });
+    if (!article) throw new NotFoundException('Article not found');
+    this.checkEditAccess(article, userId, canEditOwn, canEditAny);
+  }
+
+  /** Changing what the public sees (going live, or altering a live article) needs article.publish. */
+  private checkPublishAccess(current: string | undefined, next: string | undefined, canPublish: boolean) {
+    if (canPublish) return;
+    if (current === ContentStatus.published || next === ContentStatus.published) {
+      throw new ForbiddenException('Publishing, or changing a published article, requires the article.publish capability');
+    }
   }
 
   private checkEditAccess(article: any, userId: string, canEditOwn: boolean, canEditAny: boolean) {

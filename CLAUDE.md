@@ -54,9 +54,10 @@ Specific rules:
 **Phase 26**: ✅ DEPLOYED — SEO toolkit: generateMetadata on all site routes, JSON-LD (Book/Article/Person/WebSite/BreadcrumbList), /sitemap.xml, /robots.txt, SEO settings tab, per-content SEO panels + snippet preview, book fields (ISBN/format/page count/publisher/Amazon+Goodreads URLs), Owner's Manual ch08. PRD: `docs/prd/15-seo-toolkit.md`. Plan: `docs/phases/PHASE_26_PLAN.md`
 **Phase 27**: 📋 PLANNED — Design Library: manual palettes, page templates, export/import. PRD: `docs/prd/16-design-library.md`. Plan: `docs/phases/PHASE_27_PLAN.md`
 **Phase 28**: 📋 PLANNED — Multi-layer section backgrounds. Plan: `docs/phases/PHASE_28_PLAN.md`
+**Phase 29**: 🚧 IN PROGRESS — Capability access model. Plan: `docs/phases/PHASE_29_PLAN.md`
 **Phase 31**: 💡 CONCEPT — Native mobile app. PRD: `docs/prd/14-mobile-app.md`
 
-**Test Status**: 125 frontend + 190 backend unit tests (all passing); 16 backend E2E tests (require Docker)
+**Test Status**: 141 frontend + 225 backend unit tests (all passing); 16 backend E2E tests (require Docker)
 **API Modules**: Auth, Capabilities, Media, Tags, Articles, Pages, Products, Cart, Orders, Payments, Comments, Digital Products, Kindle, Domain Aliases, Roles (Categories module removed in FR-001)
 
 ## Key Architecture Decisions
@@ -96,10 +97,12 @@ Backstage access is **capability-scoped, not role-hardcoded**:
 ### Capability Scopes
 | Scope | Meaning | Guard chain on API endpoint |
 |-------|---------|----------------------------|
-| `'backstage'` | Requires admin dashboard | `JwtAuthGuard → BackstageGuard → CapabilityGuard` |
+| `'backstage'` | Requires backstage login | `JwtAuthGuard → BackstageGuard → CapabilityGuard` |
 | `'customer'` | Available in customer-facing experience | `JwtAuthGuard → CapabilityGuard` (no BackstageGuard) |
 
-Current counts: **40 backstage** + **12 customer** = **52 total capabilities** (role.manage FR-003; registration.configure + registration.approve FR-004; account.delete.limited + account.delete.any added for admin delete panel).
+Current counts: **44 backstage** + **15 customer** = **59 total capabilities** (`backend/src/capabilities/capability-definitions.ts`; `scripts/seed-minimal.js` and `prisma/seed.ts` keep copies, and a test checks they match).
+
+**Access rule (PRD 09 § How Capabilities Determine Access):** the scope label decides everything. Check capabilities with `CapabilitiesService.can(req.user, name)` (or `CapabilityGuard`), which refuses a backstage capability on a customer session; do not treat `session_type === 'backstage'` as permission for anything. Backstage panels are mapped to capabilities in `frontend/lib/adminPanels.ts`. Comment moderation (`comment.view.all`, `comment.moderate`, `comment.delete`, `comment.edit.any`, `review.moderate`) is customer-scoped.
 
 **Backstage additions (post-Phase 15):** `system.appearance` (Owner-only; gates `PATCH /settings/appearance`), `digital.deliver` (Admin+Owner; gates token extend/regenerate/admin-grant).
 

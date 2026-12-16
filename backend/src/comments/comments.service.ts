@@ -284,13 +284,13 @@ export class CommentsService {
    * ratings wholesale (delete + recreate in a transaction). An empty ratings[]
    * removes all ratings, converting a review back to a plain comment.
    */
-  async update(id: string, dto: UpdateCommentDto, userId: string) {
+  async update(id: string, dto: UpdateCommentDto, userId: string, canEditOwn = true, canEditAny = false) {
     const comment = await this.prisma.comment.findUnique({
       where: { id },
       include: { ratings: true },
     });
     if (!comment || comment.deleted_at) throw new NotFoundException('Comment not found');
-    if (comment.user_id !== userId) {
+    if (!canEditAny && !(canEditOwn && comment.user_id === userId)) {
       throw new ForbiddenException('You can only edit your own comments');
     }
 

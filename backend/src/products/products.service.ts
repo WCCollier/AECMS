@@ -164,6 +164,7 @@ export class ProductsService {
     isAdmin = false,
     canDeleteOwn = false,
     canDeleteAny = false,
+    seeOwn = false,
   ) {
     const {
       status,
@@ -210,21 +211,24 @@ export class ProductsService {
       where.status = status;
     }
 
-    // Visibility filter based on user permissions
-    if (!isAdmin) {
-      if (userId) {
-        where.visibility = {
-          in: [ContentVisibility.public, ContentVisibility.logged_in_only],
-        };
+    // Without access to drafts: published only (plus your own, if you sell).
+    const deletedView = !!include_deleted && (canDeleteAny || canDeleteOwn);
+    if (!isAdmin && !deletedView) {
+      const published: Prisma.ProductWhereInput = {
+        status: 'published',
+        visibility: userId
+          ? { in: [ContentVisibility.public, ContentVisibility.logged_in_only] }
+          : ContentVisibility.public,
+      };
+      if (seeOwn && userId) {
+        where.AND = [{ OR: [published, { author_id: userId }] }];
       } else {
-        where.visibility = ContentVisibility.public;
+        Object.assign(where, published);
       }
-      // Non-admin users only see published products
-      where.status = 'published';
     }
 
     // Additional visibility filter if specified
-    if (visibility && isAdmin) {
+    if (visibility && (isAdmin || seeOwn)) {
       where.visibility = visibility;
     }
 
@@ -325,7 +329,7 @@ export class ProductsService {
   /**
    * Find product by ID
    */
-  async findById(id: string, userId?: string, isAdmin = false) {
+  async findById(id: string, userId?: string, isAdmin = false, seeOwn = false) {
     const product = await this.prisma.product.findUnique({
       where: { id },
       include: this.getProductIncludes(),
@@ -336,7 +340,7 @@ export class ProductsService {
     }
 
     // Check visibility permissions
-    this.checkVisibilityAccess(product, userId, isAdmin);
+    this.checkVisibilityAccess(product, userId, isAdmin || (seeOwn && product.author_id === userId));
 
     return this.transformProduct(product);
   }
@@ -344,7 +348,7 @@ export class ProductsService {
   /**
    * Find product by slug
    */
-  async findBySlug(slug: string, userId?: string, isAdmin = false) {
+  async findBySlug(slug: string, userId?: string, isAdmin = false, seeOwn = false) {
     const product = await this.prisma.product.findUnique({
       where: { slug },
       include: this.getProductIncludes(),
@@ -355,7 +359,7 @@ export class ProductsService {
     }
 
     // Check visibility permissions
-    this.checkVisibilityAccess(product, userId, isAdmin);
+    this.checkVisibilityAccess(product, userId, isAdmin || (seeOwn && product.author_id === userId));
 
     return this.transformProduct(product);
   }

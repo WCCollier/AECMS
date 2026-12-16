@@ -98,11 +98,11 @@ export class CommentsController {
   }
 
   /**
-   * Update own comment (comment.edit.own required)
+   * Update a comment (comment.edit.own for your own, comment.edit.any for others')
    */
   @Patch(':id')
   @UseGuards(JwtAuthGuard, CapabilityGuard)
-  @RequiresCapability('comment.edit.own')
+  @RequiresCapability('comment.edit.own', 'comment.edit.any')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Update your own comment' })
   @ApiResponse({ status: 200, description: 'Comment updated successfully' })
@@ -114,7 +114,11 @@ export class CommentsController {
     @Body() dto: UpdateCommentDto,
     @Request() req: any,
   ) {
-    return this.commentsService.update(id, dto, req.user.id);
+    const [canEditOwn, canEditAny] = await Promise.all([
+      this.capabilitiesService.can(req.user, 'comment.edit.own'),
+      this.capabilitiesService.can(req.user, 'comment.edit.any'),
+    ]);
+    return this.commentsService.update(id, dto, req.user.id, canEditOwn, canEditAny);
   }
 
   /**
@@ -130,7 +134,7 @@ export class CommentsController {
   @ApiResponse({ status: 403, description: 'Cannot delete others comments' })
   @ApiResponse({ status: 404, description: 'Comment not found' })
   async remove(@Param('id', ParseUUIDPipe) id: string, @Request() req: any) {
-    const canDeleteAny = await this.capabilitiesService.userHasCapability(req.user.id, 'comment.delete');
+    const canDeleteAny = await this.capabilitiesService.can(req.user, 'comment.delete');
     return this.commentsService.remove(id, req.user.id, canDeleteAny);
   }
 

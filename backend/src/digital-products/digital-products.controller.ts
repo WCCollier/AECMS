@@ -144,7 +144,7 @@ export class DigitalProductsController {
     @Param('orderId', ParseUUIDPipe) orderId: string,
     @CurrentUser() user: any,
   ) {
-    const canAdmin = await this.capabilitiesService.userHasCapability(user.id, 'digital.deliver');
+    const canAdmin = await this.capabilitiesService.can(user, 'digital.deliver');
     return this.digitalProductsService.getOrderDownloads(orderId, user.id, canAdmin);
   }
 
