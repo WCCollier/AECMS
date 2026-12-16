@@ -74,10 +74,10 @@ async function main() {
     { name: 'user.assign_capability', category: 'users',  scope: 'backstage', description: 'Assign capabilities' },
 
     // Comments & Reviews
-    { name: 'comment.view.all',    category: 'content',   scope: 'backstage', description: 'View all comments' },
-    { name: 'comment.moderate',    category: 'content',   scope: 'backstage', description: 'Moderate comments' },
-    { name: 'comment.delete',      category: 'content',   scope: 'backstage', description: 'Delete any comment' },
-    { name: 'review.moderate',     category: 'ecommerce', scope: 'backstage', description: 'Moderate reviews' },
+    { name: 'comment.view.all',    category: 'content',   scope: 'customer', description: 'View all comments' },
+    { name: 'comment.moderate',    category: 'content',   scope: 'customer', description: 'Moderate comments' },
+    { name: 'comment.delete',      category: 'content',   scope: 'customer', description: 'Delete any comment' },
+    { name: 'review.moderate',     category: 'ecommerce', scope: 'customer', description: 'Moderate reviews' },
 
     // System — granular configure atoms (all Owner-only by default; designed to be delegatable)
     { name: 'system.configure.general',  category: 'system', scope: 'backstage', description: 'Edit General and Site Identity settings (title, tagline, homepage, favicon, logo, brand colour)' },
@@ -104,12 +104,20 @@ async function main() {
     // Shop Configuration (Owner-only)
     { name: 'shop.configure',      category: 'system',    scope: 'backstage', description: 'Configure shop identity, tax, and shipping settings' },
     // Customer-facing: comment & review actions (scope:'customer' — no backstage required)
+    { name: 'role.manage',         category: 'system',    scope: 'backstage', description: 'Create, edit, and delete roles and their capability assignments' },
+    { name: 'registration.configure', category: 'system', scope: 'backstage', description: 'Configure registration policy: default role and approval requirement' },
+    { name: 'registration.approve',   category: 'users',  scope: 'backstage', description: 'Review and approve or reject pending user registrations' },
+    { name: 'account.delete.limited', category: 'users',  scope: 'backstage', description: 'Delete accounts that do not themselves hold any account.delete capability' },
+    { name: 'account.delete.any',     category: 'users',  scope: 'backstage', description: 'Delete any account except your own (including other owners)' },
+    { name: 'broadcast.send',   category: 'communication', scope: 'backstage', description: 'Send a news/alert broadcast email to all subscribed members' },
+    { name: 'broadcast.config', category: 'communication', scope: 'backstage', description: 'Configure default subscription preferences for new sign-ups' },
     { name: 'comment.article',     category: 'content',   scope: 'customer',  description: 'Post a comment on an article' },
     { name: 'review.article',      category: 'content',   scope: 'customer',  description: 'Post a rated review on an article' },
     { name: 'comment.product',     category: 'ecommerce', scope: 'customer',  description: 'Post a comment on a product' },
     { name: 'review.product',      category: 'ecommerce', scope: 'customer',  description: 'Post a rated review on a product (verified purchase required)' },
     { name: 'comment.edit.own',    category: 'content',   scope: 'customer',  description: 'Edit own comments and reviews' },
     { name: 'comment.delete.own',  category: 'content',   scope: 'customer',  description: 'Delete own comments and reviews' },
+    { name: 'comment.edit.any',    category: 'content',   scope: 'customer',  description: 'Edit other users\' comments and reviews' },
 
     // Customer-facing: checkout and purchase actions
     { name: 'checkout.guest',      category: 'ecommerce', scope: 'customer',  description: 'Complete a purchase without creating an account (guest checkout)' },

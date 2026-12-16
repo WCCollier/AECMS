@@ -21,10 +21,15 @@ import { CapabilityGuard } from '../capabilities/guards/capability.guard';
 import { RequiresCapability } from '../capabilities/decorators/requires-capability.decorator';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 
+import { CapabilitiesService } from '../capabilities/capabilities.service';
+
 @ApiTags('orders')
 @Controller('orders')
 export class OrdersController {
-  constructor(private readonly ordersService: OrdersService) {}
+  constructor(
+    private readonly ordersService: OrdersService,
+    private readonly capabilitiesService: CapabilitiesService,
+  ) {}
 
   @Post()
   @UseGuards(OptionalJwtAuthGuard)
@@ -90,19 +95,19 @@ export class OrdersController {
   @Get(':id')
   @UseGuards(OptionalJwtAuthGuard)
   @ApiOperation({ summary: 'Get order by ID' })
-  findById(@Param('id') id: string, @CurrentUser() user: any) {
-    const isAdmin = user?.session_type === 'backstage';
+  async findById(@Param('id') id: string, @CurrentUser() user: any) {
+    const isAdmin = await this.capabilitiesService.can(user, 'order.view.all');
     return this.ordersService.findById(id, user?.id, isAdmin);
   }
 
   @Get('number/:orderNumber')
   @UseGuards(OptionalJwtAuthGuard)
   @ApiOperation({ summary: 'Get order by order number' })
-  findByOrderNumber(
+  async findByOrderNumber(
     @Param('orderNumber') orderNumber: string,
     @CurrentUser() user: any,
   ) {
-    const isAdmin = user?.session_type === 'backstage';
+    const isAdmin = await this.capabilitiesService.can(user, 'order.view.all');
     return this.ordersService.findByOrderNumber(orderNumber, user?.id, isAdmin);
   }
 
@@ -135,8 +140,8 @@ export class OrdersController {
   @Post(':id/cancel')
   @UseGuards(OptionalJwtAuthGuard)
   @ApiOperation({ summary: 'Cancel order' })
-  cancel(@Param('id') id: string, @CurrentUser() user: any) {
-    const isAdmin = user?.session_type === 'backstage';
+  async cancel(@Param('id') id: string, @CurrentUser() user: any) {
+    const isAdmin = await this.capabilitiesService.can(user, 'order.edit');
     return this.ordersService.cancel(id, user?.id, isAdmin);
   }
 

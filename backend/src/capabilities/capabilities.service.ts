@@ -5,7 +5,14 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
+import { requiresBackstage } from './capability-definitions';
 import { Capability, RoleCapability, UserCapability } from '@prisma/client';
+
+/** Who is acting, and through which login. `req.user` satisfies this. */
+export interface Principal {
+  id?: string;
+  session_type?: 'customer' | 'backstage';
+}
 
 @Injectable()
 export class CapabilitiesService {
@@ -137,6 +144,25 @@ export class CapabilitiesService {
       if (await this.userHasCapability(userId, capName)) {
         return true;
       }
+    }
+    return false;
+  }
+
+  /**
+   * The check to use for a request: the user must hold the capability AND be on
+   * a login that may exercise it. Backstage-scoped capabilities need a
+   * backstage session; customer-scoped ones work from either.
+   */
+  async can(principal: Principal | null | undefined, capabilityName: string): Promise<boolean> {
+    if (!principal?.id) return false;
+    if (requiresBackstage(capabilityName) && principal.session_type !== 'backstage') return false;
+    return this.userHasCapability(principal.id, capabilityName);
+  }
+
+  /** `can` with OR logic */
+  async canAny(principal: Principal | null | undefined, capabilityNames: string[]): Promise<boolean> {
+    for (const name of capabilityNames) {
+      if (await this.can(principal, name)) return true;
     }
     return false;
   }

@@ -6,6 +6,9 @@ import { adminFetcher } from '@/lib/swr';
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui';
 import { Package, FileText, ShoppingCart, DollarSign, TrendingUp } from 'lucide-react';
 import { orderStatusClass } from '@/lib/orderStatus';
+import { canOpen } from '@/lib/adminPanels';
+import { useContext } from 'react';
+import { BackstageCapsContext } from '@/lib/backstageCaps';
 
 interface PaginatedResponse<T> {
   data: T[];
@@ -22,9 +25,11 @@ interface Order {
 }
 
 export function AdminDashboardClient() {
+  const caps = useContext(BackstageCapsContext) ?? [];
+  const showOrders = canOpen('/admin/orders', caps);
   const { data: productsData } = useSWR<PaginatedResponse<unknown>>('/products?limit=1', adminFetcher);
   const { data: articlesData } = useSWR<PaginatedResponse<unknown>>('/articles?limit=1', adminFetcher);
-  const { data: ordersData } = useSWR<PaginatedResponse<Order>>('/orders?limit=5', adminFetcher);
+  const { data: ordersData } = useSWR<PaginatedResponse<Order>>(showOrders ? '/orders?limit=5' : null, adminFetcher);
 
   const stats = [
     {
@@ -81,7 +86,7 @@ export function AdminDashboardClient() {
 
       {/* Stats Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
-        {stats.map((stat) => {
+        {stats.filter((stat) => canOpen(stat.href, caps)).map((stat) => {
           const Icon = stat.icon;
           return (
             <Link key={stat.label} href={stat.href}>
@@ -111,6 +116,7 @@ export function AdminDashboardClient() {
           </CardHeader>
           <CardContent>
             <div className="grid grid-cols-2 gap-4">
+              {canOpen('/admin/products/new', caps) && (
               <Link
                 href="/admin/products/new"
                 className="p-4 border border-foreground/10 rounded-lg hover:bg-foreground/5 text-center"
@@ -118,6 +124,8 @@ export function AdminDashboardClient() {
                 <Package className="w-6 h-6 mx-auto mb-2" />
                 <span className="text-sm">Add Product</span>
               </Link>
+              )}
+              {canOpen('/admin/articles/new', caps) && (
               <Link
                 href="/admin/articles/new"
                 className="p-4 border border-foreground/10 rounded-lg hover:bg-foreground/5 text-center"
@@ -125,6 +133,8 @@ export function AdminDashboardClient() {
                 <FileText className="w-6 h-6 mx-auto mb-2" />
                 <span className="text-sm">New Article</span>
               </Link>
+              )}
+              {canOpen('/admin/orders', caps) && (
               <Link
                 href="/admin/orders"
                 className="p-4 border border-foreground/10 rounded-lg hover:bg-foreground/5 text-center"
@@ -132,6 +142,8 @@ export function AdminDashboardClient() {
                 <ShoppingCart className="w-6 h-6 mx-auto mb-2" />
                 <span className="text-sm">View Orders</span>
               </Link>
+              )}
+              {canOpen('/admin/settings', caps) && (
               <Link
                 href="/admin/settings"
                 className="p-4 border border-foreground/10 rounded-lg hover:bg-foreground/5 text-center"
@@ -139,11 +151,13 @@ export function AdminDashboardClient() {
                 <TrendingUp className="w-6 h-6 mx-auto mb-2" />
                 <span className="text-sm">Analytics</span>
               </Link>
+              )}
             </div>
           </CardContent>
         </Card>
 
         {/* Recent Orders */}
+        {showOrders && (
         <Card>
           <CardHeader className="flex flex-row items-center justify-between">
             <CardTitle>Recent Orders</CardTitle>
@@ -174,6 +188,7 @@ export function AdminDashboardClient() {
             )}
           </CardContent>
         </Card>
+        )}
       </div>
 
       {/* System Status */}

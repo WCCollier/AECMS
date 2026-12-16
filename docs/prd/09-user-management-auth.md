@@ -113,7 +113,7 @@ Users fall into two broad categories:
 - ❌ Edit or delete articles by other authors
 - ❌ Create or edit pages
 - ❌ Create or edit products
-- ❌ Access admin dashboard (uses front-door only)
+- ❌ See backstage panels other than those these capabilities need (Articles, Media)
 - ❌ Manage users or moderate comments (beyond own articles)
 
 **Use Cases**:
@@ -155,6 +155,19 @@ AECMS implements a **capability-based RBAC system** where permissions are define
 2. Check content-level flags (PRD 12) → If match, allowed
 3. Check role capability (this document) → If has capability, allowed
 4. Otherwise → Denied
+
+### How Capabilities Determine Access
+
+*Added 2026-12-16 from the owner's statement of design intent. This governs roles, capabilities and login paths.*
+
+Capabilities are atomic. Roles are only named bundles of them. What a user can reach follows from the capabilities they hold, never from the role's name.
+
+- **Customer-scoped** capabilities can be exercised where the content is, from the front door. Example: a comment moderator flags, suppresses, edits or deletes comments on the article page, with no backstage login.
+- **Backstage-scoped** capabilities require the back door. Holding any one of them grants a backstage login, which shows only the control panels those capabilities need. Example: a contributor who can create and delete their own articles sees the Articles manager and no other panel.
+- A backstage login by itself grants nothing. Every action and every view of unpublished content is decided by a capability.
+- Publishing is its own capability (`article.publish`). Without it a writer can draft, but cannot publish or change a live article.
+
+Each capability's scope label is the single thing that decides which login it needs, whether backstage opens, and which panels appear.
 
 ### Capability Framework
 

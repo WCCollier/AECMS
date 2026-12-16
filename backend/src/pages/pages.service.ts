@@ -139,6 +139,7 @@ export class PagesService {
 
     // Visibility filter based on user permissions
     if (!isAdmin) {
+      where.status = 'published';
       if (userId) {
         where.visibility = {
           in: [ContentVisibility.public, ContentVisibility.logged_in_only],
@@ -680,6 +681,10 @@ export class PagesService {
   private checkVisibilityAccess(page: any, userId?: string, isAdmin = false) {
     if (isAdmin) {
       return;
+    }
+
+    if (page.status !== 'published') {
+      throw new NotFoundException('Page not found');
     }
 
     if (page.visibility === ContentVisibility.admin_only) {

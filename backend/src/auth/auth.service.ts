@@ -1039,6 +1039,11 @@ export class AuthService {
 
     await this.prisma.user.update({ where: { id: targetId }, data: { role_name: newRole } });
 
+    // Owner logins copy every capability onto the user; remove them on demotion
+    if (oldRole === 'owner' && newRole !== 'owner') {
+      await this.prisma.userCapability.deleteMany({ where: { user_id: targetId } });
+    }
+
     await this.auditLog.log({
       event_type: 'user.role_changed',
       user_id: actorId,

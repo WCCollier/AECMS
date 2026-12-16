@@ -35,7 +35,7 @@ export class AuditController {
     const skip = (Number(page) - 1) * Number(limit);
     const where: Prisma.AuditLogWhereInput = {};
 
-    const canViewAll = await this.capabilitiesService.userHasCapability(user.id, 'system.view_audit');
+    const canViewAll = await this.capabilitiesService.can(user, 'system.view_audit');
     if (!canViewAll) {
       where.user_id = user.id;
     }

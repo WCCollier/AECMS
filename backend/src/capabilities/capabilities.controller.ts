@@ -64,7 +64,7 @@ export class CapabilitiesController {
 
   @Post('roles/:role')
   @UseGuards(BackstageGuard, CapabilityGuard)
-  @RequiresCapability('system.configure')
+  @RequiresCapability('role.manage')
   @ApiOperation({ summary: 'Assign capability to role (Owner only)' })
   @ApiParam({ name: 'role', description: 'Role name' })
   @ApiResponse({ status: 201, description: 'Capability assigned successfully' })
@@ -78,7 +78,7 @@ export class CapabilitiesController {
 
   @Delete('roles/:role/:capabilityId')
   @UseGuards(BackstageGuard, CapabilityGuard)
-  @RequiresCapability('system.configure')
+  @RequiresCapability('role.manage')
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({ summary: 'Remove capability from role (Owner only)' })
   @ApiParam({ name: 'role', description: 'Role name' })
@@ -94,7 +94,7 @@ export class CapabilitiesController {
 
   @Post('users/:userId')
   @UseGuards(BackstageGuard, CapabilityGuard)
-  @RequiresCapability('system.configure')
+  @RequiresCapability('user.assign_capability')
   @ApiOperation({ summary: 'Assign capability to user (Owner only)' })
   @ApiParam({ name: 'userId', description: 'User ID' })
   @ApiResponse({ status: 201, description: 'Capability assigned successfully' })
@@ -113,7 +113,7 @@ export class CapabilitiesController {
 
   @Delete('users/:userId/:capabilityId')
   @UseGuards(BackstageGuard, CapabilityGuard)
-  @RequiresCapability('system.configure')
+  @RequiresCapability('user.assign_capability')
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({ summary: 'Remove capability from user (Owner only)' })
   @ApiParam({ name: 'userId', description: 'User ID' })

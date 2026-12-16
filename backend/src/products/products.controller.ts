@@ -23,6 +23,8 @@ import { CapabilityGuard } from '../capabilities/guards/capability.guard';
 import { RequiresCapability } from '../capabilities/decorators/requires-capability.decorator';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 
+import { PRODUCT_ACCESS } from '../capabilities/content-access';
+
 @ApiTags('products')
 @Controller('products')
 export class ProductsController {
@@ -48,29 +50,42 @@ export class ProductsController {
   @ApiQuery({ name: 'tag_logic', required: false, enum: ['and', 'or'], description: 'Multi-tag logic (default: and)' })
   async findAll(@Query() query: QueryProductsDto, @CurrentUser() user: any) {
     const isBackstage = user?.session_type === 'backstage';
+    const [seeAll, seeOwn] = await Promise.all([
+      this.capabilitiesService.canAny(user, PRODUCT_ACCESS.all),
+      this.capabilitiesService.canAny(user, PRODUCT_ACCESS.own),
+    ]);
+
     let canDeleteOwn = false;
     let canDeleteAny = false;
     if (isBackstage && query.include_deleted && user?.id) {
       [canDeleteAny, canDeleteOwn] = await Promise.all([
-        this.capabilitiesService.userHasCapability(user.id, 'product.delete'),
-        this.capabilitiesService.userHasCapability(user.id, 'product.delete.own'),
+        this.capabilitiesService.can(user, 'product.delete'),
+        this.capabilitiesService.can(user, 'product.delete.own'),
       ]);
     }
-    return this.productsService.findAll(query, user?.id, isBackstage, canDeleteOwn, canDeleteAny);
+    return this.productsService.findAll(query, user?.id, seeAll, canDeleteOwn, canDeleteAny, seeOwn);
   }
 
   @Get(':id')
   @UseGuards(OptionalJwtAuthGuard)
   @ApiOperation({ summary: 'Get product by ID' })
-  findById(@Param('id') id: string, @CurrentUser() user: any) {
-    return this.productsService.findById(id, user?.id, user?.session_type === 'backstage');
+  async findById(@Param('id') id: string, @CurrentUser() user: any) {
+    const [seeAll, seeOwn] = await Promise.all([
+      this.capabilitiesService.canAny(user, PRODUCT_ACCESS.all),
+      this.capabilitiesService.canAny(user, PRODUCT_ACCESS.own),
+    ]);
+    return this.productsService.findById(id, user?.id, seeAll, seeOwn);
   }
 
   @Get('slug/:slug')
   @UseGuards(OptionalJwtAuthGuard)
   @ApiOperation({ summary: 'Get product by slug' })
-  findBySlug(@Param('slug') slug: string, @CurrentUser() user: any) {
-    return this.productsService.findBySlug(slug, user?.id, user?.session_type === 'backstage');
+  async findBySlug(@Param('slug') slug: string, @CurrentUser() user: any) {
+    const [seeAll, seeOwn] = await Promise.all([
+      this.capabilitiesService.canAny(user, PRODUCT_ACCESS.all),
+      this.capabilitiesService.canAny(user, PRODUCT_ACCESS.own),
+    ]);
+    return this.productsService.findBySlug(slug, user?.id, seeAll, seeOwn);
   }
 
   @Patch(':id')
@@ -83,8 +98,8 @@ export class ProductsController {
     @CurrentUser() user: any,
   ) {
     const [canEditAny, canEditOwn] = await Promise.all([
-      this.capabilitiesService.userHasCapability(user.id, 'product.edit'),
-      this.capabilitiesService.userHasCapability(user.id, 'product.edit.own'),
+      this.capabilitiesService.can(user, 'product.edit'),
+      this.capabilitiesService.can(user, 'product.edit.own'),
     ]);
     return this.productsService.update(id, dto, user.id, canEditOwn, canEditAny);
   }
@@ -109,8 +124,8 @@ export class ProductsController {
   @ApiOperation({ summary: 'Delete a product' })
   async remove(@Param('id') id: string, @CurrentUser() user: any) {
     const [canDeleteAny, canDeleteOwn] = await Promise.all([
-      this.capabilitiesService.userHasCapability(user.id, 'product.delete'),
-      this.capabilitiesService.userHasCapability(user.id, 'product.delete.own'),
+      this.capabilitiesService.can(user, 'product.delete'),
+      this.capabilitiesService.can(user, 'product.delete.own'),
     ]);
     return this.productsService.remove(id, user.id, canDeleteOwn, canDeleteAny);
   }
@@ -122,8 +137,8 @@ export class ProductsController {
   @ApiOperation({ summary: 'Restore a soft-deleted product (reverts to draft)' })
   async restore(@Param('id') id: string, @CurrentUser() user: any) {
     const [canDeleteAny, canDeleteOwn] = await Promise.all([
-      this.capabilitiesService.userHasCapability(user.id, 'product.delete'),
-      this.capabilitiesService.userHasCapability(user.id, 'product.delete.own'),
+      this.capabilitiesService.can(user, 'product.delete'),
+      this.capabilitiesService.can(user, 'product.delete.own'),
     ]);
     return this.productsService.restore(id, user.id, canDeleteOwn, canDeleteAny);
   }
@@ -165,7 +180,7 @@ export class ProductsController {
 
   @Get(':id/inventory-stats')
   @UseGuards(JwtAuthGuard, BackstageGuard, CapabilityGuard)
-  @RequiresCapability('product.view.all')
+  @RequiresCapability('product.edit')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Get inventory statistics for a product (admin)' })
   getInventoryStats(@Param('id') id: string) {

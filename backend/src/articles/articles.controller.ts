@@ -30,6 +30,8 @@ import { OptionalJwtAuthGuard } from '../auth/guards/optional-jwt-auth.guard';
 import { CreateArticleDto, UpdateArticleDto, QueryArticlesDto } from './dto';
 import type { Request } from 'express';
 
+import { ARTICLE_ACCESS } from '../capabilities/content-access';
+
 @ApiTags('articles')
 @Controller('articles')
 export class ArticlesController {
@@ -48,7 +50,8 @@ export class ArticlesController {
   @ApiResponse({ status: 400, description: 'Invalid category or tag IDs' })
   async create(@Body() dto: CreateArticleDto, @Req() req: Request) {
     const userId = (req.user as any).id;
-    return this.articlesService.create(dto, userId);
+    const canPublish = await this.capabilitiesService.can(req.user as any, 'article.publish');
+    return this.articlesService.create(dto, userId, canPublish);
   }
 
   @Get()
@@ -70,16 +73,21 @@ export class ArticlesController {
     const userId = user?.id;
     const isBackstage = user?.session_type === 'backstage';
 
+    const [seeAll, seeOwn] = await Promise.all([
+      this.capabilitiesService.canAny(user, ARTICLE_ACCESS.all),
+      this.capabilitiesService.canAny(user, ARTICLE_ACCESS.own),
+    ]);
+
     let canDeleteOwn = false;
     let canDeleteAny = false;
     if (isBackstage && query.include_deleted && userId) {
       [canDeleteAny, canDeleteOwn] = await Promise.all([
-        this.capabilitiesService.userHasCapability(userId, 'article.delete.any'),
-        this.capabilitiesService.userHasCapability(userId, 'article.delete.own'),
+        this.capabilitiesService.can(req.user as any, 'article.delete.any'),
+        this.capabilitiesService.can(req.user as any, 'article.delete.own'),
       ]);
     }
 
-    return this.articlesService.findAll(query, userId, isBackstage, canDeleteOwn, canDeleteAny);
+    return this.articlesService.findAll(query, userId, seeAll, canDeleteOwn, canDeleteAny, seeOwn);
   }
 
   @Get(':id')
@@ -91,7 +99,11 @@ export class ArticlesController {
   @ApiResponse({ status: 403, description: 'Access denied' })
   async findById(@Param('id') id: string, @Req() req: Request) {
     const user = req.user as any;
-    return this.articlesService.findById(id, user?.id, user?.session_type === 'backstage');
+    const [seeAll, seeOwn] = await Promise.all([
+      this.capabilitiesService.canAny(user, ARTICLE_ACCESS.all),
+      this.capabilitiesService.canAny(user, ARTICLE_ACCESS.own),
+    ]);
+    return this.articlesService.findById(id, user?.id, seeAll, seeOwn);
   }
 
   @Get('by-slug/:slug')
@@ -103,7 +115,11 @@ export class ArticlesController {
   @ApiResponse({ status: 403, description: 'Access denied' })
   async findBySlug(@Param('slug') slug: string, @Req() req: Request) {
     const user = req.user as any;
-    return this.articlesService.findBySlug(slug, user?.id, user?.session_type === 'backstage');
+    const [seeAll, seeOwn] = await Promise.all([
+      this.capabilitiesService.canAny(user, ARTICLE_ACCESS.all),
+      this.capabilitiesService.canAny(user, ARTICLE_ACCESS.own),
+    ]);
+    return this.articlesService.findBySlug(slug, user?.id, seeAll, seeOwn);
   }
 
   @Patch(':id')
@@ -122,10 +138,11 @@ export class ArticlesController {
   ) {
     const userId = (req.user as any).id;
     const [canEditAny, canEditOwn] = await Promise.all([
-      this.capabilitiesService.userHasCapability(userId, 'article.edit.any'),
-      this.capabilitiesService.userHasCapability(userId, 'article.edit.own'),
+      this.capabilitiesService.can(req.user as any, 'article.edit.any'),
+      this.capabilitiesService.can(req.user as any, 'article.edit.own'),
     ]);
-    return this.articlesService.update(id, dto, userId, canEditOwn, canEditAny);
+    const canPublish = await this.capabilitiesService.can(req.user as any, 'article.publish');
+    return this.articlesService.update(id, dto, userId, canEditOwn, canEditAny, canPublish);
   }
 
   @Delete(':id')
@@ -140,8 +157,8 @@ export class ArticlesController {
   async remove(@Param('id') id: string, @Req() req: Request) {
     const userId = (req.user as any).id;
     const [canDeleteAny, canDeleteOwn] = await Promise.all([
-      this.capabilitiesService.userHasCapability(userId, 'article.delete.any'),
-      this.capabilitiesService.userHasCapability(userId, 'article.delete.own'),
+      this.capabilitiesService.can(req.user as any, 'article.delete.any'),
+      this.capabilitiesService.can(req.user as any, 'article.delete.own'),
     ]);
     await this.articlesService.remove(id, userId, canDeleteOwn, canDeleteAny);
   }
@@ -158,8 +175,8 @@ export class ArticlesController {
   async restore(@Param('id') id: string, @Req() req: Request) {
     const userId = (req.user as any).id;
     const [canDeleteAny, canDeleteOwn] = await Promise.all([
-      this.capabilitiesService.userHasCapability(userId, 'article.delete.any'),
-      this.capabilitiesService.userHasCapability(userId, 'article.delete.own'),
+      this.capabilitiesService.can(req.user as any, 'article.delete.any'),
+      this.capabilitiesService.can(req.user as any, 'article.delete.own'),
     ]);
     return this.articlesService.restore(id, userId, canDeleteOwn, canDeleteAny);
   }
@@ -168,11 +185,13 @@ export class ArticlesController {
   @UseGuards(JwtAuthGuard, BackstageGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'List article versions' })
-  getVersions(
+  async getVersions(
     @Param('id') id: string,
+    @Req() req: Request,
     @Query('page') page?: number,
     @Query('limit') limit?: number,
   ) {
+    await this.assertEditAccess(id, req.user as any);
     return this.articlesService.getVersions(id, page, limit);
   }
 
@@ -180,7 +199,8 @@ export class ArticlesController {
   @UseGuards(JwtAuthGuard, BackstageGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Get a specific article version' })
-  getVersion(@Param('id') id: string, @Param('vnum') vnum: string) {
+  async getVersion(@Param('id') id: string, @Param('vnum') vnum: string, @Req() req: Request) {
+    await this.assertEditAccess(id, req.user as any);
     return this.articlesService.getVersion(id, parseInt(vnum, 10));
   }
 
@@ -188,12 +208,23 @@ export class ArticlesController {
   @UseGuards(JwtAuthGuard, BackstageGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Restore article to a previous version (creates new draft)' })
-  restoreVersion(
+  async restoreVersion(
     @Param('id') id: string,
     @Param('vnum') vnum: string,
     @Req() req: Request,
   ) {
     const userId = (req.user as any).id;
-    return this.articlesService.restoreVersion(id, parseInt(vnum, 10), userId);
+    await this.assertEditAccess(id, req.user as any);
+    const canPublish = await this.capabilitiesService.can(req.user as any, 'article.publish');
+    return this.articlesService.restoreVersion(id, parseInt(vnum, 10), userId, canPublish);
+  }
+
+  /** History is part of editing: reading or restoring it needs edit access to that article. */
+  private async assertEditAccess(id: string, user: { id: string; session_type?: 'customer' | 'backstage' }) {
+    const [canEditAny, canEditOwn] = await Promise.all([
+      this.capabilitiesService.can(user, 'article.edit.any'),
+      this.capabilitiesService.can(user, 'article.edit.own'),
+    ]);
+    await this.articlesService.assertEditAccess(id, user.id, canEditOwn, canEditAny);
   }
 }

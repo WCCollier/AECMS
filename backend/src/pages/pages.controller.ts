@@ -21,10 +21,16 @@ import { CapabilityGuard } from '../capabilities/guards/capability.guard';
 import { RequiresCapability } from '../capabilities/decorators/requires-capability.decorator';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 
+import { CapabilitiesService } from '../capabilities/capabilities.service';
+import { PAGE_ACCESS } from '../capabilities/content-access';
+
 @ApiTags('pages')
 @Controller('pages')
 export class PagesController {
-  constructor(private readonly pagesService: PagesService) {}
+  constructor(
+    private readonly pagesService: PagesService,
+    private readonly capabilitiesService: CapabilitiesService,
+  ) {}
 
   @Post()
   @UseGuards(JwtAuthGuard, CapabilityGuard)
@@ -38,16 +44,16 @@ export class PagesController {
   @Get()
   @UseGuards(OptionalJwtAuthGuard)
   @ApiOperation({ summary: 'Get all pages with filtering and pagination' })
-  findAll(@Query() query: QueryPagesDto, @CurrentUser() user: any) {
-    const isAdmin = user?.session_type === 'backstage';
+  async findAll(@Query() query: QueryPagesDto, @CurrentUser() user: any) {
+    const isAdmin = await this.capabilitiesService.canAny(user, PAGE_ACCESS);
     return this.pagesService.findAll(query, user?.id, isAdmin);
   }
 
   @Get('hierarchy')
   @UseGuards(OptionalJwtAuthGuard)
   @ApiOperation({ summary: 'Get page hierarchy tree' })
-  getHierarchy(@CurrentUser() user: any) {
-    const isAdmin = user?.session_type === 'backstage';
+  async getHierarchy(@CurrentUser() user: any) {
+    const isAdmin = await this.capabilitiesService.canAny(user, PAGE_ACCESS);
     return this.pagesService.getHierarchy(user?.id, isAdmin);
   }
 
@@ -61,8 +67,8 @@ export class PagesController {
   @Get('by-path')
   @UseGuards(OptionalJwtAuthGuard)
   @ApiOperation({ summary: 'Resolve a URL path to a page (e.g., /author/bio)' })
-  findByPath(@Query('path') path: string, @CurrentUser() user: any) {
-    const isAdmin = user?.session_type === 'backstage';
+  async findByPath(@Query('path') path: string, @CurrentUser() user: any) {
+    const isAdmin = await this.capabilitiesService.canAny(user, PAGE_ACCESS);
     const segments = (path || '').replace(/^\//, '').split('/').filter(Boolean);
     return this.pagesService.findByPath(segments, user?.id, isAdmin);
   }
@@ -70,16 +76,16 @@ export class PagesController {
   @Get(':id')
   @UseGuards(OptionalJwtAuthGuard)
   @ApiOperation({ summary: 'Get page by ID' })
-  findById(@Param('id') id: string, @CurrentUser() user: any) {
-    const isAdmin = user?.session_type === 'backstage';
+  async findById(@Param('id') id: string, @CurrentUser() user: any) {
+    const isAdmin = await this.capabilitiesService.canAny(user, PAGE_ACCESS);
     return this.pagesService.findById(id, user?.id, isAdmin);
   }
 
   @Get('slug/:slug')
   @UseGuards(OptionalJwtAuthGuard)
   @ApiOperation({ summary: 'Get page by slug' })
-  findBySlug(@Param('slug') slug: string, @CurrentUser() user: any) {
-    const isAdmin = user?.session_type === 'backstage';
+  async findBySlug(@Param('slug') slug: string, @CurrentUser() user: any) {
+    const isAdmin = await this.capabilitiesService.canAny(user, PAGE_ACCESS);
     return this.pagesService.findBySlug(slug, user?.id, isAdmin);
   }
 
