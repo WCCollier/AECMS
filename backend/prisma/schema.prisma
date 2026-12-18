@@ -75,6 +75,7 @@ model User {
   // Relations
   oauth_accounts        OAuthAccount[]
   refresh_tokens        RefreshToken[]
+  agent_tokens          AgentToken[]
   capabilities          UserCapability[]
   articles              Article[]
   products              Product[]       @relation("ProductAuthor")
@@ -108,6 +109,25 @@ model OAuthAccount {
   @@unique([provider, provider_user_id])
   @@index([user_id])
   @@map("oauth_accounts")
+}
+
+/// Bearer token for an AI agent (MCP). Acts as `user`, never logs in; see docs/phases/PHASE_30_PLAN.md
+model AgentToken {
+  id           String    @id @default(uuid())
+  user_id      String
+  name         String
+  token_hash   String    @unique // SHA-256 of the token; the token itself is shown once
+  endpoint     String    // 'customer' | 'backstage'
+  capabilities String[]  @default([])
+  expires_at   DateTime
+  last_used_at DateTime?
+  created_at   DateTime  @default(now())
+  revoked_at   DateTime?
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@index([user_id, endpoint])
+  @@map("agent_tokens")
 }
 
 model RefreshToken {

@@ -15,7 +15,7 @@ Small, self-contained features that don't constitute major phase-level work. One
 | [FR-013](FR-013-x-timeline-tiptap-widget.md) | medium | accepted | X Account Timeline Widget — TipTap block node fetching latest N posts via X API v2; ISM bearer token; Redis cache; first-use inline setup |
 | [FR-018](FR-018-domain-alias-path-routes-and-proxy-mode.md) | medium | accepted | Domain Alias Path-Specific Routes & Proxy Mode — per-domain path overrides to unrelated content trees; wires up latent transparent-proxy routing; fixes `/api-proxy` mount-point bug that blocks it |
 | [FR-019](FR-019-substack-syndication.md) | medium | in-dev | Substack Syndication — weekly script catalogues `Articles`-tagged content, drafts (never publishes) the next 5 oldest→newest to Substack via its unofficial API, tracks synced state in a new `SubstackSyncRecord` table |
-| [FR-020](FR-020-mcp-agent-access.md) | large | draft | MCP access for the owner's Grok bot — one module, two endpoints (customer-facing and backstage) with separate revocable tokens |
+| [FR-020](FR-020-mcp-agent-access.md) | large | accepted (Phase 30) | MCP access for the owner's Grok bot — one module, two endpoints (customer-facing and backstage) with separate revocable tokens |
 
 ## Deployed
 

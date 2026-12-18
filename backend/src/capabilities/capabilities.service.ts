@@ -12,6 +12,8 @@ import { Capability, RoleCapability, UserCapability } from '@prisma/client';
 export interface Principal {
   id?: string;
   session_type?: 'customer' | 'backstage';
+  /** Set for AI-agent requests: the token's own capabilities, a further limit on the user's. */
+  agent_caps?: string[];
 }
 
 @Injectable()
@@ -156,6 +158,7 @@ export class CapabilitiesService {
   async can(principal: Principal | null | undefined, capabilityName: string): Promise<boolean> {
     if (!principal?.id) return false;
     if (requiresBackstage(capabilityName) && principal.session_type !== 'backstage') return false;
+    if (principal.agent_caps && !principal.agent_caps.includes(capabilityName)) return false;
     return this.userHasCapability(principal.id, capabilityName);
   }
 

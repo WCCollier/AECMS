@@ -55,6 +55,7 @@ Specific rules:
 **Phase 27**: 📋 PLANNED — Design Library: manual palettes, page templates, export/import. PRD: `docs/prd/16-design-library.md`. Plan: `docs/phases/PHASE_27_PLAN.md`
 **Phase 28**: 📋 PLANNED — Multi-layer section backgrounds. Plan: `docs/phases/PHASE_28_PLAN.md`
 **Phase 29**: 🚧 IN PROGRESS — Capability access model. Plan: `docs/phases/PHASE_29_PLAN.md`
+**Phase 30**: 📋 PLANNED — MCP agent access for the owner's Grok Bot (FR-020): pasted bearer tokens, `/mcp/customer` + `/mcp/backstage`, drafts only; OAuth deferred. Plan: `docs/phases/PHASE_30_PLAN.md`
 **Phase 31**: 💡 CONCEPT — Native mobile app. PRD: `docs/prd/14-mobile-app.md`
 
 **Test Status**: 141 frontend + 225 backend unit tests (all passing); 16 backend E2E tests (require Docker)

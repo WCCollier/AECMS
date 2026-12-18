@@ -32,6 +32,7 @@ import { RolesModule } from './roles/roles.module';
 import { SubscriptionsModule } from './subscriptions/subscriptions.module';
 import { EncryptionModule } from './encryption/encryption.module';
 import { AddressesModule } from './addresses/addresses.module';
+import { AgentModule } from './agent/agent.module';
 
 @Module({
   imports: [
@@ -88,6 +89,7 @@ import { AddressesModule } from './addresses/addresses.module';
     SubscriptionsModule,
     EncryptionModule,
     AddressesModule,
+    AgentModule,
   ],
   controllers: [AppController],
   providers: [AppService],
