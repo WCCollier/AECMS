@@ -1,6 +1,6 @@
 # Phase 30: MCP Agent Access
 
-**Status**: 🚧 IN PROGRESS — stages 1-2 built (2026-12-18), not deployed
+**Status**: 🚧 IN PROGRESS — stages 1-3 built (2026-12-18), not deployed
 **Request**: FR-020 (design discussion and decisions)
 **Depends on**: Phase 29 (capability access model: `CapabilitiesService.can()`, publish capabilities)
 
@@ -35,7 +35,7 @@ The token is shown once. Both lists show last use and a Revoke button.
 
 1. **Foundation** (built):  additive `agent_tokens` table (hashed token, user, endpoint, capability list, expiry, last_used_at, revoked_at); token service; auth guard that yields a principal for `CapabilitiesService.can()`; per-token rate limit; audit records the token. Tests.
 2. **Customer endpoint** (built):  search and read published articles, products and pages; post and edit the bot's own comments (no deleting, per the no-deletion decision). Moderation tools only if the user holds `comment.moderate` (not in slice one).
-3. **Backstage endpoint**: list and read drafts; create and edit article, page and product drafts (articles from Markdown, converted to TipTap JSON); read tags and attach existing tags to drafts (renaming or deleting tags needs `tag.edit`, which is not allowed); list media. No orders, users, settings, payments or deletions.
+3. **Backstage endpoint** (built):  list and read drafts; create and edit article, page and product drafts (articles from Markdown, converted to TipTap JSON); read tags and attach existing tags to drafts (renaming or deleting tags needs `tag.edit`, which is not allowed); list media. No orders, users, settings, payments or deletions.
 4. **Token screens**: account-page card and backstage panel, with step-up checks.
 5. **Live check**: connect the real Grok Bot; confirm the header, protocol version and approval behaviour; adjust.
 
@@ -59,6 +59,17 @@ The token is shown once. Both lists show last use and a Revoke button.
 - Every call writes an `agent.tool_call` audit entry with the token id; content bodies are not logged, only ids and lengths.
 - Verified over real HTTP against a throwaway Postgres: 401 without a token, with a bad one, and with the backstage token; reads, no draft leakage, post, list, edit; 429 after 60 requests a minute.
 - **Stage 5 must settle the public URL.** The backend lives behind the website's `/api-proxy`; confirm the Grok connector can reach `/mcp/customer` and `/mcp/backstage` over public HTTPS (through the proxy or the backend's own address) and that long-running or large requests are not cut off.
+
+## Stage 3 as built
+
+- `POST /mcp/backstage`, same transport and guard as the customer endpoint; its own tokens.
+- Tools are offered according to the token's capabilities: `list_drafts`, `read_draft`, `list_tags`, `list_media` (any content capability); `create_article_draft`, `update_article_draft`, `create_page_draft`, `update_page_draft`, `create_product_draft`, `update_product_draft`.
+- **No tool and no argument sets a status, publishes or deletes.** Extra arguments are stripped, so a smuggled `status: "published"` is ignored (checked). Updates also refuse anything that is not a draft, and the services independently refuse publishing without the publish capabilities no token can hold. Three layers: tool list, tool check, service check.
+- Markdown becomes TipTap JSON via `markdown-it` (`markdown-to-tiptap.ts`), so drafts open and edit normally in the editor. Raw HTML is plain text; unsafe link and image addresses are not turned into links or images; headings stop at level 3 (the editor's limit). Round-trip tests cover it.
+- Pages: a new draft is one section with one text zone. Updating text is allowed only for pages of that shape; anything with a richer layout is refused with a message to use the editor. Titles can still change.
+- Products: physical and service only (digital needs files the owner uploads). Created products record the owner as author; updates are limited to the owner's own drafts.
+- Tags are attached by slug and must already exist (no creating, renaming or deleting).
+- Verified over real HTTP on a throwaway Postgres: 26 checks plus the smuggled-status check; 18 audit rows including the refusals. Tests: 260 backend.
 
 ## Roadmap (deferred)
 

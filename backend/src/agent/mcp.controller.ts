@@ -3,11 +3,13 @@ import { ConfigService } from '@nestjs/config';
 import { ArticlesService } from '../articles/articles.service';
 import { ProductsService } from '../products/products.service';
 import { PagesService } from '../pages/pages.service';
+import { MediaService } from '../media/media.service';
 import { CommentsService } from '../comments/comments.service';
 import { CapabilitiesService } from '../capabilities/capabilities.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditLogService } from '../audit/audit.service';
 import { AgentAuthGuard } from './agent-auth.guard';
+import { buildBackstageServer } from './backstage-tools';
 import { buildCustomerServer } from './customer-tools';
 import { handleMcpRequest } from './mcp-runtime';
 
@@ -22,6 +24,7 @@ export class McpController {
     private products: ProductsService,
     private pages: PagesService,
     private comments: CommentsService,
+    private media: MediaService,
     private caps: CapabilitiesService,
     private prisma: PrismaService,
     private audit: AuditLogService,
@@ -34,6 +37,17 @@ export class McpController {
     if (req.method !== 'POST') return notAllowed(res);
     const server = buildCustomerServer(req.user, {
       articles: this.articles, products: this.products, pages: this.pages, comments: this.comments,
+      caps: this.caps, prisma: this.prisma, audit: this.audit, config: this.config,
+    });
+    await handleMcpRequest(server, req, res);
+  }
+
+  @All('backstage')
+  @UseGuards(AgentAuthGuard)
+  async backstage(@Req() req: any, @Res() res: any) {
+    if (req.method !== 'POST') return notAllowed(res);
+    const server = buildBackstageServer(req.user, {
+      articles: this.articles, products: this.products, pages: this.pages, media: this.media,
       caps: this.caps, prisma: this.prisma, audit: this.audit, config: this.config,
     });
     await handleMcpRequest(server, req, res);

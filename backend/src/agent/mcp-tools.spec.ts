@@ -44,3 +44,32 @@ describe('customer tools follow the token', () => {
     expect(tools([])).not.toContain('edit_comment');
   });
 });
+
+import { buildBackstageServer } from './backstage-tools';
+
+describe('backstage tools follow the token and never publish or delete', () => {
+  const server = (caps: string[]) =>
+    buildBackstageServer({ id: 'u', session_type: 'backstage', agent_token_id: 't', agent_caps: caps }, { config: { get: () => 'http://x' } } as any) as any;
+  const names = (caps: string[]) => Object.keys(server(caps)._registeredTools).sort();
+
+  it('offers nothing without capabilities', () => {
+    expect(names([])).toEqual([]);
+  });
+
+  it('offers reads plus only the writes the token holds', () => {
+    expect(names(['article.create'])).toEqual(['create_article_draft', 'list_drafts', 'list_media', 'list_tags', 'read_draft']);
+    expect(names(['page.edit'])).toContain('update_page_draft');
+    expect(names(['page.edit'])).not.toContain('create_page_draft');
+    expect(names(['product.edit.own'])).toContain('update_product_draft');
+  });
+
+  it('has no tool, and no argument, that sets status, publishes or deletes', () => {
+    const all = server(['article.create', 'article.edit.own', 'page.create', 'page.edit', 'product.create', 'product.edit.own'])._registeredTools;
+    for (const [name, tool] of Object.entries<any>(all)) {
+      expect(name).not.toMatch(/publish|delete|remove|status/);
+      const args = Object.keys(tool.inputSchema?.shape ?? {});
+      expect(args).not.toEqual(expect.arrayContaining(['status']));
+      expect(args).not.toEqual(expect.arrayContaining(['visibility']));
+    }
+  });
+});
