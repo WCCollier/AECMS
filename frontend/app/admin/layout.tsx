@@ -25,6 +25,7 @@ import {
   Tag,
   Store,
   Receipt,
+  Bot,
 } from 'lucide-react';
 import { getAdminAccessToken, clearAdminSession } from '@/lib/api';
 import adminApi from '@/lib/adminApi';
@@ -57,6 +58,7 @@ const navItems: { href: string; label: string; icon: React.ElementType }[] = [
   { href: '/admin/broadcasts', label: 'Broadcasts', icon: Mail },
   { href: '/admin/audit-log', label: 'Audit Log', icon: ClipboardList },
   { href: '/admin/domains', label: 'Domains', icon: Globe },
+  { href: '/admin/agent-tokens', label: 'Bot access', icon: Bot },
   { href: '/admin/settings/appearance', label: 'Appearance', icon: Paintbrush },
   { href: '/admin/settings', label: 'Settings', icon: Settings },
 ];

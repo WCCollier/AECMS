@@ -825,6 +825,25 @@ export class AuthService {
     return { message: 'Password changed successfully. Please log in again.' };
   }
 
+  /** Step-up check: the signed-in user re-enters their password. Throws if wrong. */
+  async assertPassword(userId: string, password: string): Promise<void> {
+    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    if (!user?.password_hash) throw new BadRequestException('This account has no password; connecting a bot needs one');
+    if (!password || !(await bcrypt.compare(password, user.password_hash))) {
+      throw new UnauthorizedException('Password is incorrect');
+    }
+  }
+
+  /** Step-up check: a fresh authenticator code for the signed-in user. Throws if wrong. */
+  async assertTotp(userId: string, code: string): Promise<void> {
+    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    if (!user?.totp_secret_enc || !user.totp_enabled) throw new BadRequestException('2FA is not set up for this account');
+    const secret = (await this.encryption.decrypt(user.totp_secret_enc)) ?? '';
+    if (!code || !speakeasy.totp.verify({ secret, encoding: 'base32', token: String(code), window: 1 })) {
+      throw new UnauthorizedException('Invalid authenticator code');
+    }
+  }
+
   async deleteAccount(userId: string, password: string): Promise<{ message: string }> {
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
     if (!user) throw new NotFoundException('User not found');

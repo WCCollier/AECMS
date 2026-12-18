@@ -19,6 +19,7 @@ export const ADMIN_PANELS: Record<string, readonly string[]> = {
   '/admin/broadcasts': ['broadcast.send'],
   '/admin/audit-log': ['system.view_audit'],
   '/admin/domains': ['domain.manage'],
+  '/admin/agent-tokens': ['agent.token.manage'],
   '/admin/settings/appearance': ['system.appearance'],
   '/admin/settings': [
     'system.configure.general',

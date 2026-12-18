@@ -55,7 +55,7 @@ Specific rules:
 **Phase 27**: 📋 PLANNED — Design Library: manual palettes, page templates, export/import. PRD: `docs/prd/16-design-library.md`. Plan: `docs/phases/PHASE_27_PLAN.md`
 **Phase 28**: 📋 PLANNED — Multi-layer section backgrounds. Plan: `docs/phases/PHASE_28_PLAN.md`
 **Phase 29**: 🚧 IN PROGRESS — Capability access model. Plan: `docs/phases/PHASE_29_PLAN.md`
-**Phase 30**: 📋 PLANNED — MCP agent access for the owner's Grok Bot (FR-020): pasted bearer tokens, `/mcp/customer` + `/mcp/backstage`, drafts only; OAuth deferred. Plan: `docs/phases/PHASE_30_PLAN.md`
+**Phase 30**: 🚧 IN PROGRESS — MCP agent access for the owner's Grok Bot (FR-020): pasted bearer tokens, `/mcp/customer` + `/mcp/backstage`, drafts only; OAuth deferred. Plan: `docs/phases/PHASE_30_PLAN.md`
 **Phase 31**: 💡 CONCEPT — Native mobile app. PRD: `docs/prd/14-mobile-app.md`
 
 **Test Status**: 141 frontend + 225 backend unit tests (all passing); 16 backend E2E tests (require Docker)
@@ -101,7 +101,7 @@ Backstage access is **capability-scoped, not role-hardcoded**:
 | `'backstage'` | Requires backstage login | `JwtAuthGuard → BackstageGuard → CapabilityGuard` |
 | `'customer'` | Available in customer-facing experience | `JwtAuthGuard → CapabilityGuard` (no BackstageGuard) |
 
-Current counts: **44 backstage** + **14 customer** = **58 total capabilities** (`backend/src/capabilities/capability-definitions.ts`; `scripts/seed-minimal.js` and `prisma/seed.ts` keep copies, and a test checks they match).
+Current counts: **45 backstage** + **14 customer** = **59 total capabilities** (`backend/src/capabilities/capability-definitions.ts`; `scripts/seed-minimal.js` and `prisma/seed.ts` keep copies, and a test checks they match).
 
 **Access rule (PRD 09 § How Capabilities Determine Access):** the scope label decides everything. Check capabilities with `CapabilitiesService.can(req.user, name)` (or `CapabilityGuard`), which refuses a backstage capability on a customer session; do not treat `session_type === 'backstage'` as permission for anything. Backstage panels are mapped to capabilities in `frontend/lib/adminPanels.ts`. Comment moderation (`comment.view.all`, `comment.moderate`, `comment.delete`, `comment.edit.any`) is customer-scoped (reviews are comments, so there is no separate review capability). `system.export_data` gates the orders CSV export; `registration.configure` gates the registration policy (default role, approval gate) on `/admin/registrations`. A test fails if a defined capability is referenced nowhere.
 

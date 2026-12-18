@@ -8,12 +8,13 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useOrders } from '@/hooks/useOrders';
 import { Button, Input, PasswordInput } from '@/components/ui';
 import api, { getErrorMessage } from '@/lib/api';
-import { ShoppingBag, MessageSquare, Lock, Trash2, ChevronRight, Star, Pencil, ExternalLink, MapPin, Bell, Plus, Check, UserPen } from 'lucide-react';
+import { ShoppingBag, MessageSquare, Lock, Trash2, ChevronRight, Star, Pencil, ExternalLink, MapPin, Bell, Plus, Check, UserPen, Bot } from 'lucide-react';
 import useSWR from 'swr';
 import { fetcher } from '@/lib/swr';
 import type { Comment, PaginatedResponse, UserAddress } from '@/types';
 import { CommentForm } from '@/components/comments/CommentForm';
 import { DigitalLibraryPanel } from '@/components/digital/DigitalLibraryPanel';
+import { AgentTokenManager } from '@/components/agent/AgentTokenManager';
 import { orderStatusClass } from '@/lib/orderStatus';
 
 const formatPrice = (p: number) =>
@@ -31,7 +32,7 @@ export function AccountPageClient() {
     fetcher,
   );
 
-  const [activeSection, setActiveSection] = useState<'profile' | 'orders' | 'comments' | 'addresses' | 'notifications' | 'password' | 'delete' | null>(null);
+  const [activeSection, setActiveSection] = useState<'profile' | 'orders' | 'comments' | 'addresses' | 'notifications' | 'bot' | 'password' | 'delete' | null>(null);
 
   // Edit profile state
   const [profileForm, setProfileForm] = useState({ firstName: '', lastName: '', username: '' });
@@ -527,6 +528,25 @@ export function AccountPageClient() {
                 <Plus className="w-4 h-4" /> Add address
               </button>
             )}
+          </div>
+        )}
+      </section>
+
+      {/* Bot access */}
+      <section className="bg-surface border border-border rounded-xl mb-6 overflow-hidden">
+        <button
+          onClick={() => setActiveSection(activeSection === 'bot' ? null : 'bot')}
+          className="w-full flex items-center justify-between px-6 py-4 hover:bg-surface-raised transition-colors"
+        >
+          <div className="flex items-center gap-3">
+            <Bot className="w-5 h-5 text-accent" />
+            <span className="font-semibold">Bot access</span>
+          </div>
+          <ChevronRight className={`w-4 h-4 text-foreground/40 transition-transform ${activeSection === 'bot' ? 'rotate-90' : ''}`} />
+        </button>
+        {activeSection === 'bot' && (
+          <div className="border-t border-border px-6 py-4">
+            <AgentTokenManager client={api} endpoint="customer" stepUp="password" />
           </div>
         )}
       </section>

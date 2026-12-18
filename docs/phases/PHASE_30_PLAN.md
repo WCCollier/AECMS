@@ -1,6 +1,6 @@
 # Phase 30: MCP Agent Access
 
-**Status**: 🚧 IN PROGRESS — stages 1-3 built (2026-12-18), not deployed
+**Status**: 🚧 IN PROGRESS — stages 1-4 built (2026-12-18), not deployed
 **Request**: FR-020 (design discussion and decisions)
 **Depends on**: Phase 29 (capability access model: `CapabilitiesService.can()`, publish capabilities)
 
@@ -70,6 +70,18 @@ The token is shown once. Both lists show last use and a Revoke button.
 - Products: physical and service only (digital needs files the owner uploads). Created products record the owner as author; updates are limited to the owner's own drafts.
 - Tags are attached by slug and must already exist (no creating, renaming or deleting).
 - Verified over real HTTP on a throwaway Postgres: 26 checks plus the smuggled-status check; 18 audit rows including the refusals. Tests: 260 backend.
+
+## Stage 4 as built
+
+- New Owner-only backstage capability `agent.token.manage` (now 45 backstage + 14 customer = 59). Owner receives it through the existing owner capability sync; it is in all three definition lists.
+- `AgentTokensController` at `/agent-tokens`: `GET options`, and `GET/POST/DELETE` for `customer` and `backstage`.
+  - Customer connection: customer session + the password typed again (`AuthService.assertPassword`).
+  - Backstage connection: backstage session + `agent.token.manage` + a fresh authenticator code (`AuthService.assertTotp`).
+  - A token can hold only what its creator holds today (and never more than the ceiling). Bot tokens cannot reach these routes (login sessions only).
+  - Password/code guessing is limited to 10 tries per 15 minutes per user (in memory per instance).
+- Screens: one shared `AgentTokenManager` component. Customer: "Bot access" section on the account page. Backstage: `/admin/agent-tokens` panel ("Bot access", mapped to `agent.token.manage` in `adminPanels.ts`). New token shown once with Copy; list shows status, expiry, last use, Revoke.
+- The address shown on the screens is `<site>/api-proxy/mcp/<endpoint>`; whether the proxy carries it correctly is a stage 5 live check.
+- Verified over HTTP on a throwaway database (19 checks): wrong password/code refused, ceiling and held-capability filtering, token authenticates then stops after revoke, bot token and wrong-session refusals, step-up rate limit. Not browser-tested.
 
 ## Roadmap (deferred)
 
