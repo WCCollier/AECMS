@@ -1,6 +1,6 @@
 # Phase 30: MCP Agent Access
 
-**Status**: 🚧 IN PROGRESS — stage 1 built (2026-12-18), not deployed
+**Status**: 🚧 IN PROGRESS — stages 1-2 built (2026-12-18), not deployed
 **Request**: FR-020 (design discussion and decisions)
 **Depends on**: Phase 29 (capability access model: `CapabilitiesService.can()`, publish capabilities)
 
@@ -34,7 +34,7 @@ The token is shown once. Both lists show last use and a Revoke button.
 ## Stages
 
 1. **Foundation** (built):  additive `agent_tokens` table (hashed token, user, endpoint, capability list, expiry, last_used_at, revoked_at); token service; auth guard that yields a principal for `CapabilitiesService.can()`; per-token rate limit; audit records the token. Tests.
-2. **Customer endpoint**: search and read published articles, products and pages; post and edit the bot's own comments (no deleting, per the no-deletion decision). Moderation tools only if the user holds `comment.moderate` (not in slice one).
+2. **Customer endpoint** (built):  search and read published articles, products and pages; post and edit the bot's own comments (no deleting, per the no-deletion decision). Moderation tools only if the user holds `comment.moderate` (not in slice one).
 3. **Backstage endpoint**: list and read drafts; create and edit article, page and product drafts (articles from Markdown, converted to TipTap JSON); read tags and attach existing tags to drafts (renaming or deleting tags needs `tag.edit`, which is not allowed); list media. No orders, users, settings, payments or deletions.
 4. **Token screens**: account-page card and backstage panel, with step-up checks.
 5. **Live check**: connect the real Grok Bot; confirm the header, protocol version and approval behaviour; adjust.
@@ -48,6 +48,17 @@ The token is shown once. Both lists show last use and a Revoke button.
 - `CapabilitiesService.can()` refuses anything outside the token's `agent_caps`, so effective permission is token ∩ user.
 - Token create and revoke are written to the audit log. Stage 2-3 tool calls will log `agent.tool_call` with the token id.
 - Note for tools: compute permission flags with `can()` as the controllers do; never use the owner shortcut.
+
+## Stage 2 as built
+
+- `POST /mcp/customer`, stateless Streamable HTTP, answered as plain JSON (no SSE, so it passes through proxies). GET and DELETE return 405. A missing `MCP-Protocol-Version` header is accepted (checked). Official SDK `@modelcontextprotocol/sdk` 1.32.x.
+- Read tools (always offered; see only what an anonymous visitor sees, never drafts): `search_content`, `read_article`, `read_product`, `read_page`, `list_comments` (authors are not identified; `mine` marks the bot's own).
+- Write tools, offered only if the token holds the capability and checked again on every call with `can()`: `post_comment`, `post_review`, `edit_comment`. Comment creation in `CommentsService` has an Owner shortcut, so the tool checks the token's capability first.
+- Article, product and page text is converted from TipTap JSON to Markdown; widgets become placeholders like `[mediaCarousel]`.
+- Server instructions and result notices tell the model that site text is written by other people and is data, not instructions.
+- Every call writes an `agent.tool_call` audit entry with the token id; content bodies are not logged, only ids and lengths.
+- Verified over real HTTP against a throwaway Postgres: 401 without a token, with a bad one, and with the backstage token; reads, no draft leakage, post, list, edit; 429 after 60 requests a minute.
+- **Stage 5 must settle the public URL.** The backend lives behind the website's `/api-proxy`; confirm the Grok connector can reach `/mcp/customer` and `/mcp/backstage` over public HTTPS (through the proxy or the backend's own address) and that long-running or large requests are not cut off.
 
 ## Roadmap (deferred)
 

@@ -36,6 +36,7 @@
     "@aws-sdk/s3-request-presigner": "^3.1071.0",
     "@google-cloud/secret-manager": "^6.2.0",
     "@google-cloud/storage": "^7.21.0",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "@nestjs/bull": "^11.0.4",
     "@nestjs/common": "^11.0.1",
     "@nestjs/config": "^4.0.2",
@@ -71,7 +72,8 @@
     "rxjs": "^7.8.1",
     "sharp": "^0.34.5",
     "speakeasy": "^2.0.0",
-    "stripe": "^20.3.0"
+    "stripe": "^20.3.0",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@eslint/eslintrc": "^3.2.0",
