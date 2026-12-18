@@ -55,6 +55,7 @@ export const CAPABILITY_DEFINITIONS: CapabilityDefinition[] = [
   { name: 'domain.manage',       category: 'system',    scope: 'backstage', description: 'Manage domain aliases' },
   // Appearance
   { name: 'system.appearance',   category: 'system',    scope: 'backstage', description: 'Change site visual theme' },
+  { name: 'agent.token.manage',  category: 'system',    scope: 'backstage', description: 'Create and revoke bot (MCP) access tokens for the backstage' },
   // Digital Delivery
   { name: 'digital.deliver',     category: 'ecommerce', scope: 'backstage', description: 'Manage digital delivery — extend/regenerate download tokens' },
   // Mul Converter

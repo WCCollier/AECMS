@@ -1,6 +1,6 @@
 # FR-020: MCP Access for the Owner's AI Agent
 
-**Status:** `draft`
+**Status:** `accepted` — built as Phase 30 (`docs/phases/PHASE_30_PLAN.md`)
 **Requested:** 2026-12-16
 **Deployed:** —
 **Size:** `large` (new module + new table; may warrant promotion to a Phase)
@@ -18,6 +18,7 @@ Let the owner's Grok social-media bot act in the CMS through the Model Context P
 | Date | Status | Note |
 |------|--------|------|
 | 2026-12-16 | draft | Initial request and design analysis; awaiting owner decisions |
+| 2026-12-18 | accepted | Owner approved: promoted to Phase 30; pasted tokens first, OAuth deferred to the roadmap; no deletion by the bot; bot acts under the owner's user without using the owner's login |
 
 ---
 
