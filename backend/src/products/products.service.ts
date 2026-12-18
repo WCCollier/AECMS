@@ -32,7 +32,9 @@ export class ProductsService {
   /**
    * Create a new product
    */
-  async create(dto: CreateProductDto) {
+  /** The creator becomes the author; only someone who can edit any product may name another author. */
+  async create(dto: CreateProductDto, canPublish = false, creatorId: string | null = null, canEditAny = false) {
+    this.checkPublishAccess(undefined, dto.status, canPublish);
     // Generate slug if not provided
     const slug = dto.slug || this.generateSlug(dto.title);
 
@@ -96,7 +98,7 @@ export class ProductsService {
         visibility: dto.visibility || 'public',
         guest_purchaseable: dto.guest_purchaseable ?? false,
         product_type: dto.product_type || 'physical',
-        author_id: dto.author_id ?? null,
+        author_id: canEditAny ? (dto.author_id ?? creatorId) : creatorId,
         og_image_url: dto.og_image_url ?? null,
         meta_title: dto.meta_title,
         meta_description: dto.meta_description,
@@ -131,6 +133,14 @@ export class ProductsService {
     });
     const result = await this.transformProduct(fresh!);
     return warnings.length ? { ...result, warnings } : result;
+  }
+
+  /** Changing what the public sees (going live, or altering a live product) needs product.publish. */
+  private checkPublishAccess(current: string | undefined, next: string | undefined, canPublish: boolean) {
+    if (canPublish) return;
+    if (current === 'published' || next === 'published') {
+      throw new ForbiddenException('Publishing, or changing a published product, requires the product.publish capability');
+    }
   }
 
   private async createProductVersion(product: any, userId: string, summary?: string) {
@@ -367,7 +377,7 @@ export class ProductsService {
   /**
    * Update product
    */
-  async update(id: string, dto: UpdateProductDto, userId: string, canEditOwn = false, canEditAny = false) {
+  async update(id: string, dto: UpdateProductDto, userId: string, canEditOwn = false, canEditAny = false, canPublish = false) {
     const product = await this.prisma.product.findUnique({
       where: { id },
     });
@@ -381,6 +391,7 @@ export class ProductsService {
     if (!(canEditAny && product.admin_can_edit) && !(canEditOwn && authorMatch)) {
       throw new ForbiddenException('You do not have permission to edit this product');
     }
+    this.checkPublishAccess(product.status, dto.status, canPublish);
 
     const updateWarnings: string[] = [];
 
@@ -610,10 +621,11 @@ export class ProductsService {
     return version;
   }
 
-  async restoreVersion(productId: string, versionNumber: number, userId: string) {
+  async restoreVersion(productId: string, versionNumber: number, userId: string, canPublish = false) {
     const version = await this.getVersion(productId, versionNumber);
     const product = await this.prisma.product.findFirst({ where: { id: productId, deleted_at: null } });
     if (!product) throw new NotFoundException('Product not found');
+    this.checkPublishAccess(product.status, undefined, canPublish);
 
     const restored = await this.prisma.product.update({
       where: { id: productId },

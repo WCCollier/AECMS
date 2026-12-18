@@ -5,6 +5,8 @@ import { CAPABILITY_DEFINITIONS, requiresBackstage } from './capability-definiti
 import { CapabilitiesService } from './capabilities.service';
 import { ARTICLE_ACCESS, PAGE_ACCESS, PRODUCT_ACCESS } from './content-access';
 import { ArticlesService } from '../articles/articles.service';
+import { PagesService } from '../pages/pages.service';
+import { ProductsService } from '../products/products.service';
 
 const labels = (path: string) =>
   [...readFileSync(join(__dirname, '../..', path), 'utf8')
@@ -46,6 +48,17 @@ describe('capability access model', () => {
     expect(required.filter((c) => !defined.has(c))).toEqual([]);
   });
 
+  it('has no capability that nothing refers to', () => {
+    const src = join(__dirname, '..');
+    const text = readdirSync(src, { recursive: true, encoding: 'utf8' })
+      .filter((f) => f.endsWith('.ts') && !f.endsWith('.spec.ts') && !f.endsWith('capability-definitions.ts') && !f.endsWith('content-access.ts'))
+      .map((f) => readFileSync(join(src, f), 'utf8'))
+      .join('\n');
+    const content = readFileSync(join(src, 'capabilities/content-access.ts'), 'utf8');
+    const unused = CAPABILITY_DEFINITIONS.map((c) => c.name).filter((n) => !text.includes(`'${n}'`) && !content.includes(`'${n}'`));
+    expect(unused).toEqual([]);
+  });
+
   // The two seed scripts keep their own copies of the list
   it.each(['scripts/seed-minimal.js', 'prisma/seed.ts'])('%s labels capabilities like the definitions', (path) => {
     expect(labels(path)).toEqual(CAPABILITY_DEFINITIONS.map((c) => `${c.name}:${c.scope}`).sort());
@@ -72,5 +85,31 @@ describe('article publishing and drafts', () => {
     prisma.article.findFirst.mockResolvedValue({ ...article, status: 'draft' });
     await expect(service.findBySlug('s')).rejects.toThrow(NotFoundException);
     await expect(service.findBySlug('s', 'someone-else', false, true)).rejects.toThrow(NotFoundException);
+  });
+});
+
+describe('page and product publishing', () => {
+  const prisma = { page: { findUnique: jest.fn() }, pageVersion: { findUnique: jest.fn().mockResolvedValue({ title: 't', content: '' }) }, product: { findUnique: jest.fn(), findFirst: jest.fn() } };
+  const pages = new PagesService(prisma as any, {} as any, {} as any);
+  const products = new ProductsService(prisma as any, {} as any, {} as any, {} as any, {} as any);
+
+  it('refuses to publish a page without page.publish', async () => {
+    await expect(pages.create({ title: 't', content: '', status: 'published' } as any, 'me')).rejects.toThrow(ForbiddenException);
+    prisma.page.findUnique.mockResolvedValue({ id: 'p', status: 'draft', slug: 's' });
+    await expect(pages.update('p', { status: 'published' } as any, 'me', true)).rejects.toThrow(ForbiddenException);
+  });
+
+  it('refuses to change or take down a live page without page.publish', async () => {
+    prisma.page.findUnique.mockResolvedValue({ id: 'p', status: 'published', slug: 's' });
+    await expect(pages.update('p', { title: 'new' } as any, 'me', true)).rejects.toThrow(ForbiddenException);
+    await expect(pages.restorePageVersion('p', 1, 'me')).rejects.toThrow(ForbiddenException);
+  });
+
+  it('refuses to publish or change a live product without product.publish', async () => {
+    await expect(products.create({ title: 't', status: 'published' } as any)).rejects.toThrow(ForbiddenException);
+    prisma.product.findUnique.mockResolvedValue({ id: 'x', status: 'draft', author_id: 'me', admin_can_edit: true });
+    await expect(products.update('x', { status: 'published' } as any, 'me', true, true)).rejects.toThrow(ForbiddenException);
+    prisma.product.findUnique.mockResolvedValue({ id: 'x', status: 'published', author_id: 'me', admin_can_edit: true });
+    await expect(products.update('x', { title: 'new' } as any, 'me', true, true)).rejects.toThrow(ForbiddenException);
   });
 });

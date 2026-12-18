@@ -52,6 +52,7 @@ async function main() {
     { name: 'page.create',         category: 'content',   scope: 'backstage', description: 'Create pages' },
     { name: 'page.edit',           category: 'content',   scope: 'backstage', description: 'Edit pages' },
     { name: 'page.delete',         category: 'content',   scope: 'backstage', description: 'Delete pages' },
+    { name: 'page.publish',        category: 'content',   scope: 'backstage', description: 'Publish pages' },
     { name: 'media.upload',        category: 'content',   scope: 'backstage', description: 'Upload media files' },
     { name: 'media.delete',        category: 'content',   scope: 'backstage', description: 'Delete media files' },
     { name: 'media.manage',        category: 'content',   scope: 'backstage', description: 'Bulk-delete media files and replace file content' },
@@ -62,14 +63,12 @@ async function main() {
     { name: 'product.edit',        category: 'ecommerce', scope: 'backstage', description: 'Edit any product' },
     { name: 'product.delete.own',  category: 'ecommerce', scope: 'backstage', description: 'Delete own products' },
     { name: 'product.delete',      category: 'ecommerce', scope: 'backstage', description: 'Delete any product' },
+    { name: 'product.publish',     category: 'ecommerce', scope: 'backstage', description: 'Publish products' },
     { name: 'order.view.all',      category: 'ecommerce', scope: 'backstage', description: 'View all orders' },
     { name: 'order.edit',          category: 'ecommerce', scope: 'backstage', description: 'Edit orders' },
     { name: 'order.refund',        category: 'ecommerce', scope: 'backstage', description: 'Process refunds' },
 
     // Users
-    { name: 'user.create',         category: 'users',     scope: 'backstage', description: 'Create users' },
-    { name: 'user.edit',           category: 'users',     scope: 'backstage', description: 'Edit users' },
-    { name: 'user.delete',         category: 'users',     scope: 'backstage', description: 'Delete users' },
     { name: 'user.assign_role',    category: 'users',     scope: 'backstage', description: 'Assign user roles' },
     { name: 'user.assign_capability', category: 'users',  scope: 'backstage', description: 'Assign capabilities' },
 
@@ -77,7 +76,6 @@ async function main() {
     { name: 'comment.view.all',    category: 'content',   scope: 'customer', description: 'View all comments' },
     { name: 'comment.moderate',    category: 'content',   scope: 'customer', description: 'Moderate comments' },
     { name: 'comment.delete',      category: 'content',   scope: 'customer', description: 'Delete any comment' },
-    { name: 'review.moderate',     category: 'ecommerce', scope: 'customer', description: 'Moderate reviews' },
 
     // System — granular configure atoms (all Owner-only by default; designed to be delegatable)
     { name: 'system.configure.general',  category: 'system', scope: 'backstage', description: 'Edit General and Site Identity settings (title, tagline, homepage, favicon, logo, brand colour)' },
@@ -238,6 +236,7 @@ async function main() {
     'page.create',
     'page.edit',
     'page.delete',
+    'page.publish',
     'media.upload',
     'media.delete',
     'media.manage',
@@ -246,13 +245,12 @@ async function main() {
     'product.edit',
     'product.delete.own',
     'product.delete',
+    'product.publish',
     'order.view.all',
     'order.edit',
-    'user.edit',
     'comment.view.all',
     'comment.moderate',
     'comment.delete',
-    'review.moderate',
     'digital.deliver',
     'tag.edit',
   ];

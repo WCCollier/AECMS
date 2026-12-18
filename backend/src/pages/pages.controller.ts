@@ -37,8 +37,9 @@ export class PagesController {
   @RequiresCapability('page.create')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Create a new page' })
-  create(@Body() dto: CreatePageDto, @CurrentUser() user: any) {
-    return this.pagesService.create(dto, user.id);
+  async create(@Body() dto: CreatePageDto, @CurrentUser() user: any) {
+    const canPublish = await this.capabilitiesService.can(user, 'page.publish');
+    return this.pagesService.create(dto, user.id, canPublish);
   }
 
   @Get()
@@ -104,13 +105,14 @@ export class PagesController {
   @RequiresCapability('page.edit')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Update a page' })
-  update(
+  async update(
     @Param('id') id: string,
     @Body() dto: UpdatePageDto,
     @CurrentUser() user: any,
   ) {
     const isAdmin = user?.session_type === 'backstage';
-    return this.pagesService.update(id, dto, user.id, isAdmin);
+    const canPublish = await this.capabilitiesService.can(user, 'page.publish');
+    return this.pagesService.update(id, dto, user.id, isAdmin, canPublish);
   }
 
   @Delete(':id')
@@ -151,11 +153,12 @@ export class PagesController {
   @RequiresCapability('page.edit')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Restore page to a previous version (creates new draft)' })
-  restorePageVersion(
+  async restorePageVersion(
     @Param('id') id: string,
     @Param('vnum') vnum: string,
     @CurrentUser() user: any,
   ) {
-    return this.pagesService.restorePageVersion(id, parseInt(vnum, 10), user.id);
+    const canPublish = await this.capabilitiesService.can(user, 'page.publish');
+    return this.pagesService.restorePageVersion(id, parseInt(vnum, 10), user.id, canPublish);
   }
 }

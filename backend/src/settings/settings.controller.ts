@@ -14,6 +14,7 @@ import { CapabilityGuard } from '../capabilities/guards/capability.guard';
 import { RequiresCapability } from '../capabilities/decorators/requires-capability.decorator';
 import { SettingsService } from './settings.service';
 import { UpdateSettingsDto } from './dto/update-settings.dto';
+import { UpdateRegistrationDto } from './dto/update-registration.dto';
 import { TestEmailService } from './test-email.service';
 
 // Public read-only settings endpoint (no auth) — used by root layout for theme injection
@@ -125,6 +126,27 @@ export class SettingsController {
       Object.entries(dto.updates).filter(([k]) => k.startsWith('general.') || k.startsWith('identity.') || k.startsWith('security.')),
     );
     await this.settingsService.set(allowed, req.user.id);
+    return { message: 'Settings saved' };
+  }
+
+  // ── Registration policy ────────────────────────────────────────────────────
+  // Its own capability, so registrations can be managed without the General tab.
+
+  @Get('registration')
+  @RequiresCapability('registration.configure', 'system.configure.general')
+  @ApiOperation({ summary: 'Get the registration policy (default role, approval gate)' })
+  getRegistration() {
+    return this.settingsService.getRegistrationPolicy();
+  }
+
+  @Patch('registration')
+  @RequiresCapability('registration.configure', 'system.configure.general')
+  @ApiOperation({ summary: 'Update the registration policy' })
+  async updateRegistration(
+    @Body() dto: UpdateRegistrationDto,
+    @Request() req: any,
+  ) {
+    await this.settingsService.setRegistrationPolicy(dto, req.user.id);
     return { message: 'Settings saved' };
   }
 

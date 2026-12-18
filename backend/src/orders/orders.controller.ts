@@ -75,7 +75,7 @@ export class OrdersController {
 
   @Get('export')
   @UseGuards(JwtAuthGuard, BackstageGuard, CapabilityGuard)
-  @RequiresCapability('order.view.all')
+  @RequiresCapability('system.export_data')
   @ApiOperation({ summary: 'Download transaction history as CSV' })
   async exportCsv(
     @Query('from') fromStr: string,

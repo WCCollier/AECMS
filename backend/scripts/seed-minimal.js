@@ -25,6 +25,7 @@ const capabilities = [
   { name: 'page.create',         category: 'content',   scope: 'backstage', description: 'Create pages' },
   { name: 'page.edit',           category: 'content',   scope: 'backstage', description: 'Edit pages' },
   { name: 'page.delete',         category: 'content',   scope: 'backstage', description: 'Delete pages' },
+  { name: 'page.publish',        category: 'content',   scope: 'backstage', description: 'Publish pages' },
   { name: 'media.upload',        category: 'content',   scope: 'backstage', description: 'Upload media files' },
   { name: 'media.delete',        category: 'content',   scope: 'backstage', description: 'Delete media files' },
   { name: 'media.manage',        category: 'content',   scope: 'backstage', description: 'Bulk-delete media files and replace file content' },
@@ -34,20 +35,17 @@ const capabilities = [
   { name: 'product.edit',        category: 'ecommerce', scope: 'backstage', description: 'Edit any product' },
   { name: 'product.delete.own',  category: 'ecommerce', scope: 'backstage', description: 'Delete own products' },
   { name: 'product.delete',      category: 'ecommerce', scope: 'backstage', description: 'Delete any product' },
+  { name: 'product.publish',     category: 'ecommerce', scope: 'backstage', description: 'Publish products' },
   { name: 'order.view.all',      category: 'ecommerce', scope: 'backstage', description: 'View all orders' },
   { name: 'order.edit',          category: 'ecommerce', scope: 'backstage', description: 'Edit orders' },
   { name: 'order.refund',        category: 'ecommerce', scope: 'backstage', description: 'Process refunds' },
   // Users
-  { name: 'user.create',         category: 'users',     scope: 'backstage', description: 'Create users' },
-  { name: 'user.edit',           category: 'users',     scope: 'backstage', description: 'Edit users' },
-  { name: 'user.delete',         category: 'users',     scope: 'backstage', description: 'Delete users' },
   { name: 'user.assign_role',    category: 'users',     scope: 'backstage', description: 'Assign user roles' },
   { name: 'user.assign_capability', category: 'users',  scope: 'backstage', description: 'Assign capabilities' },
   // Comments & Reviews
   { name: 'comment.view.all',    category: 'content',   scope: 'customer', description: 'View all comments' },
   { name: 'comment.moderate',    category: 'content',   scope: 'customer', description: 'Moderate comments' },
   { name: 'comment.delete',      category: 'content',   scope: 'customer', description: 'Delete any comment' },
-  { name: 'review.moderate',     category: 'ecommerce', scope: 'customer', description: 'Moderate reviews' },
   // System — granular configure atoms
   { name: 'system.configure.general',  category: 'system', scope: 'backstage', description: 'Edit General and Site Identity settings' },
   { name: 'system.configure.email',    category: 'system', scope: 'backstage', description: 'Edit SMTP / email settings and send test emails' },
@@ -104,13 +102,19 @@ const guestCaps = [
 
 const adminBackstageCaps = [
   'article.create', 'article.edit.own', 'article.edit.any', 'article.delete.own',
-  'article.delete.any', 'article.publish', 'page.create', 'page.edit', 'page.delete',
+  'article.delete.any', 'article.publish', 'page.create', 'page.edit', 'page.delete', 'page.publish', 'product.publish',
   'media.upload', 'media.delete', 'product.create', 'product.edit.own', 'product.edit',
   'product.delete.own', 'product.delete', 'order.view.all', 'order.edit',
-  'user.edit', 'comment.view.all', 'comment.moderate', 'comment.delete', 'comment.edit.any',
-  'review.moderate', 'digital.deliver', 'registration.approve', 'account.delete.limited',
+  'comment.view.all', 'comment.moderate', 'comment.delete', 'comment.edit.any',
+  'digital.deliver', 'registration.approve', 'account.delete.limited',
   'tag.edit',
 ];
+
+const OBSOLETE_CAPABILITIES = ['system.configure', 'user.create', 'user.edit', 'user.delete', 'review.moderate'];
+
+// Existing capabilities that start gating something new. Admin is granted each once, so
+// behaviour it already had is kept; a later removal in the Role Manager then sticks.
+const ONE_TIME_ADMIN_GRANTS = ['system.export_data'];
 
 const defaultSettings = [
   // Tax defaults (all off — activate via Shop Config when legally ready)
@@ -169,13 +173,14 @@ async function main() {
   }
   console.log(`[seed-minimal] ✓ ${capabilities.length} capabilities upserted`);
 
-  // Remove legacy system.configure if present
-  const legacy = await prisma.capability.findUnique({ where: { name: 'system.configure' } });
-  if (legacy) {
-    await prisma.userCapability.deleteMany({ where: { capability_id: legacy.id } });
-    await prisma.roleCapability.deleteMany({ where: { capability_id: legacy.id } });
-    await prisma.capability.delete({ where: { id: legacy.id } });
-    console.log('[seed-minimal] ✓ Removed legacy system.configure capability');
+  // Remove capabilities that no longer exist (nothing enforced them)
+  for (const name of OBSOLETE_CAPABILITIES) {
+    const old = await prisma.capability.findUnique({ where: { name } });
+    if (!old) continue;
+    await prisma.userCapability.deleteMany({ where: { capability_id: old.id } });
+    await prisma.roleCapability.deleteMany({ where: { capability_id: old.id } });
+    await prisma.capability.delete({ where: { id: old.id } });
+    console.log(`[seed-minimal] ✓ Removed obsolete capability ${name}`);
   }
 
   console.log('[seed-minimal] Seeding roles...');
@@ -199,6 +204,14 @@ async function main() {
   const memberCount = await assignCapsToRole('member', memberCustomerCaps, newCapNames);
   const guestCount  = await assignCapsToRole('guest',  guestCaps, newCapNames);
   console.log(`[seed-minimal] ✓ admin:${adminCount} member:${memberCount} guest:${guestCount} caps assigned`);
+
+  for (const capName of ONE_TIME_ADMIN_GRANTS) {
+    const flag = `seed.admin_grant.${capName}`;
+    if (await prisma.siteSettings.findUnique({ where: { key: flag } })) continue;
+    await assignCapsToRole('admin', [capName], new Set([capName]));
+    await prisma.siteSettings.create({ data: { key: flag, value: 'done' } });
+    console.log(`[seed-minimal] ✓ Granted ${capName} to admin (one time)`);
+  }
 
   console.log('[seed-minimal] Seeding default site settings...');
   for (const s of defaultSettings) {

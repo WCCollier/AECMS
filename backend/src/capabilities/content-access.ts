@@ -11,9 +11,9 @@ export const ARTICLE_ACCESS = {
 };
 
 export const PRODUCT_ACCESS = {
-  all: ['product.edit', 'product.delete', 'digital.deliver', 'tag.edit'],
+  all: ['product.edit', 'product.delete', 'product.publish', 'digital.deliver', 'tag.edit'],
   own: ['product.create', 'product.edit.own', 'product.delete.own'],
 };
 
 /** Pages have no author, so there is no "own". */
-export const PAGE_ACCESS = ['page.create', 'page.edit', 'page.delete'];
+export const PAGE_ACCESS = ['page.create', 'page.edit', 'page.delete', 'page.publish'];

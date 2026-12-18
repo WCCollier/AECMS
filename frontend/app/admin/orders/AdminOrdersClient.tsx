@@ -9,6 +9,7 @@ import { Search, Eye, ShoppingCart, Download } from 'lucide-react';
 import type { Order, PaginatedResponse } from '@/types';
 import { orderStatusClass } from '@/lib/orderStatus';
 import adminApi from '@/lib/adminApi';
+import { useHasCap } from '@/lib/backstageCaps';
 
 function todayStr() {
   return new Date().toISOString().slice(0, 10);
@@ -24,6 +25,7 @@ export function AdminOrdersClient() {
   const [exportFrom, setExportFrom] = useState(firstOfMonthStr());
   const [exportTo, setExportTo] = useState(todayStr());
   const [exporting, setExporting] = useState(false);
+  const canExport = useHasCap()('system.export_data');
 
   const { data, isLoading } = useSWR<PaginatedResponse<Order>>(
     `/orders?page=${page}&limit=10${search ? `&search=${search}` : ''}`,
@@ -76,7 +78,7 @@ export function AdminOrdersClient() {
       <div className="flex items-center justify-between mb-8">
         <h1 className="text-3xl font-bold">Orders</h1>
         {/* CSV export */}
-        <div className="flex items-center gap-2">
+        {canExport && <div className="flex items-center gap-2">
           <input
             type="date"
             value={exportFrom}
@@ -102,7 +104,7 @@ export function AdminOrdersClient() {
             <Download className="w-3.5 h-3.5" />
             Export CSV
           </Button>
-        </div>
+        </div>}
       </div>
 
       {/* Search */}

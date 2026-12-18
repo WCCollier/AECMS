@@ -165,7 +165,7 @@ Capabilities are atomic. Roles are only named bundles of them. What a user can r
 - **Customer-scoped** capabilities can be exercised where the content is, from the front door. Example: a comment moderator flags, suppresses, edits or deletes comments on the article page, with no backstage login.
 - **Backstage-scoped** capabilities require the back door. Holding any one of them grants a backstage login, which shows only the control panels those capabilities need. Example: a contributor who can create and delete their own articles sees the Articles manager and no other panel.
 - A backstage login by itself grants nothing. Every action and every view of unpublished content is decided by a capability.
-- Publishing is its own capability (`article.publish`). Without it a writer can draft, but cannot publish or change a live article.
+- Publishing is its own capability for each content type (`article.publish`, `page.publish`, `product.publish`). Without it a writer can draft, but cannot publish or change a live item of that type.
 
 Each capability's scope label is the single thing that decides which login it needs, whether backstage opens, and which panels appear.
 
@@ -192,6 +192,7 @@ article.publish      - Publish articles
 page.create          - Create pages
 page.edit            - Edit pages
 page.delete          - Delete pages
+page.publish         - Publish pages
 media.upload         - Upload media files
 media.delete         - Delete media files
 category.manage      - Create/edit/delete categories
@@ -203,6 +204,7 @@ tag.manage           - Create/edit/delete tags
 product.create       - Create products
 product.edit         - Edit products
 product.delete       - Delete products
+product.publish      - Publish products
 order.view.own       - View own orders
 order.view.any       - View all orders
 order.manage         - Update order status, process refunds
@@ -212,6 +214,9 @@ checkout.guest       - Checkout without account
 ```
 
 **Users & Comments**:
+
+> Implementation note (2026-12-17): this list is the original design. The live capability list is `backend/src/capabilities/capability-definitions.ts`. `user.create`, `user.edit.*` and `user.delete` have no endpoint or screen and are not implemented; reviews are comments, moderated with the `comment.*` capabilities.
+
 ```
 user.create                  - Create user accounts
 user.edit.own                - Edit own profile

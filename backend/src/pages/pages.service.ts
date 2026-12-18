@@ -33,7 +33,8 @@ export class PagesService {
   /**
    * Create a new page
    */
-  async create(dto: CreatePageDto, authorId: string) {
+  async create(dto: CreatePageDto, authorId: string, canPublish = false) {
+    this.checkPublishAccess(undefined, dto.status, canPublish);
     // Generate slug if not provided
     const slug = dto.slug || this.generateSlug(dto.title);
 
@@ -359,7 +360,7 @@ export class PagesService {
   /**
    * Update page
    */
-  async update(id: string, dto: UpdatePageDto, userId: string, isAdmin = false) {
+  async update(id: string, dto: UpdatePageDto, userId: string, isAdmin = false, canPublish = false) {
     const page = await this.prisma.page.findUnique({
       where: { id },
     });
@@ -370,6 +371,7 @@ export class PagesService {
 
     // Check edit permissions
     this.checkEditAccess(page, userId, isAdmin);
+    this.checkPublishAccess(page.status, dto.status, canPublish);
 
     // Prevent the system homepage page from having its slug changed
     if (page.slug === '_home_' && dto.slug && dto.slug !== '_home_') {
@@ -562,6 +564,14 @@ export class PagesService {
   /**
    * Generate slug from title
    */
+  /** Changing what the public sees (going live, or altering a live page) needs page.publish. */
+  private checkPublishAccess(current: string | undefined, next: string | undefined, canPublish: boolean) {
+    if (canPublish) return;
+    if (current === 'published' || next === 'published') {
+      throw new ForbiddenException('Publishing, or changing a published page, requires the page.publish capability');
+    }
+  }
+
   private async createPageVersion(pageId: string, title: string, content: string, createdBy: string, summary?: string) {
     const last = await this.prisma.pageVersion.findFirst({
       where: { page_id: pageId },
@@ -604,10 +614,12 @@ export class PagesService {
     return version;
   }
 
-  async restorePageVersion(pageId: string, versionNumber: number, userId: string) {
+  async restorePageVersion(pageId: string, versionNumber: number, userId: string, canPublish = false) {
     const version = await this.getPageVersion(pageId, versionNumber);
     const page = await this.prisma.page.findUnique({ where: { id: pageId } });
     if (!page) throw new NotFoundException('Page not found');
+    // Restoring sets the page back to draft, which takes a live page offline.
+    this.checkPublishAccess(page.status, undefined, canPublish);
 
     await this.prisma.page.update({
       where: { id: pageId },

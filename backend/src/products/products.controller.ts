@@ -38,8 +38,12 @@ export class ProductsController {
   @RequiresCapability('product.create')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Create a new product' })
-  create(@Body() dto: CreateProductDto) {
-    return this.productsService.create(dto);
+  async create(@Body() dto: CreateProductDto, @CurrentUser() user: any) {
+    const [canPublish, canEditAny] = await Promise.all([
+      this.capabilitiesService.can(user, 'product.publish'),
+      this.capabilitiesService.can(user, 'product.edit'),
+    ]);
+    return this.productsService.create(dto, canPublish, user.id, canEditAny);
   }
 
   @Get()
@@ -97,11 +101,12 @@ export class ProductsController {
     @Body() dto: UpdateProductDto,
     @CurrentUser() user: any,
   ) {
-    const [canEditAny, canEditOwn] = await Promise.all([
+    const [canEditAny, canEditOwn, canPublish] = await Promise.all([
       this.capabilitiesService.can(user, 'product.edit'),
       this.capabilitiesService.can(user, 'product.edit.own'),
+      this.capabilitiesService.can(user, 'product.publish'),
     ]);
-    return this.productsService.update(id, dto, user.id, canEditOwn, canEditAny);
+    return this.productsService.update(id, dto, user.id, canEditOwn, canEditAny, canPublish);
   }
 
   @Patch(':id/stock')
@@ -170,12 +175,13 @@ export class ProductsController {
   @RequiresCapability('product.edit')
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Restore product to a previous version' })
-  restoreVersion(
+  async restoreVersion(
     @Param('id') id: string,
     @Param('vnum') vnum: string,
     @CurrentUser() user: any,
   ) {
-    return this.productsService.restoreVersion(id, parseInt(vnum, 10), user.id);
+    const canPublish = await this.capabilitiesService.can(user, 'product.publish');
+    return this.productsService.restoreVersion(id, parseInt(vnum, 10), user.id, canPublish);
   }
 
   @Get(':id/inventory-stats')
