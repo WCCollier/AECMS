@@ -1,4 +1,4 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditLogService } from '../audit/audit.service';
 import type { KeyProvider } from './key-provider.interface';
@@ -96,6 +96,33 @@ export class SettingsService {
     return Object.entries(ENV_KEY_MAP)
       .filter(([settingKey, envKey]) => !dbKeySet.has(settingKey) && Boolean(process.env[envKey]))
       .map(([settingKey]) => settingKey);
+  }
+
+  /** The registration policy, plus the roles it can name. */
+  async getRegistrationPolicy() {
+    const [defaultRole, requireApproval, roles] = await Promise.all([
+      this.get('general.default_role'),
+      this.get('general.require_registration_approval'),
+      this.prisma.role.findMany({ where: { name: { not: 'guest' } }, select: { name: true, label: true }, orderBy: { name: 'asc' } }),
+    ]);
+    return {
+      default_role: defaultRole || 'member',
+      require_registration_approval: requireApproval === 'true',
+      roles,
+    };
+  }
+
+  async setRegistrationPolicy(input: { default_role?: string; require_registration_approval?: boolean }, userId: string) {
+    const updates: Record<string, string> = {};
+    if (input.default_role !== undefined) {
+      const role = await this.prisma.role.findUnique({ where: { name: input.default_role } });
+      if (!role || role.name === 'guest') throw new BadRequestException('Unknown role');
+      updates['general.default_role'] = role.name;
+    }
+    if (input.require_registration_approval !== undefined) {
+      updates['general.require_registration_approval'] = input.require_registration_approval ? 'true' : 'false';
+    }
+    await this.set(updates, userId);
   }
 
   /** Returns the decrypted plaintext value for a single key, or null if not set */

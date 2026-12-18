@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import useSWR from 'swr';
 import { CheckCircle, XCircle, Clock, Loader2, UserCheck } from 'lucide-react';
 import adminApi from '@/lib/adminApi';
+import { useHasCap } from '@/lib/backstageCaps';
 
 interface PendingUser {
   id: string;
@@ -24,9 +25,62 @@ function formatDate(iso: string) {
   });
 }
 
+interface Policy {
+  default_role: string;
+  require_registration_approval: boolean;
+  roles: { name: string; label: string }[];
+}
+
+/** Default role and approval gate. Needs registration.configure. */
+function PolicyCard() {
+  const { data, mutate } = useSWR<Policy>('/settings/registration', fetcher);
+  const [error, setError] = useState('');
+
+  const save = async (patch: Partial<Pick<Policy, 'default_role' | 'require_registration_approval'>>) => {
+    setError('');
+    try {
+      await adminApi.patch('/settings/registration', patch);
+      await mutate();
+    } catch (err: any) {
+      setError(err?.response?.data?.message ?? 'Could not save');
+    }
+  };
+
+  if (!data) return null;
+  return (
+    <div className="mb-6 p-4 bg-neutral-900 border border-neutral-800 rounded-lg space-y-4">
+      <h2 className="text-lg font-semibold text-neutral-100">Registration policy</h2>
+      <label className="flex items-center gap-3 text-sm text-neutral-300">
+        <input
+          type="checkbox"
+          checked={data.require_registration_approval}
+          onChange={(e) => save({ require_registration_approval: e.target.checked })}
+        />
+        New accounts must be approved before they can log in
+      </label>
+      <label className="flex items-center gap-3 text-sm text-neutral-300">
+        Role given to new accounts
+        <select
+          value={data.default_role}
+          onChange={(e) => save({ default_role: e.target.value })}
+          className="bg-neutral-900 border border-neutral-700 rounded px-3 py-1.5 text-sm text-neutral-100"
+        >
+          {data.roles.map((r) => (
+            <option key={r.name} value={r.name}>{r.label}</option>
+          ))}
+        </select>
+      </label>
+      {error && <p className="text-sm text-red-400">{error}</p>}
+    </div>
+  );
+}
+
 export default function RegistrationsClient() {
+  const has = useHasCap();
+  const canApprove = has('registration.approve');
+  const canConfigure = has('registration.configure') || has('system.configure.general');
   const { data, mutate, isLoading } = useSWR<{ data: PendingUser[]; total: number }>(
-    '/users/pending',
+    canApprove ? '/users/pending' : null,
     fetcher,
   );
 
@@ -95,6 +149,8 @@ export default function RegistrationsClient() {
         </div>
       </div>
 
+      {canConfigure && <PolicyCard />}
+
       {flash && (
         <div className={`mb-4 p-3 rounded text-sm flex items-center gap-2 ${
           flash.type === 'success'
@@ -106,7 +162,7 @@ export default function RegistrationsClient() {
         </div>
       )}
 
-      {isLoading ? (
+      {!canApprove ? null : isLoading ? (
         <div className="flex items-center gap-2 text-neutral-400 py-12 justify-center">
           <Loader2 className="animate-spin" size={20} />
           Loading…

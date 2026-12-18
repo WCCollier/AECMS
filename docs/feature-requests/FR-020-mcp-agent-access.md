@@ -47,7 +47,7 @@ Let the owner's Grok social-media bot act in the CMS through the Model Context P
 - Grok Bot's approval cards raised by routines expire after 30 minutes and the action is then not performed.
 - New comments are stored as `approved` immediately; AI moderation runs afterwards.
 - No request rate limiting was found in the backend.
-- `article.publish` is now enforced (Phase 29). Pages and products still have no publish capability.
+- `article.publish` is now enforced (Phase 29). `page.publish` and `product.publish` are enforced too (Phase 29 follow-up), so "drafts only" can cover all three content types.
 - Moderation capabilities are customer-scoped, so moderation tools belong on the customer endpoint.
 - Depends on Phase 29: the token's session type and capability ceiling plug into `CapabilitiesService.can()`.
 

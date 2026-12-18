@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { ArrowLeft, Eye, LayoutTemplate, ArrowUpCircle } from 'lucide-react';
 import { Button, Input } from '@/components/ui';
 import adminApi from '@/lib/adminApi';
+import { useHasCap } from '@/lib/backstageCaps';
 import { PageZoneEditor } from '@/components/admin/PageZoneEditor';
 import { SectionsPageEditor } from '@/components/admin/SectionsPageEditor';
 import { VersionHistoryPanel } from '@/components/admin/VersionHistoryPanel';
@@ -96,6 +97,7 @@ export function EditPageClient({ pageId }: EditPageClientProps) {
   const [loading, setLoading] = useState(true);
   const [title, setTitle] = useState('');
   const [slug, setSlug] = useState('');
+  const canPublish = useHasCap()('page.publish');
   const [status, setStatus] = useState<'draft' | 'published' | 'archived'>('draft');
 
   // Content mode: 'sections' (new schema) or 'legacy' (flat zones)
@@ -312,9 +314,12 @@ export function EditPageClient({ pageId }: EditPageClientProps) {
             className="text-sm px-3 py-1.5 border border-border rounded-lg bg-background"
           >
             <option value="draft">Draft</option>
-            <option value="published">Published</option>
+            <option value="published" disabled={!canPublish && status !== 'published'}>Published</option>
             <option value="archived">Archived</option>
           </select>
+          {!canPublish && (
+            <span className="text-xs text-foreground/60">Publishing needs the publish capability.</span>
+          )}
           <Button onClick={handleSave} disabled={saving || saved || !dirty}>
             {saving ? 'Saving…' : saved ? 'Saved ✓' : 'Save Changes'}
           </Button>

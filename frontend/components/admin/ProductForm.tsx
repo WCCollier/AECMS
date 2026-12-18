@@ -14,6 +14,7 @@ import { MediaGalleryField } from '@/components/widgets';
 import type { GalleryEntry } from '@/components/widgets';
 import { TagField } from '@/components/admin/TagField';
 import adminApi from '@/lib/adminApi';
+import { useHasCap } from '@/lib/backstageCaps';
 import { getErrorMessage } from '@/lib/api';
 import { slugToSku } from '@/lib/sku';
 import type { MediaItem } from '@/types';
@@ -126,6 +127,7 @@ export function ProductForm({ productId, initialData, mainExtra, digitalFileCoun
   const currentStatus = watch('status');
 
   // Digital products cannot be published until at least one source file is attached
+  const mayPublish = useHasCap()('product.publish');
   const canPublish = productType !== 'digital' || digitalFileCount > 0;
 
   // Auto-reset to draft if the user switches to digital while status is published
@@ -322,9 +324,14 @@ export function ProductForm({ productId, initialData, mainExtra, digitalFileCoun
                   className="w-full px-3 py-2 border border-foreground/20 rounded-lg bg-background focus:outline-none focus:ring-2 focus:ring-foreground/20"
                 >
                   <option value="draft">Draft</option>
-                  {canPublish && <option value="published">Published</option>}
+                  {canPublish && <option value="published" disabled={!mayPublish}>Published</option>}
                   <option value="archived">Discontinued</option>
                 </select>
+                {!mayPublish && (
+                  <p className="text-xs text-foreground/60 mt-1">
+                    Publishing, or changing a published product, needs the publish capability.
+                  </p>
+                )}
                 {productType === 'digital' && !canPublish && (
                   <p className="text-xs text-orange-500 mt-1.5">
                     Upload at least one source file to enable publishing.
