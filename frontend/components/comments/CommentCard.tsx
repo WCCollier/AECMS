@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import { publicName } from '@/lib/publicName';
 import { Star, BadgeCheck, Pencil, Trash2 } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
 import api, { getErrorMessage } from '@/lib/api';
@@ -28,11 +29,9 @@ function StarDisplay({ value }: { value: number }) {
 }
 
 function authorName(user: Comment['user']): string {
+  // Public payloads carry only a username; real names and emails are never shown here.
   if (!user) return 'Anonymous';
-  if (user.first_name || user.last_name)
-    return [user.first_name, user.last_name].filter(Boolean).join(' ');
-  // Never derive a public name from the email address.
-  return user.username || 'Member';
+  return publicName(user);
 }
 
 function formatDate(s: string) {

@@ -63,8 +63,8 @@ export interface Article {
   visibility: 'public' | 'logged_in_only' | 'admin_only';
   status: 'draft' | 'published' | 'archived';
   published_at: string | null;
-  /** Public display info only: never the email or the encrypted name columns. */
-  author: { id: string; username?: string | null; first_name?: string | null; last_name?: string | null } | null;
+  /** Public payloads carry only id and username: no email, no real name. */
+  author: { id: string; username?: string | null } | null;
   tags: Tag[];
   created_at: string;
   updated_at: string;
@@ -402,13 +402,17 @@ export interface KindleDevice {
 
 // Comment types
 
-/** A person as the public sees them. `email` only comes back for moderators (comment.view.all). */
+/**
+ * A person as the public sees them: id and username only. The email and real
+ * name come back only in the moderation views (comment.view.all), and are never
+ * rendered on public pages.
+ */
 export interface CommentAuthor {
   id: string;
-  email?: string;
   username?: string | null;
-  first_name: string | null;
-  last_name: string | null;
+  email?: string | null;
+  first_name?: string | null;
+  last_name?: string | null;
 }
 
 // A rating dimension within a review-type comment.

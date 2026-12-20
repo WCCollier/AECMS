@@ -12,7 +12,7 @@ interface ArticleFullEmbedProps {
 }
 
 export function ArticleFullEmbed({ article, depth }: ArticleFullEmbedProps) {
-  const authorName = [article.author?.first_name, article.author?.last_name].filter(Boolean).join(' ') || '';
+  const authorName = article.author?.username || '';
   const publishedDate = article.published_at ? new Date(article.published_at).toLocaleDateString() : '';
   const primaryImage = article.media?.find((m) => m.is_primary) ?? article.media?.[0];
   const imageUrl = primaryImage?.url ?? article.featured_image_url ?? null;

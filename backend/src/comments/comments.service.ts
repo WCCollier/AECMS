@@ -14,7 +14,7 @@ import { CreateCommentDto, UpdateCommentDto, QueryCommentsDto } from './dto';
 import { CommentStatus, ModerationStatus, User } from '@prisma/client';
 import { AuditLogService } from '../audit/audit.service';
 import { EncryptionService } from '../encryption/encryption.service';
-import { BACKSTAGE_USER_SELECT, toPublicUser } from '../common/public-user';
+import { MODERATOR_USER_SELECT, PUBLIC_USER_SELECT, toModeratorUser, toPublicUser } from '../common/public-user';
 
 @Injectable()
 export class CommentsService {
@@ -31,27 +31,32 @@ export class CommentsService {
   // ── Shared Prisma includes ────────────────────────────────────────────────
 
   /**
-   * Comments carry their writer. Publicly that is an id, username and display
-   * name only; the moderation views (backstage) also get the email.
+   * Comments carry their writer. Publicly that is an id and a username only;
+   * the moderation views (comment.view.all / comment.moderate) also get the
+   * email and real name.
    */
-  private async present(comment: any, includeEmail = false): Promise<any> {
+  private async present(comment: any, moderator = false): Promise<any> {
     if (!comment) return comment;
     return {
       ...comment,
-      user: await toPublicUser(comment.user, this.encryption, { includeEmail }),
+      user: moderator ? await toModeratorUser(comment.user, this.encryption) : toPublicUser(comment.user),
       ...(Array.isArray(comment.replies)
-        ? { replies: await Promise.all(comment.replies.map((r: any) => this.present(r, includeEmail))) }
+        ? { replies: await Promise.all(comment.replies.map((r: any) => this.present(r, moderator))) }
         : {}),
     };
   }
 
-  private presentAll(comments: any[], includeEmail = false) {
-    return Promise.all(comments.map((c) => this.present(c, includeEmail)));
+  private presentAll(comments: any[], moderator = false) {
+    return Promise.all(comments.map((c) => this.present(c, moderator)));
   }
 
-  private commentInclude(includeProduct = false) {
+  private userSelect(moderator: boolean) {
+    return moderator ? MODERATOR_USER_SELECT : PUBLIC_USER_SELECT;
+  }
+
+  private commentInclude(includeProduct = false, moderator = false) {
     return {
-      user: { select: BACKSTAGE_USER_SELECT },
+      user: { select: this.userSelect(moderator) },
       ratings: { orderBy: { title: 'asc' as const } },
       article: { select: { id: true, title: true, slug: true } },
       ...(includeProduct && {
@@ -60,9 +65,9 @@ export class CommentsService {
     };
   }
 
-  private replyInclude() {
+  private replyInclude(moderator = false) {
     return {
-      user: { select: BACKSTAGE_USER_SELECT },
+      user: { select: this.userSelect(moderator) },
       ratings: { orderBy: { title: 'asc' as const } },
     };
   }
@@ -378,7 +383,7 @@ export class CommentsService {
     const [comments, total] = await Promise.all([
       this.prisma.comment.findMany({
         where,
-        include: this.commentInclude(true),
+        include: this.commentInclude(true, true),
         orderBy: { created_at: 'desc' },
         skip,
         take: limit,
@@ -402,7 +407,7 @@ export class CommentsService {
     const [comments, total] = await Promise.all([
       this.prisma.comment.findMany({
         where,
-        include: this.commentInclude(true),
+        include: this.commentInclude(true, true),
         orderBy: { created_at: 'desc' },
         skip,
         take: limit,
@@ -419,7 +424,7 @@ export class CommentsService {
     const updated = await this.prisma.comment.update({
       where: { id },
       data: { status: CommentStatus.approved, moderation_status: ModerationStatus.approved },
-      include: this.commentInclude(),
+      include: this.commentInclude(false, true),
     });
     await this.auditLog.log({
       event_type: 'comment.moderated',
@@ -438,7 +443,7 @@ export class CommentsService {
     const updated = await this.prisma.comment.update({
       where: { id },
       data: { status: CommentStatus.rejected, moderation_status: ModerationStatus.rejected },
-      include: this.commentInclude(),
+      include: this.commentInclude(false, true),
     });
     await this.auditLog.log({
       event_type: 'comment.moderated',
@@ -457,7 +462,7 @@ export class CommentsService {
     const updated = await this.prisma.comment.update({
       where: { id },
       data: { status: CommentStatus.spam, moderation_status: ModerationStatus.rejected },
-      include: this.commentInclude(),
+      include: this.commentInclude(false, true),
     });
     await this.auditLog.log({
       event_type: 'comment.moderated',

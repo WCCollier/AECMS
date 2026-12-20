@@ -1,7 +1,6 @@
 import {
   Injectable,
   Inject,
-  Optional,
   NotFoundException,
   ConflictException,
   ForbiddenException,
@@ -17,7 +16,6 @@ import { MediaSyncService } from '../media/media-sync.service';
 import { SubscriptionsService } from '../subscriptions/subscriptions.service';
 import { STORAGE_PROVIDER } from '../storage';
 import type { StorageProvider } from '../storage';
-import { EncryptionService } from '../encryption/encryption.service';
 import { PUBLIC_USER_SELECT, toPublicUser } from '../common/public-user';
 
 @Injectable()
@@ -30,7 +28,6 @@ export class ProductsService {
     private mediaSync: MediaSyncService,
     private subscriptions: SubscriptionsService,
     @Inject(STORAGE_PROVIDER) private storageProvider: StorageProvider,
-    @Optional() private encryption?: EncryptionService,
   ) {}
 
   /**
@@ -793,7 +790,7 @@ export class ProductsService {
 
     return {
       ...product,
-      ...('author' in product ? { author: await toPublicUser(product.author, this.encryption) } : {}),
+      ...('author' in product ? { author: await toPublicUser(product.author) } : {}),
       price: parseFloat(product.price.toString()),
       tags: product.tags?.map((pt: any) => pt.tag) || [],
       media: mediaItems,

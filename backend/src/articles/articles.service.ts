@@ -1,7 +1,6 @@
 import {
   Injectable,
   Inject,
-  Optional,
   NotFoundException,
   ConflictException,
   ForbiddenException,
@@ -15,7 +14,6 @@ import { AuditLogService, diffChanges } from '../audit/audit.service';
 import { MediaSyncService } from '../media/media-sync.service';
 import { SubscriptionsService } from '../subscriptions/subscriptions.service';
 import { STORAGE_PROVIDER } from '../storage';
-import { EncryptionService } from '../encryption/encryption.service';
 import { PUBLIC_USER_SELECT, toPublicUser } from '../common/public-user';
 import type { StorageProvider } from '../storage';
 
@@ -29,7 +27,6 @@ export class ArticlesService {
     private mediaSync: MediaSyncService,
     private subscriptions: SubscriptionsService,
     @Inject(STORAGE_PROVIDER) private storageProvider: StorageProvider,
-    @Optional() private encryption?: EncryptionService,
   ) {}
 
   private getMediaInclude() {
@@ -522,7 +519,7 @@ export class ArticlesService {
 
     return {
       ...article,
-      author: await toPublicUser(article.author, this.encryption),
+      author: await toPublicUser(article.author),
       media: mediaItems,
       featured_image_url: primaryMedia?.url ?? null,
       tags: article.tags?.map((at: any) => at.tag) || [],
