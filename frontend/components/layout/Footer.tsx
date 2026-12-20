@@ -1,5 +1,6 @@
 import { ARTICLES_PATH, PRODUCTS_PATH } from '@/lib/routes';
 import Link from 'next/link';
+import { buildSocialLinks, type SocialLink } from '@/lib/socialLinks';
 
 async function getSiteIdentity(): Promise<{ title: string; tagline: string }> {
   try {
@@ -18,8 +19,24 @@ async function getSiteIdentity(): Promise<{ title: string; tagline: string }> {
   return { title: 'My Site', tagline: '' };
 }
 
+async function getSocialLinks(): Promise<SocialLink[]> {
+  try {
+    const backendUrl = process.env.BACKEND_URL ?? 'http://localhost:4000';
+    const res = await fetch(`${backendUrl}/settings-public/seo`, { next: { revalidate: 300 } });
+    if (!res.ok) return [];
+    const data = await res.json();
+    return buildSocialLinks({
+      author_twitter: data['seo.author_twitter'],
+      author_youtube: data['seo.author_youtube'],
+      author_same_as: data['seo.author_same_as'],
+    });
+  } catch {
+    return [];
+  }
+}
+
 export async function Footer() {
-  const { title, tagline } = await getSiteIdentity();
+  const [{ title, tagline }, socialLinks] = await Promise.all([getSiteIdentity(), getSocialLinks()]);
   const currentYear = new Date().getFullYear();
   const footerLink = 'text-muted hover:text-accent transition-colors';
 
@@ -32,6 +49,15 @@ export async function Footer() {
             <h3 className="text-base font-bold mb-3 text-accent">{title}</h3>
             {tagline && (
               <p className="text-muted text-sm leading-relaxed">{tagline}</p>
+            )}
+            {socialLinks.length > 0 && (
+              <ul aria-label="Follow" className="mt-4 flex flex-wrap gap-x-4 gap-y-2 text-sm">
+                {socialLinks.map((l) => (
+                  <li key={l.url}>
+                    <a href={l.url} target="_blank" rel="noopener noreferrer me" className={footerLink}>{l.label}</a>
+                  </li>
+                ))}
+              </ul>
             )}
           </div>
 

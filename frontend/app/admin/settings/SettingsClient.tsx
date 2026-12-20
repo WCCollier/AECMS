@@ -1056,10 +1056,13 @@ export function SettingsClient() {
           <FieldRow label="Author Page URL" help="Canonical URL of your author page (e.g. your author alias domain)">
             <TextInput value={f('seo.author_url')} onChange={(v) => set('seo.author_url', v)} placeholder="https://yourname.com" />
           </FieldRow>
-          <FieldRow label="Twitter / X Handle" help="Used for twitter:creator card tag (include @)">
+          <FieldRow label="Twitter / X Handle" help="Shown as a link in the site footer and used for the twitter:creator card tag (include @)">
             <TextInput value={f('seo.author_twitter')} onChange={(v) => set('seo.author_twitter', v)} placeholder="@yourhandle" />
           </FieldRow>
-          <FieldRow label="Author Profile URLs" help="One URL per line. Added to sameAs in Person schema — links your identity across Amazon Author Central, Goodreads, Instagram, etc.">
+          <FieldRow label="YouTube Channel URL" help="Shown as a link in the site footer and added to the Person schema (https only)">
+            <TextInput value={f('seo.author_youtube')} onChange={(v) => set('seo.author_youtube', v)} placeholder="https://www.youtube.com/@yourchannel" />
+          </FieldRow>
+          <FieldRow label="Author Profile URLs" help="One URL per line. Shown as links in the site footer (Substack, Instagram, etc.) and added to sameAs in Person schema — links your identity across Amazon Author Central, Goodreads, Instagram, etc.">
             <textarea
               value={f('seo.author_same_as')}
               onChange={(e) => set('seo.author_same_as', e.target.value)}

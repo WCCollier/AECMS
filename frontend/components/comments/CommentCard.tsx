@@ -31,7 +31,8 @@ function authorName(user: Comment['user']): string {
   if (!user) return 'Anonymous';
   if (user.first_name || user.last_name)
     return [user.first_name, user.last_name].filter(Boolean).join(' ');
-  return user.email.split('@')[0];
+  // Never derive a public name from the email address.
+  return user.username || 'Member';
 }
 
 function formatDate(s: string) {

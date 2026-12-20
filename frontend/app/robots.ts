@@ -1,14 +1,17 @@
+import { getSiteUrl } from '@/lib/siteUrl';
 import type { MetadataRoute } from 'next';
 
-const BASE_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3000';
+// Read at request time so the Sitemap line carries the real public address.
+export const dynamic = 'force-dynamic';
 
-export default function robots(): MetadataRoute.Robots {
+export default async function robots(): Promise<MetadataRoute.Robots> {
+  const base = await getSiteUrl();
   return {
     rules: {
       userAgent: '*',
       allow: '/',
       disallow: ['/admin', '/api', '/api-proxy', '/checkout', '/order-confirmation'],
     },
-    sitemap: `${BASE_URL}/sitemap.xml`,
+    sitemap: `${base}/sitemap.xml`,
   };
 }

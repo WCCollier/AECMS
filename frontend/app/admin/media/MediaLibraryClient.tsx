@@ -25,7 +25,7 @@ interface MediaItem {
   caption?: string;
   uploaded_at: string;
   total_uses: number;
-  uploader?: { first_name?: string; last_name?: string; email: string };
+  uploader?: { id?: string; username?: string | null; first_name?: string | null; last_name?: string | null };
 }
 
 interface UsageData {
@@ -341,7 +341,7 @@ function DetailPanel({ item, onClose, onDeleted, onReplaced }: {
           )}
           <p><span className="font-medium text-foreground">Uploaded:</span> {formatDate(item.uploaded_at)}</p>
           {item.uploader && (
-            <p><span className="font-medium text-foreground">By:</span> {item.uploader.first_name} {item.uploader.last_name || item.uploader.email}</p>
+            <p><span className="font-medium text-foreground">By:</span> {[item.uploader.first_name, item.uploader.last_name].filter(Boolean).join(' ') || item.uploader.username || 'Unknown'}</p>
           )}
         </div>
 

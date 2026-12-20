@@ -83,6 +83,19 @@ The token is shown once. Both lists show last use and a Revoke button.
 - The address shown on the screens is `<site>/api-proxy/mcp/<endpoint>`; whether the proxy carries it correctly is a stage 5 live check.
 - Verified over HTTP on a throwaway database (19 checks): wrong password/code refused, ceiling and held-capability filtering, token authenticates then stops after revoke, bot token and wrong-session refusals, step-up rate limit. Not browser-tested.
 
+## Stage 5 proxy audit (2026-12-20, before the real Grok connection)
+
+How `/api-proxy/*` works: there is no route handler; it is a `rewrites()` entry in `frontend/next.config.mjs` (`/api-proxy/:path*` → `${BACKEND_URL}/:path*`, `proxyTimeout` 1 hour), plus `frontend/middleware.ts`, which skips the setup redirect for `/api-proxy/` and only touches secondary (alias) domains.
+
+Verified against the built frontend in front of a mock backend (22 checks, all passing): `POST`, `GET`, `DELETE` and `OPTIONS` reach the backend with the path intact; `Authorization`, `Accept`, `Content-Type`, `MCP-Protocol-Version`, `Mcp-Session-Id` and `Last-Event-ID` are forwarded; the backend's response headers (including `Mcp-Session-Id`) and status codes (405 + `Allow`) come back; a request without the version header works; a 5 MB body arrives whole; a `text/event-stream` response is streamed chunk by chunk, not buffered.
+
+Findings:
+- No CSRF layer exists (Bearer tokens only), and the backend JSON body limit is 10 MB, so neither blocks MCP.
+- Backend CORS allowed only `Content-Type, Authorization, Accept`. Server-side clients do not use CORS, but a browser-based MCP client would have been refused; `MCP-Protocol-Version`, `Mcp-Session-Id`, `Last-Event-ID` are now allowed and `Mcp-Session-Id` exposed (origin allowlist unchanged).
+- Connect the bot to the **primary** domain. On a secondary (alias) domain the middleware answers with a redirect, which a POST client will not follow correctly.
+- The MCP endpoints answer in plain JSON (`enableJsonResponse`), so Next's response compression, which can delay `text/event-stream`, does not come into play.
+- Not exercised: the real Grok connector, and Cloud Run's own request-size and timeout limits (32 MB request size is far above any draft).
+
 ## Roadmap (deferred)
 
 - **OAuth 2.1 "Connect" flow** (Grok Bot supports it): the user clicks Connect in Grok, is sent to the CMS login, approves, and the token is exchanged automatically; backstage approval asks for TOTP. Needs discovery metadata, client registration, a consent screen and token refresh. It issues the same tokens as the pasted flow, so nothing in stages 1-4 is thrown away.

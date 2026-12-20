@@ -63,7 +63,8 @@ export interface Article {
   visibility: 'public' | 'logged_in_only' | 'admin_only';
   status: 'draft' | 'published' | 'archived';
   published_at: string | null;
-  author: User & { first_name?: string; last_name?: string };
+  /** Public display info only: never the email or the encrypted name columns. */
+  author: { id: string; username?: string | null; first_name?: string | null; last_name?: string | null } | null;
   tags: Tag[];
   created_at: string;
   updated_at: string;
@@ -401,9 +402,11 @@ export interface KindleDevice {
 
 // Comment types
 
+/** A person as the public sees them. `email` only comes back for moderators (comment.view.all). */
 export interface CommentAuthor {
   id: string;
-  email: string;
+  email?: string;
+  username?: string | null;
   first_name: string | null;
   last_name: string | null;
 }

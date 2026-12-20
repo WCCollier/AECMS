@@ -23,6 +23,8 @@ _None_
 
 | ID | Severity | Area | Description |
 |----|----------|------|-------------|
+| [BUG-022](BUG-022-sitemap-feed-robots-use-backend-address.md) | high | frontend, SEO, feed | sitemap.xml, robots.txt, feed.xml and canonical/breadcrumb URLs used the backend address; sitemap/feed listings silently truncated or empty; footer had no social links (on branch `fix/fvr-privacy-discovery`, not yet deployed) |
+| [BUG-021](BUG-021-public-api-exposes-author-email-and-encrypted-names.md) | critical | privacy, articles, products, comments, media | Public API returned author/commenter/uploader email and encrypted name columns (on branch `fix/fvr-privacy-discovery`, not yet deployed) |
 | [BUG-020](BUG-020-internal-links-wrong-public-routes.md) | high | editor, widgets, email, routing | Internal links used wrong routes (`/products/…` instead of `/shop/…`) — central route config (`lib/routes.config.mjs`) + helpers, all generators migrated, legacy-segment redirects, guard tests |
 | [BUG-017](BUG-017-cart-line-item-thumbnail-broken.md) | medium | frontend, cart, media | Cart thumbnails broken on cloud storage — cart built `/uploads/…` URLs by hand; now resolved via `StorageProvider.getUrl()` |
 | [BUG-016](BUG-016-email-case-sensitivity.md) | high | auth, backend | Email case-sensitive at all auth entry points — `.toLowerCase()` added to register, login, adminLogin, resendVerification, forgotPassword, Resend webhook |
