@@ -1,5 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { SettingsService } from './settings.service';
+import { SettingsService, SETTINGS_CACHE_TTL_MS } from './settings.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditLogService } from '../audit/audit.service';
 import { KEY_PROVIDER } from './key-provider.interface';
@@ -142,6 +142,58 @@ describe('SettingsService', () => {
 
       const result = await service.getEffective('general.site_title');
       expect(result).toBe('');
+    });
+  });
+
+  describe('read cache', () => {
+    afterEach(() => jest.useRealTimers());
+
+    it('serves repeat reads of a plain key from memory', async () => {
+      mockPrisma.siteSettings.findUnique.mockResolvedValue({ key: 'general.site_title', value: 'A' });
+      expect(await service.get('general.site_title')).toBe('A');
+      expect(await service.get('general.site_title')).toBe('A');
+      expect(mockPrisma.siteSettings.findUnique).toHaveBeenCalledTimes(1);
+    });
+
+    it('caches a missing key too', async () => {
+      mockPrisma.siteSettings.findUnique.mockResolvedValue(null);
+      expect(await service.get('general.tagline')).toBeNull();
+      expect(await service.get('general.tagline')).toBeNull();
+      expect(mockPrisma.siteSettings.findUnique).toHaveBeenCalledTimes(1);
+    });
+
+    it('re-reads after the TTL expires', async () => {
+      jest.useFakeTimers();
+      mockPrisma.siteSettings.findUnique.mockResolvedValue({ key: 'k', value: 'A' });
+      await service.get('k');
+      jest.advanceTimersByTime(SETTINGS_CACHE_TTL_MS + 1);
+      await service.get('k');
+      expect(mockPrisma.siteSettings.findUnique).toHaveBeenCalledTimes(2);
+    });
+
+    it('is invalidated by set(), so the next read sees the new value', async () => {
+      mockPrisma.siteSettings.findUnique.mockResolvedValue({ key: 'general.site_title', value: 'Old' });
+      expect(await service.get('general.site_title')).toBe('Old');
+      await service.set({ 'general.site_title': 'New' }, 'u1');
+      mockPrisma.siteSettings.findUnique.mockResolvedValue({ key: 'general.site_title', value: 'New' });
+      expect(await service.get('general.site_title')).toBe('New');
+    });
+
+    it('is invalidated even when set() fails part-way', async () => {
+      mockPrisma.siteSettings.findUnique.mockResolvedValue({ key: 'a', value: 'Old' });
+      await service.get('a');
+      mockPrisma.siteSettings.upsert.mockRejectedValueOnce(new Error('db down'));
+      await expect(service.set({ a: 'New' }, 'u1')).rejects.toThrow('db down');
+      mockPrisma.siteSettings.findUnique.mockResolvedValue({ key: 'a', value: 'New' });
+      expect(await service.get('a')).toBe('New');
+    });
+
+    it('never caches secrets (_enc keys)', async () => {
+      const enc = await new LocalKeyProvider(TEST_KEY).encrypt('s3cret');
+      mockPrisma.siteSettings.findUnique.mockResolvedValue({ key: 'x_enc', value: enc });
+      expect(await service.get('x_enc')).toBe('s3cret');
+      expect(await service.get('x_enc')).toBe('s3cret');
+      expect(mockPrisma.siteSettings.findUnique).toHaveBeenCalledTimes(2);
     });
   });
 });

@@ -6,6 +6,7 @@ import {
   ConflictException,
   Logger,
 } from '@nestjs/common';
+import { pendingOrderTracker } from './pending-order-tracker';
 import { PrismaService } from '../prisma/prisma.service';
 import { CartService } from '../cart/cart.service';
 import { CapabilitiesService } from '../capabilities/capabilities.service';
@@ -160,6 +161,7 @@ export class OrdersService {
       : dto.shipping_address?.name ?? undefined;
 
     // Create order
+    pendingOrderTracker.markPossible(); // wake the pending-order sweep (see pending-order-tracker.ts)
     const order = await this.prisma.order.create({
       data: {
         order_number: orderNumber,

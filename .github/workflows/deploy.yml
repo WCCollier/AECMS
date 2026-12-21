@@ -118,6 +118,26 @@ jobs:
           docker push "${IMAGE}:${{ github.sha }}"
           docker push "${IMAGE}:latest"
 
+      # ── Prepare the database BEFORE the new revision rolls out ─────────────
+      # Migrations + capability/settings seeds run once here, not in every container start,
+      # so Cloud Run cold starts stay database-free (they no longer wake Neon, and cannot
+      # fail their startup probe while it is suspended). A failure here aborts the deploy
+      # and the running revision keeps serving. Migrations must stay additive-only
+      # (see "Live Deployment Policy" in CLAUDE.md) because the old revision serves
+      # traffic against the new schema until the new one is up.
+      # Needs: github-ci has roles/secretmanager.secretAccessor on aecms-database-url,
+      # and Neon accepts connections from GitHub-hosted runners.
+
+      - name: Prepare database (migrate + seed)
+        run: |
+          DATABASE_URL="$(gcloud secrets versions access latest \
+            --secret=aecms-database-url --project ${{ env.GCP_PROJECT }})"
+          echo "::add-mask::${DATABASE_URL}"
+          export DATABASE_URL
+          docker run --rm -e DATABASE_URL \
+            "${{ env.REGISTRY }}/${{ env.GCP_PROJECT }}/aecms/backend:${{ github.sha }}" \
+            sh /app/scripts/db-prepare.sh
+
       # ── Deploy backend first so we have its URL for the frontend build ─────
 
       - name: Deploy backend
@@ -128,7 +148,8 @@ jobs:
             --project ${{ env.GCP_PROJECT }} \
             --service-account "aecms-backend@${{ env.GCP_PROJECT_ID }}.iam.gserviceaccount.com" \
             --set-secrets "DATABASE_URL=aecms-database-url:latest,JWT_SECRET=aecms-jwt-secret:latest,REDIS_URL=aecms-redis-url:latest" \
-            --set-env-vars "NODE_ENV=production,SETTINGS_KMS_PROVIDER=gcp,GCP_PROJECT_ID=${{ env.GCP_PROJECT_ID }},SETTINGS_KMS_SECRET_ID=${{ vars.SETTINGS_KMS_SECRET_ID || 'aecms-sek' }},STORAGE_PROVIDER_TYPE=gcs,GCS_BUCKET_MEDIA=${{ vars.GCS_MEDIA_BUCKET }},GCS_BUCKET_DIGITAL=${{ vars.GCS_DIGITAL_BUCKET }},APP_URL=https://${{ vars.APP_DOMAIN }},FRONTEND_URL=https://${{ vars.APP_DOMAIN }},API_URL=https://${{ vars.APP_DOMAIN }},FRONTEND_ADMIN_URL=https://${{ vars.APP_DOMAIN }}/admin,EMAIL_PROVIDER_TYPE=smtp,JWT_EXPIRATION=15m,REFRESH_TOKEN_EXPIRATION=7d" \
+            --set-env-vars "NODE_ENV=production,SETTINGS_KMS_PROVIDER=gcp,GCP_PROJECT_ID=${{ env.GCP_PROJECT_ID }},SETTINGS_KMS_SECRET_ID=${{ vars.SETTINGS_KMS_SECRET_ID || 'aecms-sek' }},STORAGE_PROVIDER_TYPE=gcs,GCS_BUCKET_MEDIA=${{ vars.GCS_MEDIA_BUCKET }},GCS_BUCKET_DIGITAL=${{ vars.GCS_DIGITAL_BUCKET }},APP_URL=https://${{ vars.APP_DOMAIN }},FRONTEND_URL=https://${{ vars.APP_DOMAIN }},API_URL=https://${{ vars.APP_DOMAIN }},FRONTEND_ADMIN_URL=https://${{ vars.APP_DOMAIN }}/admin,EMAIL_PROVIDER_TYPE=smtp,JWT_EXPIRATION=15m,REFRESH_TOKEN_EXPIRATION=7d,SKIP_STARTUP_DB_PREPARE=true" \
+            --clear-cloudsql-instances \
             --platform managed \
             --allow-unauthenticated \
             --min-instances 0 \

@@ -1,0 +1,35 @@
+import { PendingOrderTracker, SAFETY_RECHECK_EVERY } from './pending-order-tracker';
+
+describe('PendingOrderTracker', () => {
+  it('checks the database on a fresh process (orders may predate this instance)', () => {
+    expect(new PendingOrderTracker().shouldCheck()).toBe(true);
+  });
+
+  it('stops checking once a count shows no pending orders', () => {
+    const t = new PendingOrderTracker();
+    t.recordPendingCount(0);
+    expect(t.shouldCheck()).toBe(false);
+  });
+
+  it('keeps checking while pending orders remain', () => {
+    const t = new PendingOrderTracker();
+    t.recordPendingCount(2);
+    expect(t.shouldCheck()).toBe(true);
+    expect(t.shouldCheck()).toBe(true);
+  });
+
+  it('resumes immediately when an order is created', () => {
+    const t = new PendingOrderTracker();
+    t.recordPendingCount(0);
+    t.markPossible();
+    expect(t.shouldCheck()).toBe(true);
+  });
+
+  it('still rechecks periodically while idle, to catch orders created on another instance', () => {
+    const t = new PendingOrderTracker();
+    t.recordPendingCount(0);
+    const results = Array.from({ length: SAFETY_RECHECK_EVERY }, () => t.shouldCheck());
+    expect(results.slice(0, -1).every((r) => r === false)).toBe(true);
+    expect(results[results.length - 1]).toBe(true);
+  });
+});

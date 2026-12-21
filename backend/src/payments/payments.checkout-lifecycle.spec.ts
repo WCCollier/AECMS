@@ -1,11 +1,13 @@
 import { BadRequestException } from '@nestjs/common';
 import { PaymentsService } from './payments.service';
+import { pendingOrderTracker } from '../orders/pending-order-tracker';
 
 function build(order: any, opts: { stripeState?: string } = {}) {
   const prisma: any = {
     order: {
       findUnique: jest.fn().mockResolvedValue(order),
       findMany: jest.fn().mockResolvedValue([]),
+      count: jest.fn().mockResolvedValue(0),
       update: jest.fn(),
     },
   };
@@ -90,5 +92,36 @@ describe('PaymentsService.sweepStalePendingOrders', () => {
     expect(res).toEqual({ checked: 3, cancelled: 2, skipped: 1 });
     expect(ordersService.cancelPendingOrder).toHaveBeenCalledTimes(2);
     expect(stripe.expirePayment).toHaveBeenCalledWith('cs_open');
+  });
+
+  describe('gating', () => {
+    beforeEach(() => pendingOrderTracker.reset());
+
+    it('checks on the first run, then skips the database once nothing is pending', async () => {
+      const { service, prisma } = build(null);
+      await service.sweepStalePendingOrders(); // fresh process: checks, finds none
+      expect(prisma.order.findMany).toHaveBeenCalledTimes(1);
+      expect(prisma.order.count).toHaveBeenCalledTimes(1);
+      await service.sweepStalePendingOrders();
+      await service.sweepStalePendingOrders();
+      expect(prisma.order.findMany).toHaveBeenCalledTimes(1); // skipped
+    });
+
+    it('resumes right away after an order is created', async () => {
+      const { service, prisma } = build(null);
+      await service.sweepStalePendingOrders();
+      await service.sweepStalePendingOrders(); // skipped
+      pendingOrderTracker.markPossible();
+      await service.sweepStalePendingOrders();
+      expect(prisma.order.findMany).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps sweeping while fresh (not yet stale) pending orders exist', async () => {
+      const { service, prisma } = build(null);
+      prisma.order.count.mockResolvedValue(1);
+      await service.sweepStalePendingOrders();
+      await service.sweepStalePendingOrders();
+      expect(prisma.order.findMany).toHaveBeenCalledTimes(2);
+    });
   });
 });

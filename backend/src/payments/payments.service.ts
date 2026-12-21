@@ -10,6 +10,7 @@ import { Cron, CronExpression } from '@nestjs/schedule';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service';
 import { OrdersService } from '../orders/orders.service';
+import { pendingOrderTracker } from '../orders/pending-order-tracker';
 import { DigitalProductsService } from '../digital-products/digital-products.service';
 import { StripeProvider } from './providers/stripe.provider';
 import { PayPalProvider } from './providers/paypal.provider';
@@ -565,11 +566,20 @@ export class PaymentsService {
    */
   @Cron('*/15 * * * *', { name: 'pending-order-sweep' })
   async sweepStalePendingOrders(): Promise<{ checked: number; cancelled: number; skipped: number }> {
+    // Nothing can be pending → don't touch the database (keeps Neon asleep).
+    if (!pendingOrderTracker.shouldCheck()) {
+      return { checked: 0, cancelled: 0, skipped: 0 };
+    }
+
     const cutoff = new Date(Date.now() - PENDING_ORDER_HOLD_MS);
     const stale = await this.prisma.order.findMany({
       where: { status: 'pending', updated_at: { lt: cutoff } },
       select: { id: true, order_number: true, payment_method: true, payment_intent_id: true },
     });
+    if (stale.length === 0) {
+      // No stale orders: learn whether any (fresh) pending orders remain.
+      pendingOrderTracker.recordPendingCount(await this.prisma.order.count({ where: { status: 'pending' } }));
+    }
 
     let cancelled = 0;
     let skipped = 0;

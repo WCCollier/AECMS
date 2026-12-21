@@ -8,6 +8,14 @@ const REDACTED = '••••••••';
 
 const isEncryptedKey = (key: string): boolean => key.endsWith('_enc');
 
+/**
+ * How long a plain (non-secret) setting read stays in memory. Public pages read several
+ * settings per render; without this every anonymous hit is a database query, which keeps
+ * the (scale-to-zero) database awake. A write through set() clears the cache on that
+ * instance at once; other instances catch up within this TTL.
+ */
+export const SETTINGS_CACHE_TTL_MS = 60_000;
+
 // Maps setting keys to corresponding env var names (fallback when DB is empty)
 const ENV_KEY_MAP: Record<string, string> = {
   'general.site_title':                  'SITE_TITLE',
@@ -62,6 +70,7 @@ const ENV_KEY_MAP: Record<string, string> = {
 @Injectable()
 export class SettingsService {
   private readonly logger = new Logger(SettingsService.name);
+  private readonly cache = new Map<string, { value: string | null; expires: number }>();
 
   constructor(
     private prisma: PrismaService,
@@ -127,8 +136,21 @@ export class SettingsService {
 
   /** Returns the decrypted plaintext value for a single key, or null if not set */
   async get(key: string): Promise<string | null> {
+    // Secrets (_enc keys) are never cached: plaintext stays out of long-lived memory.
+    const cacheable = !isEncryptedKey(key);
+    if (cacheable) {
+      const hit = this.cache.get(key);
+      if (hit && hit.expires > Date.now()) return hit.value;
+    }
     const row = await this.prisma.siteSettings.findUnique({ where: { key } });
-    if (!row || !row.value) return null;
+    if (!row || !row.value) {
+      if (cacheable) this.cache.set(key, { value: null, expires: Date.now() + SETTINGS_CACHE_TTL_MS });
+      return null;
+    }
+    if (cacheable) {
+      this.cache.set(key, { value: row.value, expires: Date.now() + SETTINGS_CACHE_TTL_MS });
+      return row.value;
+    }
     if (isEncryptedKey(key)) {
       try {
         return await this.keyProvider.decrypt(row.value);
@@ -157,6 +179,15 @@ export class SettingsService {
    * - All changes logged to AuditLog.
    */
   async set(updates: Record<string, string>, userId: string): Promise<void> {
+    try {
+      await this.writeSettings(updates, userId);
+    } finally {
+      // Even a partial failure may have written some keys; never serve stale values after it.
+      this.cache.clear();
+    }
+  }
+
+  private async writeSettings(updates: Record<string, string>, userId: string): Promise<void> {
     for (const [key, value] of Object.entries(updates)) {
       const isEnc = isEncryptedKey(key);
 
