@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
+import { isScannerPath } from '@/lib/scannerPaths';
 
 // ── Setup status cache ────────────────────────────────────────────────────────
 let setupRequired: boolean | null = null;
@@ -55,6 +56,13 @@ async function getActiveAliases() {
 
 export async function middleware(request: NextRequest) {
   const pathname = request.nextUrl.pathname;
+
+  // ── Scanner/bot probes (wp-login.php, .env, *.php …) ──────────────────────
+  // Answered here with a bare 404 — before any backend call (setup check, alias lookup,
+  // page render), so junk traffic cannot wake the database.
+  if (isScannerPath(pathname)) {
+    return new NextResponse('Not found', { status: 404, headers: { 'Cache-Control': 'public, max-age=3600' } });
+  }
 
   // ── First-run setup redirect ──────────────────────────────────────────────
   // Allow /setup itself and API proxy calls through unconditionally

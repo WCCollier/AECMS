@@ -8,12 +8,14 @@ import { getSeoSettings } from '@/lib/seoMeta';
 import { buildWebSiteSchema, buildPersonSchema } from '@/lib/jsonld';
 import type { Page } from '@/types';
 
+// Anonymous, public-only data: safe to reuse for a minute. Edits show within this window.
+const HOME_REVALIDATE_S = 60;
 const BASE_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000';
 const BACKEND = process.env.BACKEND_URL ?? 'http://localhost:4000';
 
 async function getGeneralSettings(): Promise<{ homepage_mode?: string; homepage_page_id?: string }> {
   try {
-    const res = await fetch(`${BASE_URL}/settings-public/general`, { cache: 'no-store' });
+    const res = await fetch(`${BASE_URL}/settings-public/general`, { next: { revalidate: HOME_REVALIDATE_S } });
     if (!res.ok) return {};
     return res.json();
   } catch {
@@ -23,7 +25,7 @@ async function getGeneralSettings(): Promise<{ homepage_mode?: string; homepage_
 
 async function getPageById(id: string): Promise<Page | null> {
   try {
-    const res = await fetch(`${BASE_URL}/pages/${id}`, { cache: 'no-store' });
+    const res = await fetch(`${BASE_URL}/pages/${id}`, { next: { revalidate: HOME_REVALIDATE_S } });
     if (!res.ok) return null;
     const page: Page = await res.json();
     if (page.status !== 'published' || page.visibility === 'admin_only') return null;
@@ -35,7 +37,7 @@ async function getPageById(id: string): Promise<Page | null> {
 
 async function getHomeSlugPage(): Promise<Page | null> {
   try {
-    const res = await fetch(`${BASE_URL}/pages/slug/_home_`, { cache: 'no-store' });
+    const res = await fetch(`${BASE_URL}/pages/slug/_home_`, { next: { revalidate: HOME_REVALIDATE_S } });
     if (!res.ok) return null;
     const page: Page = await res.json();
     if (page.status !== 'published' || page.visibility === 'admin_only') return null;
