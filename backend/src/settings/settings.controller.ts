@@ -16,9 +16,11 @@ import { SettingsService } from './settings.service';
 import { UpdateSettingsDto } from './dto/update-settings.dto';
 import { UpdateRegistrationDto } from './dto/update-registration.dto';
 import { TestEmailService } from './test-email.service';
+import { PublicCache } from '../common/public-cache.interceptor';
 
 // Public read-only settings endpoint (no auth) — used by root layout for theme injection
 @ApiTags('settings-public')
+@PublicCache(120)
 @Controller('settings-public')
 export class PublicSettingsController {
   constructor(private settingsService: SettingsService) {}

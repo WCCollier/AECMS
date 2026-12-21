@@ -1,8 +1,10 @@
+import { Suspense } from 'react';
 import type { Metadata } from 'next';
 import { ShopPageClient } from './ShopPageClient';
 import { getSeoSettings } from '@/lib/seoMeta';
 
-export const dynamic = 'force-dynamic';
+// Full-route ISR (see articles/page.tsx). Cart and prices load client-side.
+export const revalidate = 300;
 
 export async function generateMetadata(): Promise<Metadata> {
   const seo = await getSeoSettings();
@@ -19,5 +21,10 @@ export async function generateMetadata(): Promise<Metadata> {
 }
 
 export default function ShopPage() {
-  return <ShopPageClient />;
+  // Suspense is required for prerendering: the client reads the query string (?tag=…).
+  return (
+    <Suspense fallback={null}>
+      <ShopPageClient />
+    </Suspense>
+  );
 }

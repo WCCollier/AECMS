@@ -4,6 +4,9 @@ import { JsonLd } from '@/components/JsonLd';
 import { getSeoSettings, buildProductMetadata } from '@/lib/seoMeta';
 import { buildBookSchema, buildServiceSchema, buildProductSchema, buildBreadcrumbSchema } from '@/lib/jsonld';
 
+// Stays dynamic on purpose: the path/slug is unbounded, and full-route ISR would store one
+// rendered page per distinct URL a bot invents (the Cloud Run filesystem is RAM-backed).
+// Backend data is still cached: the fetch below (60s) plus the backend's own anonymous cache.
 export const dynamic = 'force-dynamic';
 
 const BACKEND = process.env.BACKEND_URL ?? 'http://localhost:4000';
