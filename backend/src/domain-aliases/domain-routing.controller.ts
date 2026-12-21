@@ -1,6 +1,7 @@
 import { Controller, Get } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiResponse } from '@nestjs/swagger';
 import { DomainAliasesService } from './domain-aliases.service';
+import { PublicCache } from '../common/public-cache.interceptor';
 
 /**
  * Unauthenticated controller for the Next.js middleware routing table.
@@ -9,6 +10,7 @@ import { DomainAliasesService } from './domain-aliases.service';
  * The data (public URL mappings) is not sensitive.
  */
 @ApiTags('domain-aliases')
+@PublicCache(300)
 @Controller('domain-routing')
 export class DomainRoutingController {
   constructor(private readonly service: DomainAliasesService) {}

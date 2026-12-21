@@ -23,6 +23,7 @@ import { BackstageGuard } from '../auth/guards/backstage.guard';
 import { CapabilityGuard } from '../capabilities/guards/capability.guard';
 import { RequiresCapability } from '../capabilities/decorators/requires-capability.decorator';
 import { CreateTagDto, UpdateTagDto, BulkAssignTagDto } from './dto';
+import { PublicCache } from '../common/public-cache.interceptor';
 
 @ApiTags('tags')
 @Controller('tags')
@@ -41,6 +42,7 @@ export class TagsController {
   }
 
   @Get()
+  @PublicCache(60)
   @ApiOperation({ summary: 'Get all tags' })
   @ApiResponse({ status: 200, description: 'Tags retrieved successfully' })
   async findAll() {

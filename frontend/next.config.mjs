@@ -1,3 +1,4 @@
+import { publicFileHeaders } from './lib/publicCacheHeaders.mjs';
 import { ROUTE_SEGMENTS, LEGACY_ROUTE_SEGMENTS } from './lib/routes.config.mjs';
 
 // Permanent redirects from every legacy segment to the current one (index and detail pages).
@@ -22,6 +23,10 @@ const nextConfig = {
 
   async redirects() {
     return legacyRouteRedirects;
+  },
+
+  async headers() {
+    return publicFileHeaders;
   },
 
   async rewrites() {

@@ -7,6 +7,9 @@ import { buildBreadcrumbSchema } from '@/lib/jsonld';
 import { isKnownNotFound, rememberNotFound } from '@/lib/notFoundCache';
 import type { Page } from '@/types';
 
+// Stays dynamic on purpose: the path/slug is unbounded, and full-route ISR would store one
+// rendered page per distinct URL a bot invents (the Cloud Run filesystem is RAM-backed).
+// Backend data is still cached: the fetch below (60s) plus the backend's own anonymous cache.
 export const dynamic = 'force-dynamic';
 
 const BACKEND = process.env.BACKEND_URL ?? 'http://localhost:4000';
@@ -17,7 +20,7 @@ async function getPageByPath(segments: string[]): Promise<Page | null> {
     // generateMetadata and the page both look the path up; bots probe endless unknown paths.
     // Remember 404s briefly (30s) so those don't each cost a backend + database round trip.
     if (isKnownNotFound(path)) return null;
-    const res = await fetch(`${BACKEND}/pages/by-path?path=${path}`, { cache: 'no-store' });
+    const res = await fetch(`${BACKEND}/pages/by-path?path=${path}`, { next: { revalidate: 60 } });
     if (res.status === 404) rememberNotFound(path);
     if (!res.ok) return null;
     return res.json();
