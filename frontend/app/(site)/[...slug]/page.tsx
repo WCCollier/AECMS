@@ -4,6 +4,7 @@ import { PageRenderer } from '@/components/pages/PageRenderer';
 import { JsonLd } from '@/components/JsonLd';
 import { getSeoSettings, buildPageMetadata } from '@/lib/seoMeta';
 import { buildBreadcrumbSchema } from '@/lib/jsonld';
+import { isKnownNotFound, rememberNotFound } from '@/lib/notFoundCache';
 import type { Page } from '@/types';
 
 export const dynamic = 'force-dynamic';
@@ -13,7 +14,11 @@ const BACKEND = process.env.BACKEND_URL ?? 'http://localhost:4000';
 async function getPageByPath(segments: string[]): Promise<Page | null> {
   try {
     const path = encodeURIComponent('/' + segments.join('/'));
+    // generateMetadata and the page both look the path up; bots probe endless unknown paths.
+    // Remember 404s briefly (30s) so those don't each cost a backend + database round trip.
+    if (isKnownNotFound(path)) return null;
     const res = await fetch(`${BACKEND}/pages/by-path?path=${path}`, { cache: 'no-store' });
+    if (res.status === 404) rememberNotFound(path);
     if (!res.ok) return null;
     return res.json();
   } catch {

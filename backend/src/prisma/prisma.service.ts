@@ -29,7 +29,10 @@ export class PrismaService
   }
 
   async onModuleInit() {
-    await this.$connect();
+    // Deliberately no $connect(): the client connects lazily on the first query. An eager
+    // connect here made every container cold start open a DB connection, which wakes the
+    // scale-to-zero database and makes the instance fail its startup probe while it is
+    // suspended. Startup must stay DB-free.
   }
 
   async onModuleDestroy() {

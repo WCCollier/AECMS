@@ -6,6 +6,7 @@ import {
   ConflictException,
   Logger,
 } from '@nestjs/common';
+import { pendingOrderTracker } from './pending-order-tracker';
 import { PrismaService } from '../prisma/prisma.service';
 import { CartService } from '../cart/cart.service';
 import { CapabilitiesService } from '../capabilities/capabilities.service';
@@ -190,6 +191,9 @@ export class OrdersService {
       },
       include: this.getOrderIncludes(),
     });
+    // After the insert, not before: a sweep that counted just before the commit must see
+    // the generation change (see pending-order-tracker.ts).
+    pendingOrderTracker.markPossible();
 
     // Back-fill first/last name on user record if they didn't have one yet
     if (userId && dto.customer_first_name) {
