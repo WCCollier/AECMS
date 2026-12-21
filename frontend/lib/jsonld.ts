@@ -1,5 +1,6 @@
 import { articlePath, productPath } from '@/lib/routes';
 import type { SeoSettings } from './seoMeta';
+import { buildSocialLinks } from './socialLinks';
 
 // ── Breadcrumb ──────────────────────────────────────────────────────────────
 
@@ -187,10 +188,11 @@ export function buildProductSchema(
 // ── Person (Author page) ────────────────────────────────────────────────────
 
 export function buildPersonSchema(seo: SeoSettings, sameAsRaw: string) {
-  const sameAs = sameAsRaw
-    .split('\n')
-    .map((u) => u.trim())
-    .filter(Boolean);
+  const sameAs = buildSocialLinks({
+    author_twitter: seo.author_twitter,
+    author_youtube: seo.author_youtube,
+    author_same_as: sameAsRaw,
+  }).map((l) => l.url);
 
   return {
     '@context': 'https://schema.org',

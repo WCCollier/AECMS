@@ -14,6 +14,7 @@ import { AuditLogService, diffChanges } from '../audit/audit.service';
 import { MediaSyncService } from '../media/media-sync.service';
 import { SubscriptionsService } from '../subscriptions/subscriptions.service';
 import { STORAGE_PROVIDER } from '../storage';
+import { PUBLIC_USER_SELECT, toPublicUser } from '../common/public-user';
 import type { StorageProvider } from '../storage';
 
 @Injectable()
@@ -39,7 +40,7 @@ export class ArticlesService {
 
   private getArticleInclude(withCounts = false) {
     return {
-      author: { select: { id: true, email: true, first_name_enc: true, last_name_enc: true } },
+      author: { select: PUBLIC_USER_SELECT },
       ...this.getMediaInclude(),
       tags: { include: { tag: true } },
       ...(withCounts ? { _count: { select: { comments: true, versions: true } } } : {}),
@@ -518,6 +519,7 @@ export class ArticlesService {
 
     return {
       ...article,
+      author: await toPublicUser(article.author),
       media: mediaItems,
       featured_image_url: primaryMedia?.url ?? null,
       tags: article.tags?.map((at: any) => at.tag) || [],

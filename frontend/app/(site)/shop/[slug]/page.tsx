@@ -7,7 +7,6 @@ import { buildBookSchema, buildServiceSchema, buildProductSchema, buildBreadcrum
 export const dynamic = 'force-dynamic';
 
 const BACKEND = process.env.BACKEND_URL ?? 'http://localhost:4000';
-const BASE_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3000';
 
 async function getProduct(slug: string) {
   try {
@@ -44,8 +43,8 @@ export default async function ProductPage({ params }: { params: Promise<{ slug: 
       {schema && <JsonLd data={schema} />}
       {product && (
         <JsonLd data={buildBreadcrumbSchema([
-          { name: seo.site_name || 'Home', url: BASE_URL },
-          { name: 'Shop', url: `${BASE_URL}/shop` },
+          { name: seo.site_name || 'Home', url: seo.canonical_domain },
+          { name: 'Shop', url: `${seo.canonical_domain}/shop` },
           { name: product.title },
         ])} />
       )}

@@ -1,5 +1,6 @@
 import { articlePath, productPath } from '@/lib/routes';
 import type { Metadata } from 'next';
+import { getSiteUrl } from '@/lib/siteUrl';
 
 export interface SeoSettings {
   site_name: string;
@@ -8,6 +9,7 @@ export interface SeoSettings {
   author_name: string;
   author_url: string;
   author_twitter: string;
+  author_youtube?: string;
   canonical_domain: string;
   google_verification: string;
 }
@@ -26,13 +28,15 @@ export async function getSeoSettings(): Promise<SeoSettings> {
       author_name:       data['seo.author_name']        || '',
       author_url:        data['seo.author_url']         || '',
       author_twitter:    data['seo.author_twitter']     || '',
-      canonical_domain:  data['seo.canonical_domain']   || process.env.NEXT_PUBLIC_API_URL || '',
+      author_youtube:    data['seo.author_youtube']     || '',
+      // Never the backend address (NEXT_PUBLIC_API_URL): fall back to the public site's own.
+      canonical_domain:  data['seo.canonical_domain']   || await getSiteUrl(),
       google_verification: data['seo.google_verification'] || '',
     };
   } catch {
     return {
       site_name: 'AECMS', site_description: '', og_default_image: '',
-      author_name: '', author_url: '', author_twitter: '', canonical_domain: '',
+      author_name: '', author_url: '', author_twitter: '', canonical_domain: await getSiteUrl(),
       google_verification: '',
     };
   }

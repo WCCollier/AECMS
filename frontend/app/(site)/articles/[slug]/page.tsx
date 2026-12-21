@@ -7,7 +7,6 @@ import { buildArticleSchema, buildBreadcrumbSchema } from '@/lib/jsonld';
 export const dynamic = 'force-dynamic';
 
 const BACKEND = process.env.BACKEND_URL ?? 'http://localhost:4000';
-const BASE_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3000';
 
 async function getArticle(slug: string) {
   try {
@@ -36,8 +35,8 @@ export default async function ArticlePage({ params }: { params: Promise<{ slug: 
         <>
           <JsonLd data={buildArticleSchema(article, seo)} />
           <JsonLd data={buildBreadcrumbSchema([
-            { name: seo.site_name || 'Home', url: BASE_URL },
-            { name: 'Articles', url: `${BASE_URL}/articles` },
+            { name: seo.site_name || 'Home', url: seo.canonical_domain },
+            { name: 'Articles', url: `${seo.canonical_domain}/articles` },
             { name: article.title },
           ])} />
         </>

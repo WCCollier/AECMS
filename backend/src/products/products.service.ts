@@ -16,6 +16,7 @@ import { MediaSyncService } from '../media/media-sync.service';
 import { SubscriptionsService } from '../subscriptions/subscriptions.service';
 import { STORAGE_PROVIDER } from '../storage';
 import type { StorageProvider } from '../storage';
+import { PUBLIC_USER_SELECT, toPublicUser } from '../common/public-user';
 
 @Injectable()
 export class ProductsService {
@@ -724,14 +725,7 @@ export class ProductsService {
 
   private getProductIncludes() {
     return {
-      author: {
-        select: {
-          id: true,
-          first_name_enc: true,
-          last_name_enc: true,
-          email: true,
-        },
-      },
+      author: { select: PUBLIC_USER_SELECT },
       tags: {
         include: {
           tag: true,
@@ -796,6 +790,7 @@ export class ProductsService {
 
     return {
       ...product,
+      ...('author' in product ? { author: await toPublicUser(product.author) } : {}),
       price: parseFloat(product.price.toString()),
       tags: product.tags?.map((pt: any) => pt.tag) || [],
       media: mediaItems,

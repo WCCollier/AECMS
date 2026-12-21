@@ -41,7 +41,10 @@ async function bootstrap() {
     origin: getAllowedOrigins(),
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'Accept'],
+    // The MCP headers matter only to browser-based MCP clients (server-side clients
+    // such as a bot platform do not use CORS). The origin allowlist still applies.
+    allowedHeaders: ['Content-Type', 'Authorization', 'Accept', 'MCP-Protocol-Version', 'Mcp-Session-Id', 'Last-Event-ID'],
+    exposedHeaders: ['Mcp-Session-Id'],
   });
 
   app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));

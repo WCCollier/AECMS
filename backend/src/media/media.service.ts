@@ -14,6 +14,7 @@ import AdmZip from 'adm-zip';
 import { UpdateMediaDto, QueryMediaDto } from './dto';
 import { STORAGE_PROVIDER } from '../storage';
 import type { StorageProvider } from '../storage';
+import { PUBLIC_USER_SELECT, toPublicUser } from '../common/public-user';
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024;       // 10 MB per file
 const MAX_ZIP_SIZE = 50 * 1024 * 1024;         // 50 MB per zip
@@ -359,7 +360,7 @@ export class MediaService {
       this.prisma.media.findMany({
         where, skip, take: limit, orderBy,
         include: {
-          uploader: { select: { id: true, email: true, first_name_enc: true, last_name_enc: true } },
+          uploader: { select: PUBLIC_USER_SELECT },
           _count: { select: { article_media: true, product_media: true, page_media: true } },
         },
       }),
@@ -379,7 +380,7 @@ export class MediaService {
     const media = await this.prisma.media.findUnique({
       where: { id },
       include: {
-        uploader: { select: { id: true, email: true, first_name_enc: true, last_name_enc: true } },
+        uploader: { select: PUBLIC_USER_SELECT },
       },
     });
     if (!media) throw new NotFoundException('Media not found');
@@ -439,6 +440,7 @@ export class MediaService {
   async transformMedia(media: any) {
     return {
       ...media,
+      ...('uploader' in media ? { uploader: await toPublicUser(media.uploader) } : {}),
       url: await this.mediaUrl(media.file_path),
     };
   }

@@ -9,7 +9,6 @@ import type { Page } from '@/types';
 export const dynamic = 'force-dynamic';
 
 const BACKEND = process.env.BACKEND_URL ?? 'http://localhost:4000';
-const BASE_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3000';
 
 async function getPageByPath(segments: string[]): Promise<Page | null> {
   try {
@@ -42,7 +41,7 @@ export default async function DynamicPage({ params }: { params: Promise<{ slug: 
   return (
     <>
       <JsonLd data={buildBreadcrumbSchema([
-        { name: seo.site_name || 'Home', url: BASE_URL },
+        { name: seo.site_name || 'Home', url: seo.canonical_domain },
         { name: (page as any).title },
       ])} />
       <PageRenderer page={page} />

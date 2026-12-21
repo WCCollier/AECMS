@@ -82,7 +82,7 @@ export class PublicSettingsController {
   async getSeoPublic() {
     const keys = [
       'seo.site_name', 'seo.site_description', 'seo.og_default_image',
-      'seo.author_name', 'seo.author_url', 'seo.author_twitter',
+      'seo.author_name', 'seo.author_url', 'seo.author_twitter', 'seo.author_youtube',
       'seo.author_same_as', 'seo.canonical_domain',
       'seo.google_verification', 'seo.robots_additional',
     ];

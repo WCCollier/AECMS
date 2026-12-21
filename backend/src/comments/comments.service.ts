@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   BadRequestException,
   ConflictException,
+  Optional,
   Logger,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
@@ -12,6 +13,8 @@ import { CapabilitiesService } from '../capabilities/capabilities.service';
 import { CreateCommentDto, UpdateCommentDto, QueryCommentsDto } from './dto';
 import { CommentStatus, ModerationStatus, User } from '@prisma/client';
 import { AuditLogService } from '../audit/audit.service';
+import { EncryptionService } from '../encryption/encryption.service';
+import { MODERATOR_USER_SELECT, PUBLIC_USER_SELECT, toModeratorUser, toPublicUser } from '../common/public-user';
 
 @Injectable()
 export class CommentsService {
@@ -22,13 +25,38 @@ export class CommentsService {
     private moderationService: ModerationService,
     private capabilitiesService: CapabilitiesService,
     private auditLog: AuditLogService,
+    @Optional() private encryption?: EncryptionService,
   ) {}
 
   // ── Shared Prisma includes ────────────────────────────────────────────────
 
-  private commentInclude(includeProduct = false) {
+  /**
+   * Comments carry their writer. Publicly that is an id and a username only;
+   * the moderation views (comment.view.all / comment.moderate) also get the
+   * email and real name.
+   */
+  private async present(comment: any, moderator = false): Promise<any> {
+    if (!comment) return comment;
     return {
-      user: { select: { id: true, email: true, first_name_enc: true, last_name_enc: true } },
+      ...comment,
+      user: moderator ? await toModeratorUser(comment.user, this.encryption) : toPublicUser(comment.user),
+      ...(Array.isArray(comment.replies)
+        ? { replies: await Promise.all(comment.replies.map((r: any) => this.present(r, moderator))) }
+        : {}),
+    };
+  }
+
+  private presentAll(comments: any[], moderator = false) {
+    return Promise.all(comments.map((c) => this.present(c, moderator)));
+  }
+
+  private userSelect(moderator: boolean) {
+    return moderator ? MODERATOR_USER_SELECT : PUBLIC_USER_SELECT;
+  }
+
+  private commentInclude(includeProduct = false, moderator = false) {
+    return {
+      user: { select: this.userSelect(moderator) },
       ratings: { orderBy: { title: 'asc' as const } },
       article: { select: { id: true, title: true, slug: true } },
       ...(includeProduct && {
@@ -37,9 +65,9 @@ export class CommentsService {
     };
   }
 
-  private replyInclude() {
+  private replyInclude(moderator = false) {
     return {
-      user: { select: { id: true, email: true, first_name_enc: true, last_name_enc: true } },
+      user: { select: this.userSelect(moderator) },
       ratings: { orderBy: { title: 'asc' as const } },
     };
   }
@@ -162,7 +190,7 @@ export class CommentsService {
     });
 
     this.moderateCommentAsync(comment.id, dto.content);
-    return comment;
+    return this.present(comment);
   }
 
   // ── Public: read ──────────────────────────────────────────────────────────
@@ -197,7 +225,7 @@ export class CommentsService {
       this.prisma.comment.count({ where }),
     ]);
 
-    return { data: comments, total, page, limit, total_pages: Math.ceil(total / limit) };
+    return { data: await this.presentAll(comments), total, page, limit, total_pages: Math.ceil(total / limit) };
   }
 
   /**
@@ -242,7 +270,7 @@ export class CommentsService {
       return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
     });
 
-    return { data: sorted, total, page, limit, total_pages: Math.ceil(total / limit) };
+    return { data: await this.presentAll(sorted), total, page, limit, total_pages: Math.ceil(total / limit) };
   }
 
   async findByUser(userId: string, page = 1, limit = 20) {
@@ -258,7 +286,7 @@ export class CommentsService {
       }),
       this.prisma.comment.count({ where }),
     ]);
-    return { data: comments, total, page, limit, total_pages: Math.ceil(total / limit) };
+    return { data: await this.presentAll(comments), total, page, limit, total_pages: Math.ceil(total / limit) };
   }
 
   async findById(id: string) {
@@ -274,7 +302,7 @@ export class CommentsService {
       },
     });
     if (!comment || comment.deleted_at) throw new NotFoundException('Comment not found');
-    return comment;
+    return this.present(comment);
   }
 
   // ── Public: update ────────────────────────────────────────────────────────
@@ -325,7 +353,7 @@ export class CommentsService {
     });
 
     if (dto.content) this.moderateCommentAsync(id, dto.content);
-    return updated;
+    return this.present(updated);
   }
 
   // ── Public: delete ────────────────────────────────────────────────────────
@@ -355,7 +383,7 @@ export class CommentsService {
     const [comments, total] = await Promise.all([
       this.prisma.comment.findMany({
         where,
-        include: this.commentInclude(true),
+        include: this.commentInclude(true, true),
         orderBy: { created_at: 'desc' },
         skip,
         take: limit,
@@ -363,7 +391,7 @@ export class CommentsService {
       this.prisma.comment.count({ where }),
     ]);
 
-    return { data: comments, total, page, limit, total_pages: Math.ceil(total / limit) };
+    return { data: await this.presentAll(comments, true), total, page, limit, total_pages: Math.ceil(total / limit) };
   }
 
   async findFlagged(page = 1, limit = 20) {
@@ -379,7 +407,7 @@ export class CommentsService {
     const [comments, total] = await Promise.all([
       this.prisma.comment.findMany({
         where,
-        include: this.commentInclude(true),
+        include: this.commentInclude(true, true),
         orderBy: { created_at: 'desc' },
         skip,
         take: limit,
@@ -387,7 +415,7 @@ export class CommentsService {
       this.prisma.comment.count({ where }),
     ]);
 
-    return { data: comments, total, page, limit, total_pages: Math.ceil(total / limit) };
+    return { data: await this.presentAll(comments, true), total, page, limit, total_pages: Math.ceil(total / limit) };
   }
 
   async approve(id: string, actorId?: string) {
@@ -396,7 +424,7 @@ export class CommentsService {
     const updated = await this.prisma.comment.update({
       where: { id },
       data: { status: CommentStatus.approved, moderation_status: ModerationStatus.approved },
-      include: this.commentInclude(),
+      include: this.commentInclude(false, true),
     });
     await this.auditLog.log({
       event_type: 'comment.moderated',
@@ -406,7 +434,7 @@ export class CommentsService {
       changes: { before: { status: comment.status }, after: { status: 'approved' } },
       metadata: { moderation_type: 'manual' },
     });
-    return updated;
+    return this.present(updated, true);
   }
 
   async reject(id: string, actorId?: string) {
@@ -415,7 +443,7 @@ export class CommentsService {
     const updated = await this.prisma.comment.update({
       where: { id },
       data: { status: CommentStatus.rejected, moderation_status: ModerationStatus.rejected },
-      include: this.commentInclude(),
+      include: this.commentInclude(false, true),
     });
     await this.auditLog.log({
       event_type: 'comment.moderated',
@@ -425,7 +453,7 @@ export class CommentsService {
       changes: { before: { status: comment.status }, after: { status: 'rejected' } },
       metadata: { moderation_type: 'manual' },
     });
-    return updated;
+    return this.present(updated, true);
   }
 
   async markAsSpam(id: string, actorId?: string) {
@@ -434,7 +462,7 @@ export class CommentsService {
     const updated = await this.prisma.comment.update({
       where: { id },
       data: { status: CommentStatus.spam, moderation_status: ModerationStatus.rejected },
-      include: this.commentInclude(),
+      include: this.commentInclude(false, true),
     });
     await this.auditLog.log({
       event_type: 'comment.moderated',
@@ -444,7 +472,7 @@ export class CommentsService {
       changes: { before: { status: comment.status }, after: { status: 'spam' } },
       metadata: { moderation_type: 'manual' },
     });
-    return updated;
+    return this.present(updated, true);
   }
 
   async updateModerationFlags(id: string, flags: string[], profanityDetected: boolean) {
