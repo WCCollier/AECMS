@@ -116,6 +116,17 @@ describe('PaymentsService.sweepStalePendingOrders', () => {
       expect(prisma.order.findMany).toHaveBeenCalledTimes(2);
     });
 
+    it('does not go idle when an order is created while the sweep is counting', async () => {
+      const { service, prisma } = build(null);
+      prisma.order.count.mockImplementation(async () => {
+        pendingOrderTracker.markPossible(); // checkout commits during the count
+        return 0;
+      });
+      await service.sweepStalePendingOrders();
+      await service.sweepStalePendingOrders();
+      expect(prisma.order.findMany).toHaveBeenCalledTimes(2); // next tick still checks
+    });
+
     it('keeps sweeping while fresh (not yet stale) pending orders exist', async () => {
       const { service, prisma } = build(null);
       prisma.order.count.mockResolvedValue(1);

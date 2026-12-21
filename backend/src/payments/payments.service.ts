@@ -571,6 +571,7 @@ export class PaymentsService {
       return { checked: 0, cancelled: 0, skipped: 0 };
     }
 
+    const generation = pendingOrderTracker.generation(); // before any query (see tracker)
     const cutoff = new Date(Date.now() - PENDING_ORDER_HOLD_MS);
     const stale = await this.prisma.order.findMany({
       where: { status: 'pending', updated_at: { lt: cutoff } },
@@ -578,7 +579,10 @@ export class PaymentsService {
     });
     if (stale.length === 0) {
       // No stale orders: learn whether any (fresh) pending orders remain.
-      pendingOrderTracker.recordPendingCount(await this.prisma.order.count({ where: { status: 'pending' } }));
+      pendingOrderTracker.recordPendingCount(
+        await this.prisma.order.count({ where: { status: 'pending' } }),
+        generation,
+      );
     }
 
     let cancelled = 0;

@@ -70,6 +70,8 @@ const ENV_KEY_MAP: Record<string, string> = {
 @Injectable()
 export class SettingsService {
   private readonly logger = new Logger(SettingsService.name);
+  /** Bumped on every invalidation; a read that started before a bump must not fill the cache. */
+  private cacheVersion = 0;
   private readonly cache = new Map<string, { value: string | null; expires: number }>();
 
   constructor(
@@ -142,13 +144,18 @@ export class SettingsService {
       const hit = this.cache.get(key);
       if (hit && hit.expires > Date.now()) return hit.value;
     }
+    const version = this.cacheVersion;
     const row = await this.prisma.siteSettings.findUnique({ where: { key } });
+    const fill = (value: string | null) => {
+      // A set() that landed while this read was in flight may have made `value` stale.
+      if (version === this.cacheVersion) this.cache.set(key, { value, expires: Date.now() + SETTINGS_CACHE_TTL_MS });
+    };
     if (!row || !row.value) {
-      if (cacheable) this.cache.set(key, { value: null, expires: Date.now() + SETTINGS_CACHE_TTL_MS });
+      if (cacheable) fill(null);
       return null;
     }
     if (cacheable) {
-      this.cache.set(key, { value: row.value, expires: Date.now() + SETTINGS_CACHE_TTL_MS });
+      fill(row.value);
       return row.value;
     }
     if (isEncryptedKey(key)) {
@@ -183,6 +190,7 @@ export class SettingsService {
       await this.writeSettings(updates, userId);
     } finally {
       // Even a partial failure may have written some keys; never serve stale values after it.
+      this.cacheVersion++;
       this.cache.clear();
     }
   }

@@ -161,7 +161,6 @@ export class OrdersService {
       : dto.shipping_address?.name ?? undefined;
 
     // Create order
-    pendingOrderTracker.markPossible(); // wake the pending-order sweep (see pending-order-tracker.ts)
     const order = await this.prisma.order.create({
       data: {
         order_number: orderNumber,
@@ -192,6 +191,9 @@ export class OrdersService {
       },
       include: this.getOrderIncludes(),
     });
+    // After the insert, not before: a sweep that counted just before the commit must see
+    // the generation change (see pending-order-tracker.ts).
+    pendingOrderTracker.markPossible();
 
     // Back-fill first/last name on user record if they didn't have one yet
     if (userId && dto.customer_first_name) {

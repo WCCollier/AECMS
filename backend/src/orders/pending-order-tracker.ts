@@ -9,16 +9,20 @@
  *  - Creating an order flips it back to "possible".
  *  - Orders can be created on another instance, so even when the flag is false
  *    every SAFETY_RECHECK_EVERY-th sweep still checks the database.
- *  - The flag only goes false after a COUNT of pending orders returned 0.
+ *  - The flag only goes false after a COUNT of pending orders returned 0 — and only if no
+ *    order was created while that sweep was running. A sweep takes a generation() snapshot
+ *    before it queries; markPossible() bumps the generation, so a stale "0" is discarded.
  */
 export const SAFETY_RECHECK_EVERY = 4; // 4 × 15 min = hourly
 
 export class PendingOrderTracker {
   private possible = true;
+  private gen = 0;
   private skippedSinceCheck = 0;
 
   /** An order was just created in the pending state (or may have become pending). */
   markPossible(): void {
+    this.gen++;
     this.possible = true;
     this.skippedSinceCheck = 0;
   }
@@ -34,14 +38,24 @@ export class PendingOrderTracker {
     return false;
   }
 
-  /** Record how many pending orders (stale or not) a database check found. */
-  recordPendingCount(count: number): void {
-    this.possible = count > 0;
+  /** Snapshot taken before a database check; pass it to recordPendingCount(). */
+  generation(): number {
+    return this.gen;
+  }
+
+  /**
+   * Record how many pending orders (stale or not) a database check found.
+   * `generation` is the snapshot from before the check began: if an order was created in the
+   * meantime the count may predate it, so the flag is left set.
+   */
+  recordPendingCount(count: number, generation: number = this.gen): void {
+    if (generation === this.gen) this.possible = count > 0;
     this.skippedSinceCheck = 0;
   }
 
   /** Test helper: back to the start-of-process state. */
   reset(): void {
+    this.gen = 0;
     this.possible = true;
     this.skippedSinceCheck = 0;
   }

@@ -188,6 +188,19 @@ describe('SettingsService', () => {
       expect(await service.get('a')).toBe('New');
     });
 
+    it('does not cache a read that was in flight when set() invalidated', async () => {
+      let release!: (v: any) => void;
+      mockPrisma.siteSettings.findUnique.mockImplementationOnce(
+        () => new Promise((r) => { release = r; }), // slow pre-set read
+      );
+      const inFlight = service.get('general.site_title');
+      await service.set({ 'general.site_title': 'New' }, 'u1'); // invalidates meanwhile
+      release({ key: 'general.site_title', value: 'Old' });
+      expect(await inFlight).toBe('Old'); // that caller still gets what it read
+      mockPrisma.siteSettings.findUnique.mockResolvedValue({ key: 'general.site_title', value: 'New' });
+      expect(await service.get('general.site_title')).toBe('New'); // but it was not cached
+    });
+
     it('never caches secrets (_enc keys)', async () => {
       const enc = await new LocalKeyProvider(TEST_KEY).encrypt('s3cret');
       mockPrisma.siteSettings.findUnique.mockResolvedValue({ key: 'x_enc', value: enc });
