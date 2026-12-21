@@ -44,3 +44,36 @@ describe('resolveSiteUrl', () => {
     expect(resolveSiteUrl({})).toBe('http://localhost:3000');
   });
 });
+
+import { configuredSiteUrl, getSiteUrl } from '@/lib/siteUrl';
+
+describe('configuredSiteUrl / getSiteUrl (cache safety)', () => {
+  const saved = { ...process.env };
+  afterEach(() => { process.env = { ...saved }; jest.resetModules(); jest.dontMock('next/headers'); });
+
+  it('is null when nothing is configured, so only the request can answer', () => {
+    expect(configuredSiteUrl({})).toBeNull();
+    expect(configuredSiteUrl({ NEXT_PUBLIC_BASE_DOMAIN: 'example.com' })).toBe('https://example.com');
+  });
+
+  it('never reads request headers when an address is configured (page stays cacheable)', async () => {
+    process.env.NEXT_PUBLIC_BASE_DOMAIN = 'example.com';
+    const headers = jest.fn(() => { throw new Error('headers() must not be called'); });
+    jest.doMock('next/headers', () => ({ headers }));
+    await expect(getSiteUrl()).resolves.toBe('https://example.com');
+    expect(headers).not.toHaveBeenCalled();
+  });
+
+  it("propagates Next's dynamic-rendering signal instead of swallowing it", async () => {
+    delete process.env.SITE_URL; delete process.env.NEXT_PUBLIC_SITE_URL; delete process.env.NEXT_PUBLIC_BASE_DOMAIN;
+    const signal = Object.assign(new Error('Dynamic server usage'), { digest: 'DYNAMIC_SERVER_USAGE' });
+    jest.doMock('next/headers', () => ({ headers: async () => { throw signal; } }));
+    await expect(getSiteUrl()).rejects.toBe(signal);
+  });
+
+  it('falls back quietly outside a request (no digest)', async () => {
+    delete process.env.SITE_URL; delete process.env.NEXT_PUBLIC_SITE_URL; delete process.env.NEXT_PUBLIC_BASE_DOMAIN;
+    jest.doMock('next/headers', () => ({ headers: async () => { throw new Error('outside request scope'); } }));
+    await expect(getSiteUrl()).resolves.toBe('http://localhost:3000');
+  });
+});

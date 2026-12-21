@@ -24,6 +24,7 @@ import { RequiresCapability } from '../capabilities/decorators/requires-capabili
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 
 import { PRODUCT_ACCESS } from '../capabilities/content-access';
+import { PublicCache } from '../common/public-cache.interceptor';
 
 @ApiTags('products')
 @Controller('products')
@@ -48,6 +49,7 @@ export class ProductsController {
 
   @Get()
   @UseGuards(OptionalJwtAuthGuard)
+  @PublicCache(60)
   @ApiOperation({ summary: 'Get all products with filtering and pagination' })
   @ApiQuery({ name: 'tag', required: false, type: String, description: 'Filter by tag slug' })
   @ApiQuery({ name: 'tags', required: false, type: String, description: 'Filter by multiple tag slugs (comma-separated)' })
@@ -83,6 +85,7 @@ export class ProductsController {
 
   @Get('slug/:slug')
   @UseGuards(OptionalJwtAuthGuard)
+  @PublicCache(60)
   @ApiOperation({ summary: 'Get product by slug' })
   async findBySlug(@Param('slug') slug: string, @CurrentUser() user: any) {
     const [seeAll, seeOwn] = await Promise.all([

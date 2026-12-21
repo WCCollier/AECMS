@@ -37,10 +37,8 @@ export function toOrigin(value?: string | null): string | null {
 }
 
 export function resolveSiteUrl(env: Env, headers?: HeaderReader | null): string {
-  for (const key of ['SITE_URL', 'NEXT_PUBLIC_SITE_URL', 'NEXT_PUBLIC_BASE_DOMAIN']) {
-    const origin = toOrigin(env[key]);
-    if (origin) return origin;
-  }
+  const configured = configuredSiteUrl(env);
+  if (configured) return configured;
 
   const host = headers?.get('x-forwarded-host')?.split(',')[0]?.trim() || headers?.get('host')?.trim();
   if (host) {
@@ -52,14 +50,36 @@ export function resolveSiteUrl(env: Env, headers?: HeaderReader | null): string 
   return 'http://localhost:3000';
 }
 
-/** For server code. Reads the environment when the request is served, not when the site was built. */
+/** The configured public origin (steps 1–3), or null when only the request can tell. */
+export function configuredSiteUrl(env: Env): string | null {
+  for (const key of ['SITE_URL', 'NEXT_PUBLIC_SITE_URL', 'NEXT_PUBLIC_BASE_DOMAIN']) {
+    const origin = toOrigin(env[key]);
+    if (origin) return origin;
+  }
+  return null;
+}
+
+/**
+ * For server code. Reads the environment when the request is served, not when the site was built.
+ *
+ * The request's headers are consulted only when nothing is configured. Reading them makes the
+ * calling page dynamic (never cached), which is exactly right: an address taken from the
+ * request must never be stored and served to visitors of another domain. So a configured
+ * address keeps pages cacheable (ISR); an unconfigured one keeps them per-request.
+ */
 export async function getSiteUrl(): Promise<string> {
+  const configured = configuredSiteUrl(process.env as Env);
+  if (configured) return configured;
+
   let hdrs: HeaderReader | null = null;
   try {
     const { headers } = await import('next/headers');
     hdrs = await headers();
-  } catch {
-    // Not inside a request (build time, tests): environment only.
+  } catch (err) {
+    // Next's own control-flow errors (opting the page into dynamic rendering) carry a
+    // `digest` and must propagate; swallowing one would cache a page built without the host.
+    if (typeof (err as { digest?: unknown })?.digest === 'string') throw err;
+    // Otherwise: not inside a request (tests, scripts) — environment only.
   }
   return resolveSiteUrl(process.env as Env, hdrs);
 }

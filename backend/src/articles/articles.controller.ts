@@ -31,6 +31,7 @@ import { CreateArticleDto, UpdateArticleDto, QueryArticlesDto } from './dto';
 import type { Request } from 'express';
 
 import { ARTICLE_ACCESS } from '../capabilities/content-access';
+import { PublicCache } from '../common/public-cache.interceptor';
 
 @ApiTags('articles')
 @Controller('articles')
@@ -56,6 +57,7 @@ export class ArticlesController {
 
   @Get()
   @UseGuards(OptionalJwtAuthGuard)
+  @PublicCache(60)
   @ApiOperation({ summary: 'Get all articles with filtering and pagination' })
   @ApiResponse({ status: 200, description: 'Articles retrieved successfully' })
   @ApiQuery({ name: 'status', required: false, enum: ['draft', 'published', 'archived'] })
@@ -108,6 +110,7 @@ export class ArticlesController {
 
   @Get('by-slug/:slug')
   @UseGuards(OptionalJwtAuthGuard)
+  @PublicCache(60)
   @ApiOperation({ summary: 'Get article by slug' })
   @ApiParam({ name: 'slug', description: 'Article slug' })
   @ApiResponse({ status: 200, description: 'Article retrieved successfully' })

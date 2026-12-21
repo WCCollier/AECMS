@@ -23,6 +23,7 @@ import { CurrentUser } from '../auth/decorators/current-user.decorator';
 
 import { CapabilitiesService } from '../capabilities/capabilities.service';
 import { PAGE_ACCESS } from '../capabilities/content-access';
+import { PublicCache } from '../common/public-cache.interceptor';
 
 @ApiTags('pages')
 @Controller('pages')
@@ -44,6 +45,7 @@ export class PagesController {
 
   @Get()
   @UseGuards(OptionalJwtAuthGuard)
+  @PublicCache(60)
   @ApiOperation({ summary: 'Get all pages with filtering and pagination' })
   async findAll(@Query() query: QueryPagesDto, @CurrentUser() user: any) {
     const isAdmin = await this.capabilitiesService.canAny(user, PAGE_ACCESS);
@@ -52,6 +54,7 @@ export class PagesController {
 
   @Get('hierarchy')
   @UseGuards(OptionalJwtAuthGuard)
+  @PublicCache(60)
   @ApiOperation({ summary: 'Get page hierarchy tree' })
   async getHierarchy(@CurrentUser() user: any) {
     const isAdmin = await this.capabilitiesService.canAny(user, PAGE_ACCESS);
@@ -60,6 +63,7 @@ export class PagesController {
 
   @Get('nav')
   @UseGuards(OptionalJwtAuthGuard)
+  @PublicCache(60)
   @ApiOperation({ summary: 'Get published nav items as a tree (for the site header)' })
   getNavItems(@CurrentUser() user: any) {
     return this.pagesService.getNavItems(user?.id);
@@ -67,6 +71,7 @@ export class PagesController {
 
   @Get('by-path')
   @UseGuards(OptionalJwtAuthGuard)
+  @PublicCache(60)
   @ApiOperation({ summary: 'Resolve a URL path to a page (e.g., /author/bio)' })
   async findByPath(@Query('path') path: string, @CurrentUser() user: any) {
     const isAdmin = await this.capabilitiesService.canAny(user, PAGE_ACCESS);
@@ -76,6 +81,7 @@ export class PagesController {
 
   @Get(':id')
   @UseGuards(OptionalJwtAuthGuard)
+  @PublicCache(60)
   @ApiOperation({ summary: 'Get page by ID' })
   async findById(@Param('id') id: string, @CurrentUser() user: any) {
     const isAdmin = await this.capabilitiesService.canAny(user, PAGE_ACCESS);
@@ -84,6 +90,7 @@ export class PagesController {
 
   @Get('slug/:slug')
   @UseGuards(OptionalJwtAuthGuard)
+  @PublicCache(60)
   @ApiOperation({ summary: 'Get page by slug' })
   async findBySlug(@Param('slug') slug: string, @CurrentUser() user: any) {
     const isAdmin = await this.capabilitiesService.canAny(user, PAGE_ACCESS);
