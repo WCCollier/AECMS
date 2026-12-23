@@ -1,15 +1,15 @@
 # FR-021: E-reader Delivery Beyond Kindle (Nook, Kobo and Others)
 
-**Status:** `in-planning` — plan chosen by Boss 2026-12-23 (Option C + forced membership for digital + Kindle housekeeping); not built, no code changed
+**Status:** `in-dev` — plan chosen by Boss 2026-12-23: members-only digital + **permanent member library (unlimited downloads, entitlements, safety net)** + Kindle housekeeping + Option C; implementation in progress on branch `feat/fr-021-ereader-delivery` (local commits, not deployed)
 **Requested:** 2026-12-23
 **Deployed:** —
-**Size:** `large` (≈13–18 working days in four sequential deploys; see "Design & Implementation Guide")
+**Size:** `large` (≈16–22 working days in five sequential deploys; see "Design & Implementation Guide")
 
 ---
 
 ## Synopsis
 
-AECMS can already email a purchased EPUB/PDF straight to a customer's Kindle ("Send to Kindle"). Clay asked whether something similar can be built for Barnes & Noble Nook and the other major e-readers. This document (1) explains exactly how Kindle delivery works today, (2) separates the general *classes* of e-reader delivery, (3) records what each vendor officially documents (with source URLs, and an explicit marker where I could not verify a claim), and (4) lays out design options and trade-offs. **Decision (Boss, 2026-12-23):** build **Option C** ("Send to my e-reader" picker, existing Kindle wizard unchanged, per-reader instructions, optional one-time link/QR; device downloads count against `max_downloads`), **force membership for any cart containing a downloadable e-product** (no guest checkout for digital), and fix the Kindle housekeeping bugs. The plan is in "Design & Implementation Guide"; §1–§4 and "Guest purchaser access" remain as the research it rests on (the options not chosen — A, B, D and guest options G1–G3 — are kept for reference).
+AECMS can already email a purchased EPUB/PDF straight to a customer's Kindle ("Send to Kindle"). Clay asked whether something similar can be built for Barnes & Noble Nook and the other major e-readers. This document (1) explains exactly how Kindle delivery works today, (2) separates the general *classes* of e-reader delivery, (3) records what each vendor officially documents (with source URLs, and an explicit marker where I could not verify a claim), and (4) lays out design options and trade-offs. **Decision (Boss, 2026-12-23):** build **Option C** ("Send to my e-reader" picker, existing Kindle wizard unchanged, per-reader instructions, optional one-time link/QR; device downloads count against `max_downloads`), **force membership for any cart containing a downloadable e-product** (no guest checkout for digital), and fix the Kindle housekeeping bugs. **Later the same day Boss revised the download model: a permanent member library with unlimited downloads** (per-title entitlements, no expiry/limits, with a per-download log, daily rate limit, anomaly report and optional per-product cap as the safety net) — this supersedes the earlier expiry/limit/renewal parts. The plan is in "Design & Implementation Guide"; §1–§4 and "Guest purchaser access" remain as the research it rests on (the options not chosen — A, B, D and guest options G1–G3 — are kept for reference).
 
 **Headline finding on Nook (two product families, two answers):**
 
@@ -28,6 +28,7 @@ AECMS can already email a purchased EPUB/PDF straight to a customer's Kindle ("S
 | 2026-12-23 | draft | Second QA pass: the PocketBook Verse Pro Color manual and the two Amazon pages were downloaded by QA and read first-hand (✅ READ); claims confirmed, a few details added (60-day Amazon delivery retry, no subject needed, PocketBook download folder) |
 | 2026-12-23 | draft | Added "Guest purchaser access" section (code trace of the guest purchase/download flow; options for Boss; no decision) |
 | 2026-12-23 | in-planning | **Decisions (Boss/Clay):** (1) Option C chosen as the e-reader delivery design; Kindle wizard unchanged. (2) Device downloads count against `max_downloads` (default 5). (3) Kindle housekeeping WILL be fixed (16 MB limit, rate limit, retry/idempotency, encrypt `kindle_email`, PRD drift). (4) Guests: **force membership for downloadable e-products** — no guest checkout for any cart containing a digital product ("simplest method, and it serves other purposes, like encouraging membership/subscription"). G1–G3 not chosen. Design & Implementation Guide written: 4 phases, ~13–18 days. |
+| 2026-12-23 | in-dev | **Revision (Boss/Clay):** migrate to a **permanent member library with unlimited downloads** — per-(user, title) entitlements, no expiry, no download-count limit, authenticated downloads only; safety net = per-download log (user, title, format, channel, time, ip hash, UA, success), per-user-per-title daily rate limit (default 10, configurable), staff anomaly report, optional per-product cap (null = unlimited). Supersedes the earlier expiry / `max_downloads` / renewal plan (P3 self-renew cap, "keep 5 downloads", device downloads counting against `max_downloads`); the broken customer "Request renewal" button is removed with it. Backfill entitlements from paid orders + `digital_downloads` (guest orders reported to staff). Phases re-ordered/re-estimated (~16–22 days). Implementation started. |
 
 ---
 
@@ -384,7 +385,9 @@ Not primarily an ebook store reader; "Send by email" is outbound (🔶). Listed 
 
 ### Overview
 
-Four scopes, shipped as four sequential deploys (§ "Phase order"):
+> **REVISION 2026-12-23 (Boss/Clay, later the same day): permanent member library with unlimited downloads.** This **supersedes** the earlier expiry / `max_downloads` / renewal parts of this plan ("keep 5 downloads", the P3 self-renewal cap, device downloads counting against `max_downloads`, atomic `download_count`). Phase 1 (members-only checkout) is unchanged; the **current** plan is: Phase 1 members-only checkout → Phase 2 permanent member library (entitlements, per-download log, daily rate limit, anomaly report, optional per-product cap, backfill) → Phase 3 Kindle housekeeping → Phase 4 remaining fixes → Phase 5 Option C. Sections headed "Archived" are the earlier plan, kept for history.
+
+*Original four-scope overview (partly superseded):* four scopes, shipped as four sequential deploys:
 
 1. **Members-only digital checkout** — no guest checkout for any cart containing a digital product. Guests may still *add* digital items to the cart; the gate is at checkout (sign in / register), and the cart survives login via the existing cart merge. Removes every guest-purchaser dead end found in the QA trace (no guest downloads, no guest Kindle, orphaned orders) for digital goods rather than fixing them one by one.
 2. **Kindle housekeeping** — the five defects found in §1.5 (no 16 MB enforcement, no rate limit, no retry/idempotency, plaintext `kindle_email`, PRD drift). Done *before* Option C so that C inherits the shared download/atomic-count code and the throttler setup.
@@ -445,7 +448,165 @@ After this phase no *new* guest digital order can be created, but any that exist
 
 **Effort:** ~2.5–3.5 days (incl. the orders/number tidy and PRD fixes in Phase 3's list that are one-liners, if bundled).
 
-### Phase 2 — Kindle housekeeping (`/kindle/send` and upload path)
+### Entitlement model — the permanent member library (Phases 2–5 build on this)
+
+**Verified current behaviour this replaces** (code audit, `main` @ cf12aaf): one `DigitalDownload` row per order-item × file, each with its own random token, `expires_at` (fixed 30 days from payment, `digital-products.service.ts:241,264-265`), `max_downloads` copied from the file (default 5, `schema.prisma:495,519`) and a non-atomic read-then-write `download_count` (`:422-428`, `kindle.service.ts:362-370`). Personalisation takes `customerName` from a **client-controlled query parameter** (`digital-products.controller.ts:174-180`, `service:391-393`). Renewal is staff-only and the customer "Request renewal" button is refused (`controller:197-206`). There is no per-download log.
+
+**New model (additive; old tables/columns stay until a later cleanup):**
+
+```prisma
+model DigitalEntitlement {                 // one row per (user, title): permanent
+  id             String    @id @default(uuid())
+  user_id        String
+  product_id     String
+  order_id       String?                   // first order that granted it
+  source         String    @default("purchase")   // purchase | backfill | admin
+  granted_at     DateTime  @default(now())
+  revoked_at     DateTime?                 // set on refund / staff revoke
+  revoked_reason String?
+  created_at     DateTime  @default(now())
+  updated_at     DateTime  @updatedAt
+  user    User    @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  product Product @relation(fields: [product_id], references: [id], onDelete: Cascade)
+  @@unique([user_id, product_id])
+  @@index([product_id])
+  @@map("digital_entitlements")
+}
+
+model DigitalDownloadLog {                 // one row per attempt, any channel
+  id               String   @id @default(uuid())
+  user_id          String
+  product_id       String
+  digital_file_id  String?
+  format           String?
+  channel          String                  // download | kindle | device_link
+  success          Boolean
+  failure_reason   String?                 // rate_limited | cap_reached | not_entitled | too_large | send_failed | …
+  ip_hash          String?                 // sha256 (never the raw IP — FR-010 convention)
+  user_agent       String?                 // truncated to 255
+  created_at       DateTime @default(now())
+  @@index([user_id, product_id, created_at])
+  @@index([created_at])
+  @@map("digital_download_logs")
+}
+// Product: digital_download_cap Int?   // optional lifetime cap per user per title; null = unlimited
+```
+
+Plus the setting `digital.daily_download_limit` (default **10**; env fallback `DIGITAL_DAILY_DOWNLOAD_LIMIT`; read lazily through `SettingsService.getEffective`).
+
+**Grant.** On every paid-order path — Stripe webhook (`payments.service.ts:486-498`), PayPal capture (`:219-228`), free completion (`:289-296`), both reconcile branches (`:662-663`, `:676-677`) — replace `createDownloadTokensForOrder` with `grantEntitlementsForOrder(orderId)`: for each digital product in the order, `upsert` the `(user_id, product_id)` entitlement (a revoked row is re-activated by a new paid purchase). Idempotent by the unique constraint. An order with `user_id = null` is **not** granted; it is written to the audit log (`digital.guest_order_unentitled`) so staff can handle it by hand. A **self-heal** (`ensureEntitlementsForUser`) runs when a user opens their library or requests a file: any paid, non-refunded order of theirs containing digital items without an entitlement gets one, so a payment landing between a migration and a code deploy cannot strand a buyer.
+
+**Refund.** A successful refund revokes the entitlements the order granted, unless another paid, non-refunded order of that user covers the same product (`payments.service.ts:332-340` area). *Safest default chosen; change if you want refunds to keep access.*
+
+**Delivery (all authenticated).**
+
+| Channel | Endpoint | Auth | Notes |
+|---|---|---|---|
+| Library list | `GET /digital-products/library` | `JwtAuthGuard` | entitlements → titles with formats; no counters, no expiry |
+| In-app download | `GET /digital-products/library/files/:fileId/download` | `JwtAuthGuard` | no URL/token at all — an authenticated request; streams the personalised file |
+| Kindle send | `POST /kindle/send` (body `fileId`, was `downloadId`) | `JwtAuthGuard` | entitlement + log + rate limit |
+| Device link (Phase 5) | mint `POST /digital-products/library/files/:fileId/device-link`; redeem `POST …/device-links/:token/redeem` | mint: `JwtAuthGuard`; redeem: single-use token, ≤15 min | the **only** token-bearing path; hash at rest |
+
+Every channel runs the same gate: **entitled (not revoked) → per-product cap → daily rate limit → deliver → log**. Personalisation takes the name from the **authenticated account** (decrypted first/last name, else email) — never from a query parameter; the `customerName` parameter is removed. Personalisation stays per copy, generated per request.
+
+**Safety net.**
+1. *Per-download log* (`digital_download_logs`): user, product, file/format, channel, timestamp, `ip_hash`, user agent, success + failure reason; written for every attempt including refusals. Replaces `last_downloaded_at` as the history.
+2. *Daily rate limit*: successful deliveries by `(user, product)` in the trailing 24 h must be `< limit` (default 10). Over the limit → 429 and a `rate_limited` log row; the first refusal per user+title per day also writes an audit-log event (`digital.rate_limited`). It is a count query, not a locked counter, so a burst can overshoot by a few — acceptable for an abuse net.
+3. *Anomaly report* (staff-visible in backstage): `GET /digital-products/anomalies` (`digital.deliver`, backstage) lists users with ≥ 3 rate-limit refusals in 7 days, ≥ 25 successful deliveries in 24 h across titles, or ≥ 3 distinct IP hashes on one title in 24 h; a small panel on the Digital Storage admin page shows it. Thresholds are constants, adjustable in code.
+4. *Optional per-product cap* (`products.digital_download_cap`, null = unlimited): lifetime successful deliveries of the title per user; exceeding returns 403 `cap_reached` and logs. On the admin product form for digital products.
+
+**Retired from the code paths (tables/columns stay):** reads/writes of `expires_at`, `max_downloads`, `download_count`, `kindle_send_count` on new activity; `GET download/:token`, `GET validate/:token`, `GET my-downloads`, `GET/POST orders/:id/downloads`, `POST downloads/:id/regenerate|extend`; the admin token UI; the customer **Request renewal** button (broken) and the "N of M remaining / expires" displays. `DigitalProductFile.max_downloads` is no longer editable in the UI (column kept).
+
+**Backfill (inside the migration SQL so it is live at deploy; idempotent).** One entitlement per `(user_id, product_id)` from (a) paid, non-refunded, non-cancelled orders with non-null `user_id` and digital items (`order_items` ⨝ `products` where `product_type = 'digital'`) and (b) `digital_downloads` joined to `orders` (same filter) — `UNION`, `ON CONFLICT (user_id, product_id) DO NOTHING`, earliest `paid_at` as `granted_at`, `source = 'backfill'`. Guest orders (`orders.user_id IS NULL`) are **not** backfilled: `backend/scripts/report-guest-digital-orders.js` (read-only, raw `pg`, run by a human) lists them (order number, email, date, items) for staff. Count unknown; with digital now members-only none appear except in-flight pre-deploy sessions.
+
+### Phase 2 — Permanent member library (entitlement core)
+
+**Backend.** `schema.prisma` (two models + `Product.digital_download_cap` + back-relations); migration `…_digital_entitlements_and_logs` (create tables/indexes/FKs + backfill DML); `digital-products/entitlements.service.ts` (grant/revoke/self-heal/list/access gate); `digital-products/digital-download-log.service.ts` (write, rate-limit count, anomalies); library routes above; `DigitalProductsService.downloadFile` rewritten to the gate/log pipeline with the account name; `payments.service.ts` call sites + refund revoke; `ENV_KEY_MAP['digital.daily_download_limit']`; `digital_download_cap` in product DTO/service; removal of the retired endpoints.
+
+**Frontend.** `DigitalLibraryPanel.tsx` (account page) and `DigitalDownloadsPanel.tsx` (order confirmation) switch to `/digital-products/library`; counters, expiry text, **Request renewal** and the regenerate `fetch` are removed; Download uses the authenticated endpoint; Kindle button behaviour unchanged. `AdminDigitalPanel.tsx`: remove token regenerate/extend, add the anomaly list. `ProductForm.tsx`: optional "lifetime download cap per member" for digital. `types/index.ts` library item type.
+
+**Tests.** Grant on each paid path (idempotent; guest order not granted; refund revokes; re-purchase reactivates); unlimited downloads (no count/expiry check, across days); rate limit (limit+1 → 429 + log + audit; other title/user unaffected; configurable); log writes (success, refusal, ip hash, truncated UA); name from account not query; cap enforcement; self-heal; revoked denied.
+
+**Effort:** ~4–6 days.
+
+### Phase 3 — Kindle housekeeping on the new core
+
+1. **16 MB limit** (PRD `docs/prd/11-digital-products-ebooks.md:18`): constant `MAX_DIGITAL_FILE_BYTES`; `FileInterceptor('file', { limits: { fileSize } })` at `digital-products.controller.ts:64` + buffer check in `uploadDigitalFile`; Kindle send checks the (personalised) buffer before sending → friendly 400.
+2. **Throttler** (`@nestjs/throttler` is in `package.json:50` but unused): module-local `ThrottlerModule`, guard tracking `req.user.id`, `@Throttle` on `send` (5/min/user); per-instance memory storage on Cloud Run (accepted).
+3. **Idempotency / retry / logging:** optional `requestId` on `SendToKindleDto`; additive table `kindle_send_attempts(id, user_id, file_id, request_id, status, created_at, unique(user_id, file_id, request_id))`; a repeated `requestId` returns the stored outcome (no second email, no second log row). Bounded retry (≤3 attempts) only for transient send errors — classification is by message text and **unverified** against the real SMTP provider. Every send writes a `digital_download_logs` row (`channel = 'kindle'`) and goes through entitlement + cap + daily rate limit. The old read-modify-write counter (`kindle.service.ts:362-370`) is deleted, since counts are retired.
+4. **Encrypt `kindle_email`:** additive `kindle_devices.kindle_email_enc TEXT NULL`, `kindle_email` relaxed to nullable (loosening) in the same migration; dual-write, read `_enc` first; `backend/scripts/encrypt-kindle-emails-backfill.js` (raw pg, idempotent); a later deploy stops plaintext writes; column drop deferred.
+5. **Shared file builder** for download, Kindle and device links so personalisation is identical (account name).
+
+**Tests:** over-limit upload/attachment; 6th send in a minute → 429; duplicate `requestId` → one email/one log; entitlement/rate-limit/cap on Kindle; read-fallback for `kindle_email`/`_enc`; backfill script idempotent. **Effort:** ~3–4.5 days (two deploys for encryption).
+
+### Phase 4 — Remaining fixes
+
+| # | Item | Plan |
+|---|---|---|
+| 4.1 | Confirmation email promises "Your download link(s) will arrive in a separate email shortly" (`payments/order-email.service.ts:67-70`); nothing sends it | Replace with a link to the member's **library** (`/account`, which renders `DigitalLibraryPanel`, `AccountPageClient.tsx:297`) in the same email, text + HTML (`:138`). **No token URL in any email.** |
+| 4.2 | `GET /orders/number/:orderNumber` guest check (`orders.service.ts:347`) | Keep guests **denied** (order numbers are `ORD-<timestamp>-<4 random chars>`, `:587-591` — enumerable); make the intent explicit with a test. |
+| 4.3 | Customer "Request renewal" button | **Removed with the expiry model** (Phase 2). |
+| 4.4 | PRD vs schema `guest_purchaseable` default (`docs/prd/09-user-management-auth.md:371`, schema `:420`) + forced-membership rule | Docs: backend default false, admin form pre-selects "Open" for physical/service, digital forced false. |
+| 4.5 | `GET /orders/:id` PII for guest orders (`orders.service.ts:322-331`) | Moot for digital; remains for guest physical/service orders — follow-up bug, not in this FR. |
+| 4.6 | Setup/seed copy promising emailed links (`setup/setup.service.ts:128,144`, `AccountPageClient.tsx:575`) | Reword to "available in your account library". |
+| 4.7 | PRD 11 | Rewrite download/limit/expiry/renewal sections to the entitlement model; fix `kindle_delivery_enabled` (`:34`), 16 MB, sender env drift (`email.kindle_from`, `settings.service.ts:37`). |
+
+**Effort:** ~1–1.5 days.
+
+### Phase 5 — Option C: "Send to my e-reader" (optional in the first build run)
+
+- **Picker** (`DigitalLibraryPanel` / confirmation panel): Kindle → existing `KindleWizard` (behaviour unchanged); NOOK GlowLight (§3.1(b)), NOOK tablet (§3.1(a)), Kobo (§3.2), PocketBook (§3.4), Boox (§3.5), Apple Books / Google Play Books (§3.3), Other. Guide content only from what §3 verified; unverified items worded cautiously.
+- **Device link:** `POST /digital-products/library/files/:fileId/device-link` (authenticated; entitlement + cap + rate limit; supersedes earlier unused links) → `{ url, expiresAt }`, TTL ≤ 15 min. Additive table `digital_delivery_links(id, user_id, digital_file_id, token_hash unique, expires_at, consumed_at, created_at)`. The landing `GET` is read-only (scanners/previews harmless); the file is released only by `POST …/redeem`, which atomically consumes the link (`UPDATE … WHERE consumed_at IS NULL AND expires_at > now`), writes a `channel = 'device_link'` log row and streams the account-personalised file. SHA-256 at rest; no permanent token anywhere. QR rendered client-side (new small dependency — confirm).
+- **Tests:** single-use under concurrency, expiry, GET does not consume, rate-limit/entitlement/log, owner-only mint. **Hands-on device matrix** needs hardware; e-ink browser support is unverified.
+
+**Effort:** ~5–7 days (+0.5–1 for device tests).
+
+### Phase order and total estimate (revised)
+
+| Order | Phase | Effort | Deploy notes |
+|---|---|---|---|
+| 1 | Members-only digital checkout | ~2.5–3.5 d | code only (+ data normalisation script) |
+| 2 | Permanent member library: entitlements, log, rate limit, anomaly report, backfill, retire expiring flows | ~4–6 d | one migration (2 tables + 1 nullable column + backfill DML); old tables kept |
+| 3 | Kindle housekeeping | ~3–4.5 d | 2 deploys for `kindle_email` encryption; `kindle_send_attempts` table |
+| 4 | Remaining fixes (email link, orders/number, PRD, copy) | ~1–1.5 d | code/docs |
+| 5 | Option C | ~5–7 d (+device tests) | `digital_delivery_links` table |
+| | **Total** | **~16–22 working days** | five independently safe deploys |
+
+### Migrations summary (additive per the Live Deployment Policy; none applied by the authoring run)
+
+| Phase | Migration | Notes |
+|---|---|---|
+| 1 | *(data only)* `products.guest_purchaseable = false` where digital | idempotent |
+| 2 | create `digital_entitlements`, `digital_download_logs`; add `products.digital_download_cap INT NULL`; **backfill** entitlements | new tables/nullable column; backfill is `INSERT … ON CONFLICT DO NOTHING`; `digital_downloads` untouched |
+| 3 | create `kindle_send_attempts`; add `kindle_devices.kindle_email_enc TEXT NULL`; relax `kindle_email` to nullable | loosening only; later deploys stop plaintext, drop last |
+| 5 | create `digital_delivery_links` | new table |
+| scripts | `report-guest-digital-orders.js` (read-only), `encrypt-kindle-emails-backfill.js` | human-run |
+
+Settings: new key `digital.daily_download_limit` (env `DIGITAL_DAILY_DOWNLOAD_LIMIT`, default 10). No existing key renamed.
+
+### Defaults chosen (change if you disagree — none blocks work)
+
+1. Refund **revokes** the entitlement (unless another paid order covers it).
+2. Daily limit **10** per user per title; anomaly thresholds fixed in code (≥3 refusals/7 d, ≥25 deliveries/24 h, ≥3 IP hashes/title/24 h).
+3. In-app downloads are authenticated requests with **no URL at all**; token URLs exist only for Phase 5 device links.
+4. Existing guest digital orders are **reported to staff, not auto-linked**.
+5. Personalisation name = account first/last name, else email (order-entered name no longer used).
+6. Backfill runs inside the migration so existing buyers keep access at deploy; a self-heal covers orders paid around the deploy.
+
+### Risks (revised)
+
+- Conversion cost of forced membership; email-verification detour; cross-browser cart loss (§1d).
+- **Permanent access means a leaked account is permanent access to that library** — mitigated by daily limit, per-product cap, log, anomaly report, and per-copy personalisation (a leaked file traces to the buyer's name).
+- Rate limit is a count query (soft); the throttler is per-instance memory.
+- Device-browser capabilities unverified (Phase 5); Apple/Google/Boox guide sources partial (§6).
+
+---
+
+## Archive — earlier plan (2026-12-23 morning), **superseded** by the entitlement model above
+
+*Kept for history. Wherever the text below describes per-copy download limits, expiry, renewal, atomic `download_count`, or device downloads counting against `max_downloads`, it is **retired**. Phase 1 above is still current.*
+
+### Archived Phase 2 — Kindle housekeeping (`/kindle/send` and upload path)
 
 Current code: `kindle/send` is in `digital-products/kindle.controller.ts:91-97` under a class-level `JwtAuthGuard` (`:22`; `@Controller('kindle')` is `:21`); the send flow is `digital-products/kindle.service.ts:226-391`.
 
@@ -470,7 +631,7 @@ Current code: `kindle/send` is in `digital-products/kindle.controller.ts:91-97` 
 
 **Effort:** ~3.5–5 days (encryption is the long pole because of the two-deploy sequence + backfill).
 
-### Phase 3 — Side bugs from the guest QA
+### Archived Phase 3 — Side bugs from the guest QA (superseded: renewal/expiry rows retired; email, orders/number, PRD items moved to Phase 4 above)
 
 | # | Bug (evidence) | Plan |
 |---|---|---|
@@ -485,7 +646,7 @@ Current code: `kindle/send` is in `digital-products/kindle.controller.ts:91-97` 
 
 **Effort:** ~1.5–2.5 days.
 
-### Phase 4 — Option C: "Send to my e-reader"
+### Archived Phase 4 — Option C: "Send to my e-reader" (superseded by Phase 5 above: no `max_downloads` counting, entitlement + log + rate limit)
 
 #### 4a. UX
 
@@ -532,7 +693,7 @@ Current code: `kindle/send` is in `digital-products/kindle.controller.ts:91-97` 
 
 **Effort:** ~5–7 days (table + endpoints + shared download function + landing page + picker + 8 guide screens + QR + tests), plus ~0.5–1 day for the device matrix when hardware is available.
 
-### Phase order and total estimate
+### Archived — earlier phase order and estimate (superseded)
 
 | Order | Phase | Why here | Effort | Deploy notes |
 |---|---|---|---|---|
@@ -544,7 +705,7 @@ Current code: `kindle/send` is in `digital-products/kindle.controller.ts:91-97` 
 
 Phases 1 and 3 are independent of 2 and could be reordered, but 2 must precede 4. Size: `large`.
 
-### Migrations summary (all additive per the Live Deployment Policy)
+### Archived — earlier migrations summary (superseded)
 
 | Phase | Migration | Notes |
 |---|---|---|
@@ -561,14 +722,14 @@ ISM / env additions (new keys only, existing names untouched): `digital.max_self
 
 `docs/feature-requests/FEATURE_REQUESTS.md` (add FR-021 row), `docs/prd/11-digital-products-ebooks.md`, `docs/prd/09-user-management-auth.md:371,535`, Owner's Manual digital/checkout chapters if they mention guest purchase (not checked), `CLAUDE.md` project status line (FR-021) when work starts, and this FR's Completion Report / Testing Guide after each deploy.
 
-### Risks and dependencies
+### Archived — earlier risks and dependencies (superseded; see Risks above)
 
 - **Conversion cost** of forced membership (+ email-verification detour, and cross-browser cart loss, §1d). Accepted by Boss as a feature (encourages membership/subscription); watch for abandoned digital carts.
 - **Device-browser capabilities are unknown** (UNVERIFIED) — the link/QR path may not work on some e-ink browsers; that is why every reader has a USB/app instruction route and why the link is optional.
 - Guide content for Apple/Google/Boox rests on partial sources (§6) — QA before shipping.
 - Throttler storage is per-instance; email retry classification is guesswork without real provider error strings.
 
-### Open questions for Boss (decisions truly needed)
+### Archived — earlier open questions (renewal policy and default allowance are **moot** under the permanent library; guest-order handling is now "report to staff"; see "Defaults chosen" above)
 
 1. **Renewal policy (Phase 3.2).** Customer self-service renewal is recommended, capped (default **2** renewals, each resetting the count and extending 30 days). Choose: (a) self-service with that cap, (b) different cap/period, or (c) remove the button and handle renewals by contacting you. Because device downloads now spend the allowance, this matters more than before.
 2. **Default allowance.** With direct downloads, Kindle sends *and* device links all counting, is the default `max_downloads = 5` (`prisma/schema.prisma:495,519`) still right? Recommendation: keep 5 and raise per product where wanted (it is already editable per file); changing the default would only affect files created afterwards.
@@ -577,7 +738,7 @@ ISM / env additions (new keys only, existing names untouched): `digital.max_self
 
 Everything else in this plan is a recommendation with a default and does not need a decision before work starts (cart add allowed + checkout gate; same-email download notice instead of a second email; `orders/number` stays guest-denied; PRD fixes; no schema default change).
 
-### Planned test scenarios (acceptance outline)
+### Archived — earlier acceptance outline (superseded; per-phase tests above are current)
 
 - [ ] Guest cannot create an order, Stripe session or PayPal order for any cart with a digital item (digital-only and mixed); authenticated buyer can.
 - [ ] Guest can add an ebook to cart, sign in, and find it in the cart; checkout shows the sign-in/register gate for paid and free digital carts.
