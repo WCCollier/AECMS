@@ -70,7 +70,9 @@ export class DownloadLogService {
   /** Configured daily limit; falls back to the default for unset / invalid values. */
   async getDailyLimit(): Promise<number> {
     try {
-      const raw = await this.settings.getEffective('digital.daily_download_limit');
+      const raw = await this.settings.getEffective(
+        'digital.daily_download_limit',
+      );
       const n = parseInt(raw ?? '', 10);
       return Number.isFinite(n) && n > 0 ? n : DEFAULT_DAILY_DOWNLOAD_LIMIT;
     } catch {
@@ -80,7 +82,10 @@ export class DownloadLogService {
 
   /** Write one log row. Never throws — logging must not break a delivery that already succeeded. */
   async record(
-    target: Pick<DeliveryTarget, 'userId' | 'productId' | 'fileId' | 'format' | 'channel'>,
+    target: Pick<
+      DeliveryTarget,
+      'userId' | 'productId' | 'fileId' | 'format' | 'channel'
+    >,
     success: boolean,
     failureReason: string | null,
     ctx: RequestContext = {},
@@ -99,8 +104,10 @@ export class DownloadLogService {
           user_agent: ctx.userAgent ? ctx.userAgent.slice(0, 255) : null,
         },
       });
-    } catch (err: any) {
-      this.logger.error(`Failed to write download log row: ${err?.message}`);
+    } catch (err: unknown) {
+      this.logger.error(
+        `Failed to write download log row: ${err instanceof Error ? err.message : String(err)}`,
+      );
     }
   }
 
@@ -108,10 +115,17 @@ export class DownloadLogService {
    * Gate a delivery: lifetime per-title cap (if configured), then the daily rate limit.
    * Refusals are logged. Throws 403 `cap_reached` / 429 `rate_limited`; returns normally to proceed.
    */
-  async enforce(target: DeliveryTarget, ctx: RequestContext = {}): Promise<void> {
+  async enforce(
+    target: DeliveryTarget,
+    ctx: RequestContext = {},
+  ): Promise<void> {
     if (target.productCap != null) {
       const delivered = await this.prisma.digitalDownloadLog.count({
-        where: { user_id: target.userId, product_id: target.productId, success: true },
+        where: {
+          user_id: target.userId,
+          product_id: target.productId,
+          success: true,
+        },
       });
       if (delivered >= target.productCap) {
         await this.record(target, false, 'cap_reached', ctx);
@@ -125,7 +139,12 @@ export class DownloadLogService {
     const limit = await this.getDailyLimit();
     const since = new Date(Date.now() - DAY_MS);
     const today = await this.prisma.digitalDownloadLog.count({
-      where: { user_id: target.userId, product_id: target.productId, success: true, created_at: { gte: since } },
+      where: {
+        user_id: target.userId,
+        product_id: target.productId,
+        success: true,
+        created_at: { gte: since },
+      },
     });
     if (today >= limit) {
       // First refusal in the window raises a staff-visible audit event; later ones only add log rows.
@@ -171,8 +190,14 @@ export class DownloadLogService {
     for (const g of refusals) {
       if (g._count._all >= ANOMALY_THRESHOLDS.rateLimitRefusals7d) {
         rows.push({
-          kind: 'rate_limit_refusals', userId: g.user_id, email: null, productId: g.product_id,
-          productName: null, count: g._count._all, windowHours: 168, lastAt: g._max.created_at,
+          kind: 'rate_limit_refusals',
+          userId: g.user_id,
+          email: null,
+          productId: g.product_id,
+          productName: null,
+          count: g._count._all,
+          windowHours: 168,
+          lastAt: g._max.created_at,
         });
       }
     }
@@ -187,22 +212,45 @@ export class DownloadLogService {
     for (const g of volume) {
       if (g._count._all >= ANOMALY_THRESHOLDS.deliveries24h) {
         rows.push({
-          kind: 'high_volume', userId: g.user_id, email: null, productId: null,
-          productName: null, count: g._count._all, windowHours: 24, lastAt: g._max.created_at,
+          kind: 'high_volume',
+          userId: g.user_id,
+          email: null,
+          productId: null,
+          productName: null,
+          count: g._count._all,
+          windowHours: 24,
+          lastAt: g._max.created_at,
         });
       }
     }
 
     // 3. one title fetched from many distinct IPs (shared/leaked account)
     const recent = await this.prisma.digitalDownloadLog.findMany({
-      where: { success: true, created_at: { gte: since24h }, ip_hash: { not: null } },
-      select: { user_id: true, product_id: true, ip_hash: true, created_at: true },
+      where: {
+        success: true,
+        created_at: { gte: since24h },
+        ip_hash: { not: null },
+      },
+      select: {
+        user_id: true,
+        product_id: true,
+        ip_hash: true,
+        created_at: true,
+      },
       take: 5000,
     });
-    const byKey = new Map<string, { ips: Set<string>; last: Date; user: string; product: string }>();
+    const byKey = new Map<
+      string,
+      { ips: Set<string>; last: Date; user: string; product: string }
+    >();
     for (const r of recent) {
       const k = `${r.user_id}:${r.product_id}`;
-      const cur = byKey.get(k) ?? { ips: new Set<string>(), last: r.created_at, user: r.user_id, product: r.product_id };
+      const cur = byKey.get(k) ?? {
+        ips: new Set<string>(),
+        last: r.created_at,
+        user: r.user_id,
+        product: r.product_id,
+      };
       cur.ips.add(r.ip_hash as string);
       if (r.created_at > cur.last) cur.last = r.created_at;
       byKey.set(k, cur);
@@ -210,8 +258,14 @@ export class DownloadLogService {
     for (const v of byKey.values()) {
       if (v.ips.size >= ANOMALY_THRESHOLDS.distinctIps24h) {
         rows.push({
-          kind: 'many_ips', userId: v.user, email: null, productId: v.product,
-          productName: null, count: v.ips.size, windowHours: 24, lastAt: v.last,
+          kind: 'many_ips',
+          userId: v.user,
+          email: null,
+          productId: v.product,
+          productName: null,
+          count: v.ips.size,
+          windowHours: 24,
+          lastAt: v.last,
         });
       }
     }
@@ -219,17 +273,27 @@ export class DownloadLogService {
     if (rows.length === 0) return rows;
 
     const userIds = [...new Set(rows.map((r) => r.userId))];
-    const productIds = [...new Set(rows.map((r) => r.productId).filter((p): p is string => !!p))];
+    const productIds = [
+      ...new Set(rows.map((r) => r.productId).filter((p): p is string => !!p)),
+    ];
     const [users, products] = await Promise.all([
-      this.prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true, email: true } }),
-      this.prisma.product.findMany({ where: { id: { in: productIds } }, select: { id: true, title: true } }),
+      this.prisma.user.findMany({
+        where: { id: { in: userIds } },
+        select: { id: true, email: true },
+      }),
+      this.prisma.product.findMany({
+        where: { id: { in: productIds } },
+        select: { id: true, title: true },
+      }),
     ]);
     const emailById = new Map(users.map((u) => [u.id, u.email]));
     const titleById = new Map(products.map((p) => [p.id, p.title]));
     for (const r of rows) {
       r.email = emailById.get(r.userId) ?? null;
-      r.productName = r.productId ? titleById.get(r.productId) ?? null : null;
+      r.productName = r.productId ? (titleById.get(r.productId) ?? null) : null;
     }
-    return rows.sort((a, b) => (b.lastAt?.getTime() ?? 0) - (a.lastAt?.getTime() ?? 0));
+    return rows.sort(
+      (a, b) => (b.lastAt?.getTime() ?? 0) - (a.lastAt?.getTime() ?? 0),
+    );
   }
 }

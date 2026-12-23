@@ -12,7 +12,9 @@ export const DIGITAL_ACCOUNT_REQUIRED_MESSAGE =
 type ItemWithProduct = { product?: { product_type?: string | null } | null };
 
 /** True when any line item is a digital product. */
-export function orderHasDigital(items: ItemWithProduct[] | null | undefined): boolean {
+export function orderHasDigital(
+  items: ItemWithProduct[] | null | undefined,
+): boolean {
   return (items ?? []).some((i) => i?.product?.product_type === 'digital');
 }
 

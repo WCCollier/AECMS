@@ -3,7 +3,11 @@ import { PrismaService } from '../prisma/prisma.service';
 import { AuditLogService } from '../audit/audit.service';
 
 /** Order statuses that mean "money was not (or is no longer) taken" — they never grant access. */
-export const UNPAID_ORDER_STATUSES = ['pending', 'cancelled', 'refunded'] as const;
+export const UNPAID_ORDER_STATUSES = [
+  'pending',
+  'cancelled',
+  'refunded',
+] as const;
 
 /**
  * FR-021 — the permanent member library.
@@ -25,35 +29,52 @@ export class EntitlementsService {
    * Grant access for every digital product in a paid order. Idempotent (unique user+product).
    * A revoked entitlement is re-activated by a new paid purchase.
    */
-  async grantForOrder(orderId: string): Promise<{ granted: number; skippedGuest: boolean }> {
+  async grantForOrder(
+    orderId: string,
+  ): Promise<{ granted: number; skippedGuest: boolean }> {
     const order = await this.prisma.order.findUnique({
       where: { id: orderId },
-      include: { items: { include: { product: { select: { id: true, product_type: true } } } } },
+      include: {
+        items: {
+          include: { product: { select: { id: true, product_type: true } } },
+        },
+      },
     });
     if (!order) throw new NotFoundException('Order not found');
 
     const digitalProductIds = [
       ...new Set(
-        order.items.filter((i) => i.product?.product_type === 'digital').map((i) => i.product_id),
+        order.items
+          .filter((i) => i.product?.product_type === 'digital')
+          .map((i) => i.product_id),
       ),
     ];
-    if (digitalProductIds.length === 0) return { granted: 0, skippedGuest: false };
+    if (digitalProductIds.length === 0)
+      return { granted: 0, skippedGuest: false };
 
     if (!order.user_id) {
       // Digital is members-only (FR-021), so this should not happen; never guess an owner.
-      this.logger.error(`Paid order ${order.order_number} has digital items but no user — not granted`);
+      this.logger.error(
+        `Paid order ${order.order_number} has digital items but no user — not granted`,
+      );
       await this.auditLog.log({
         event_type: 'digital.guest_order_unentitled',
         resource_type: 'order',
         resource_id: order.id,
-        metadata: { order_number: order.order_number, email: order.email, product_ids: digitalProductIds },
+        metadata: {
+          order_number: order.order_number,
+          email: order.email,
+          product_ids: digitalProductIds,
+        },
       });
       return { granted: 0, skippedGuest: true };
     }
 
     for (const productId of digitalProductIds) {
       await this.prisma.digitalEntitlement.upsert({
-        where: { user_id_product_id: { user_id: order.user_id, product_id: productId } },
+        where: {
+          user_id_product_id: { user_id: order.user_id, product_id: productId },
+        },
         create: {
           user_id: order.user_id,
           product_id: productId,
@@ -65,7 +86,9 @@ export class EntitlementsService {
       });
     }
 
-    this.logger.log(`Granted ${digitalProductIds.length} entitlement(s) for order ${order.order_number}`);
+    this.logger.log(
+      `Granted ${digitalProductIds.length} entitlement(s) for order ${order.order_number}`,
+    );
     return { granted: digitalProductIds.length, skippedGuest: false };
   }
 
@@ -76,12 +99,18 @@ export class EntitlementsService {
   async revokeForOrder(orderId: string, reason = 'refunded'): Promise<number> {
     const order = await this.prisma.order.findUnique({
       where: { id: orderId },
-      include: { items: { include: { product: { select: { product_type: true } } } } },
+      include: {
+        items: { include: { product: { select: { product_type: true } } } },
+      },
     });
     if (!order || !order.user_id) return 0;
 
     const productIds = [
-      ...new Set(order.items.filter((i) => i.product?.product_type === 'digital').map((i) => i.product_id)),
+      ...new Set(
+        order.items
+          .filter((i) => i.product?.product_type === 'digital')
+          .map((i) => i.product_id),
+      ),
     ];
     let revoked = 0;
     for (const productId of productIds) {
@@ -98,7 +127,11 @@ export class EntitlementsService {
       });
       if (stillCovered > 0) continue;
       const res = await this.prisma.digitalEntitlement.updateMany({
-        where: { user_id: order.user_id, product_id: productId, revoked_at: null },
+        where: {
+          user_id: order.user_id,
+          product_id: productId,
+          revoked_at: null,
+        },
         data: { revoked_at: new Date(), revoked_reason: reason },
       });
       revoked += res.count;
@@ -135,7 +168,8 @@ export class EntitlementsService {
     if (items.length === 0) return 0;
 
     const wanted = new Map<string, string>(); // product_id -> first order_id
-    for (const i of items) if (!wanted.has(i.product_id)) wanted.set(i.product_id, i.order_id);
+    for (const i of items)
+      if (!wanted.has(i.product_id)) wanted.set(i.product_id, i.order_id);
 
     const existing = await this.prisma.digitalEntitlement.findMany({
       where: { user_id: userId, product_id: { in: [...wanted.keys()] } },
@@ -161,7 +195,11 @@ export class EntitlementsService {
   async listLibrary(userId: string) {
     await this.ensureForUser(userId);
     const rows = await this.prisma.digitalEntitlement.findMany({
-      where: { user_id: userId, revoked_at: null, product: { deleted_at: null } },
+      where: {
+        user_id: userId,
+        revoked_at: null,
+        product: { deleted_at: null },
+      },
       orderBy: { granted_at: 'desc' },
       include: {
         product: {
@@ -183,7 +221,10 @@ export class EntitlementsService {
       productName: r.product.title,
       productSlug: r.product.slug,
       grantedAt: r.granted_at,
-      files: r.product.digital_files.map((f) => ({ id: f.id, format: f.format as string })),
+      files: r.product.digital_files.map((f) => ({
+        id: f.id,
+        format: f.format as string,
+      })),
     }));
   }
 
@@ -195,9 +236,19 @@ export class EntitlementsService {
   async authorizeFile(userId: string, fileId: string) {
     const file = await this.prisma.digitalProductFile.findUnique({
       where: { id: fileId },
-      include: { product: { select: { id: true, title: true, digital_download_cap: true, deleted_at: true } } },
+      include: {
+        product: {
+          select: {
+            id: true,
+            title: true,
+            digital_download_cap: true,
+            deleted_at: true,
+          },
+        },
+      },
     });
-    if (!file || file.product.deleted_at) throw new NotFoundException('File not found');
+    if (!file || file.product.deleted_at)
+      throw new NotFoundException('File not found');
 
     let entitlement = await this.findActive(userId, file.product_id);
     if (!entitlement) {

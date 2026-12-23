@@ -1,4 +1,7 @@
-import { orderHasDigital, orderRequiresAccount } from './digital-account-policy';
+import {
+  orderHasDigital,
+  orderRequiresAccount,
+} from './digital-account-policy';
 
 const digital = { product: { product_type: 'digital' } };
 const physical = { product: { product_type: 'physical' } };
