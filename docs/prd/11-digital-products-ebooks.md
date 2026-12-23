@@ -1,8 +1,16 @@
 # PRD 11: Digital Products - eBooks
 
-**Version:** 1.1
-**Date:** 2026-01-29
-**Status:** Draft - MVP Feature
+**Version:** 2.0 (permanent member library — FR-021)
+**Date:** 2026-12-23 (v1.1: 2026-01-29)
+**Status:** Implemented on branch `feat/fr-021-ereader-delivery` (not yet deployed)
+
+> **v2.0 supersedes the download-token model.** Digital products are **members-only** and are
+> delivered through a **permanent member library**: one entitlement per (member, title),
+> **no expiry and no download-count limit**, authenticated downloads (no shareable links),
+> plus a safety net (download log, daily rate limit, optional per-product cap, staff anomaly
+> report). Sections below that describe per-purchase download limits, 7-day expiring links,
+> `Download` token tables, renewal, or emailed links are **historical** and marked as such.
+> Design record and decisions: `docs/feature-requests/FR-021-ereader-delivery-nook-and-others.md`.
 **Parent:** [Master PRD](./00-master-prd.md)
 **Related**: [PRD 03: Ecommerce](./03-ecommerce.md)
 
@@ -17,9 +25,10 @@ This document defines the digital product functionality for AECMS, specifically 
 **File Formats**: EPUB and/or PDF
 **File Size**: Maximum 16 MB per file
 **Multiple Formats**: A single eBook product can have master files in multiple formats (e.g., EPUB + PDF)
-**Delivery Methods**:
-1. Direct download (personalized) - customer selects format
+**Delivery Methods** (all require a signed-in member who owns the title — see "Member Library"):
+1. Direct download (personalized with the account name) - member selects format
 2. Send to Kindle (via email delivery) - works with both EPUB and PDF
+3. "Send to my e-reader" picker (v2.0): per-reader guides (NOOK, Kobo, PocketBook, Boox, Apple Books, Google Play Books) and a one-time device link / QR code for opening the file in a device browser
 
 ### eBook Product Fields
 
@@ -30,10 +39,11 @@ model Product {
   // Digital product specific
   product_type         ProductType  @default(physical)
   digital_files        DigitalProductFile[]  // Multiple format support
-  personalization_enabled Boolean   @default(false)
-  kindle_delivery_enabled Boolean   @default(true)
-  download_limit       Int          @default(5)  // Max downloads per purchase per format
-  access_duration_days Int?         // Access expires after N days (null = lifetime, default 7)
+  personalization_enabled Boolean   @default(false)  // (per file in the implementation: digital_product_files.personalization_enabled)
+  digital_download_cap Int?         // v2.0: optional lifetime cap on deliveries per buyer; NULL = unlimited
+  guest_purchaseable   Boolean      // v2.0: always false for digital (members-only)
+  // v2.0: there is NO per-product Kindle on/off flag in the implementation, and NO
+  // download_limit / access_duration_days — access is permanent and unlimited.
 }
 
 model DigitalProductFile {
@@ -63,6 +73,42 @@ enum FileFormat {
   // Future: audiobook formats only (no MOBI - Amazon auto-converts EPUB)
 }
 ```
+
+## Member Library (v2.0 — current delivery model)
+
+### Members-only checkout
+- A cart containing any digital product cannot be checked out by a guest: order creation, payment-intent creation and the free-order path all refuse with "An account is required to purchase digital products". The shared rule lives in `orders/digital-account-policy.ts`.
+- Guests may still **add** digital items to the cart (checkout prompts sign-in/registration; the cart merges on login).
+- Digital products are forced to `guest_purchaseable = false` on create/update and the admin form locks "Purchase Access" to "Members only". `GET /orders/number/:n` is closed to guests.
+- Existing guest digital orders are **not** auto-linked to accounts; `backend/scripts/report-guest-digital-orders.js` lists them (read-only) so staff can match them by email.
+
+### Entitlements
+- `digital_entitlements`: unique `(user_id, product_id)`, `order_id`, `source` (`purchase` | `backfill`), `granted_at`, `revoked_at`, `revoked_reason`.
+- **Granted** when an order containing the title is paid (Stripe webhook, PayPal capture/reconcile, free order). Idempotent. A guest order is never granted (audit event `digital.guest_order_unentitled`).
+- **Never expires and has no download count.** Re-purchase after a refund re-activates it.
+- **Revoked** when the order is refunded (refund endpoint) or staff set a paid order to `refunded`/`cancelled` (`PATCH /orders/:id/status`) — unless another paid, non-refunded order of the same member still covers the title.
+- The library self-heals: a paid order missing its entitlement (payment landed around a deploy) is granted when the library loads; a **revoked** entitlement is never silently restored.
+- The migration backfills entitlements from paid orders and from legacy `digital_downloads` rows (idempotent). Legacy tables/columns (`digital_downloads`, `digital_product_files.max_downloads`) are kept until a later cleanup.
+
+### Delivery pipeline (every channel)
+`entitled (not revoked)` → `per-product cap (optional, lifetime successful deliveries)` → `daily rate limit` → `deliver` → `log`. Channels: `download`, `kindle`, `device_link`.
+
+- **In-app download:** `GET /digital-products/library` lists titles; `GET /digital-products/library/files/:fileId/download` is an authenticated request with **no URL/token**. Personalised copies are stamped with the **account's** name (first + last, else the account email) — never a request parameter. Order number comes from the entitlement's order; date from `granted_at`.
+- **Daily rate limit:** default **10 successful deliveries per member per title per rolling 24 h** (ISM `digital.daily_download_limit`, env `DIGITAL_DAILY_DOWNLOAD_LIMIT`). Over the limit → HTTP 429, a log row, and one audit event (`digital.rate_limited`) per window.
+- **Optional cap:** `products.digital_download_cap` (admin ProductForm). Over the cap → 403 `cap_reached`. Blank = unlimited (recommended).
+- **Log:** `digital_download_logs` — user, product, file, format, channel, success, failure reason (`not_entitled`, `rate_limited`, `cap_reached`, `delivery_failed`, `email_failed`, `too_large`), **hashed IP**, truncated user agent.
+- **Staff anomaly report:** `GET /digital-products/anomalies` (`digital.deliver`, backstage): ≥3 rate-limit refusals in 7 days, ≥25 deliveries in 24 h, ≥3 distinct IP hashes on one title in 24 h. Shown on the admin order page.
+- **Upload limit:** 16 MB per file (applies to all digital files for now).
+
+### Send to Kindle (v2.0)
+`POST /kindle/send { fileId, kindleDeviceId? | kindleEmail?, requestId? }` — same gate/log as downloads (channel `kindle`), 5 sends/minute per user (module-local throttler, per-instance memory), personalised buffer ≤ 16 MB, optional `requestId` for idempotency (`kindle_send_attempts`; a repeated id returns the stored outcome, failed attempts may be retried up to 3 times). Device emails are encrypted (`kindle_devices.kindle_email_enc`, dual-written with the legacy plaintext column during the two-deploy rollout; backfill: `scripts/encrypt-kindle-emails-backfill.js`). The sender address is the ISM key `email.kindle_from` (when unset, the email provider's default sender is used); it must be on the customer's Amazon Approved Personal Document E-mail List.
+
+### Device links — "Get it on your device" (Option C)
+- A signed-in owner mints a link (`POST /digital-products/library/files/:fileId/device-link`): same gate (channel `device_link`). Link = `<APP_URL>/get/<token>`, **15-minute** TTL, **single use**, 24 random bytes (base64url); only the **SHA-256 hash** is stored (`digital_delivery_links`); minting again supersedes the owner's unused links for that file.
+- `GET /digital-products/device-links/:token` is a **read-only** landing lookup (title, format, expiry): scanners and previews cannot consume the link. The page `/get/[token]` renders a plain HTML `<form method="post">` (works in minimal e-reader browsers), is `noindex`, `no-referrer`, `no-store`, and disallowed in `robots.txt`.
+- `POST /digital-products/device-links/:token/redeem` is the only step that releases the file: it re-checks entitlement, cap and the daily rate limit for the link's owner, builds the account-personalised file, then consumes the link atomically (`UPDATE … WHERE consumed_at IS NULL AND superseded_at IS NULL AND expires_at > now`), so concurrent redeems yield exactly one file; logs channel `device_link`. Public routes are throttled per IP.
+- **No download token URL appears in emails, QR codes or messages other than these short-lived device links.** The order confirmation email links to the account library.
+- Per-reader guide steps are **only** those confirmed from official sources (FR-021 §3); anything else is shown as "not verified". Whether a given e-reader's browser can use a device link is untested (hands-on device matrix pending).
 
 ## eBook Product Creation & Testing
 
@@ -351,7 +397,9 @@ async function personalizePdf(
 - Async job queue (Bull/BullMQ)
 - Both EPUB and PDF processed in parallel for same order
 
-## Download Delivery
+## Download Delivery — HISTORICAL (superseded by "Member Library" in v2.0)
+
+*The per-purchase token model below (5 downloads per format, 7-day expiry, emailed links, `Download` table) is no longer how AECMS works. It is kept only as design history.*
 
 ### Download Flow
 
@@ -771,7 +819,7 @@ model User {
 
 ## Security Considerations
 
-### Download Link Security
+### Download Link Security — HISTORICAL for in-app downloads (v2.0 uses authenticated requests, no links); still applies to the short-lived device links
 
 **Secure Token Generation**:
 ```typescript
@@ -868,15 +916,17 @@ Customer can re-download from order history (5x limit)
 - ✅ Personalization/stamping (EPUB and PDF)
 - ✅ Personalization testing during product creation
 - ✅ Test download generation for creators
-- ✅ Download delivery with secure links
+- ✅ Permanent member library: entitlements, authenticated unlimited downloads (v2.0)
+- ✅ Members-only digital checkout (v2.0)
 - ✅ Format selection for downloads
-- ✅ Send to Kindle via email (EPUB and PDF)
-- ✅ Kindle device management (multiple devices with friendly names)
+- ✅ Send to Kindle via email (EPUB and PDF), throttled and idempotent (v2.0)
+- ✅ Kindle device management (multiple devices with friendly names; emails encrypted at rest)
 - ✅ Device selection on Send to Kindle
-- ✅ Download limits (5x per format, default)
-- ✅ Link expiration (7 days, configurable)
-- ✅ Order history download access
+- ✅ Safety net: download log, daily rate limit (10/title/day), optional cap, anomaly report (v2.0)
+- ✅ "Send to my e-reader" picker with one-time device links / QR (v2.0)
+- ✅ Account library access (replaces order-history token links)
 - ✅ Audit trail logging
+- ~~Download limits (5x per format) and 7-day link expiry~~ — retired in v2.0
 
 **Explicitly NOT in MVP**:
 - ❌ MOBI format (Amazon converts EPUB automatically)
@@ -929,5 +979,6 @@ Essentially free for MVP scale.
 **Status**: Draft - MVP Feature Specification
 
 **Version History:**
+- v2.0 (2026-12-23): Permanent member library (FR-021) — members-only digital checkout, entitlements, unlimited authenticated downloads, safety net, Kindle housekeeping (throttle, idempotency, encrypted device emails, 16 MB), device links. Download-token/expiry/limit/renewal sections marked historical; `kindle_delivery_enabled`, `download_limit`, `access_duration_days` removed from the spec (never implemented as written).
 - v1.1 (2026-01-29): Added PDF support, multiple format handling, Kindle device management, product creation testing workflow
 - v1.0 (2026-01-28): Initial EPUB-only specification

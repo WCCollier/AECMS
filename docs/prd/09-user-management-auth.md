@@ -361,6 +361,8 @@ Every product has **visibility** and **guest purchasing** settings:
 - Boolean flag: `guest_purchaseable`
 - If `true`: Guests can purchase via guest checkout
 - If `false`: Must be logged in as Member to purchase
+- **Digital products are always members-only (FR-021):** `guest_purchaseable` is forced to `false` for `product_type = digital` on create/update, the admin form locks the control to "Members only", and checkout (order creation, payment-intent creation, free-order path) refuses a guest for **any cart containing a digital product** regardless of this flag or the guest role's `purchase.digital` capability. Reason: digital purchases live in the member's permanent library (see PRD 11 v2.0). Guests may still add digital items to the cart; they are asked to sign in or register at checkout.
+- Default: the **database/API default is `false`** (matches `schema.prisma`); the admin product form pre-selects "Open" for physical and service products as a convenience.
 
 **Implementation**:
 ```typescript
@@ -368,7 +370,8 @@ model Product {
   id                 String   @id @default(uuid())
   name               String
   visibility         Visibility @default(public)
-  guest_purchaseable Boolean  @default(true)
+  guest_purchaseable Boolean  @default(false)  // forced false for digital
+  digital_download_cap Int?   // digital only; optional lifetime cap per buyer (NULL = unlimited)
   // ...
 }
 ```
@@ -532,7 +535,7 @@ Response: { success: true, message: 'Verification email sent' }
 
 ### Guest Checkout (No Account Required)
 
-Guests can purchase products marked as `guest_purchaseable` without creating an account:
+Guests can purchase products marked as `guest_purchaseable` without creating an account (**except digital products, which require an account — FR-021; a cart with any digital item cannot be checked out as a guest**). `GET /orders/number/:orderNumber` is **not** available to guests (order numbers are guessable):
 - No email verification required
 - Email used for order confirmation only
 - Transaction completion validates email ownership

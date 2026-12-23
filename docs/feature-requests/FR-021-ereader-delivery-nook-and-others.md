@@ -1,6 +1,6 @@
 # FR-021: E-reader Delivery Beyond Kindle (Nook, Kobo and Others)
 
-**Status:** `in-dev` — plan chosen by Boss 2026-12-23: members-only digital + **permanent member library (unlimited downloads, entitlements, safety net)** + Kindle housekeeping + Option C; implementation in progress on branch `feat/fr-021-ereader-delivery` (local commits, not deployed)
+**Status:** `in-testing` — built on branch `feat/fr-021-ereader-delivery` (local commits, not deployed; 4 migrations written, none applied). Plan chosen by Boss 2026-12-23: members-only digital + **permanent member library (unlimited downloads, entitlements, safety net)** + Kindle housekeeping + Option C. See "Implementation progress".ation in progress on branch `feat/fr-021-ereader-delivery` (local commits, not deployed)
 **Requested:** 2026-12-23
 **Deployed:** —
 **Size:** `large` (≈16–22 working days in five sequential deploys; see "Design & Implementation Guide")
@@ -29,6 +29,7 @@ AECMS can already email a purchased EPUB/PDF straight to a customer's Kindle ("S
 | 2026-12-23 | draft | Added "Guest purchaser access" section (code trace of the guest purchase/download flow; options for Boss; no decision) |
 | 2026-12-23 | in-planning | **Decisions (Boss/Clay):** (1) Option C chosen as the e-reader delivery design; Kindle wizard unchanged. (2) Device downloads count against `max_downloads` (default 5). (3) Kindle housekeeping WILL be fixed (16 MB limit, rate limit, retry/idempotency, encrypt `kindle_email`, PRD drift). (4) Guests: **force membership for downloadable e-products** — no guest checkout for any cart containing a digital product ("simplest method, and it serves other purposes, like encouraging membership/subscription"). G1–G3 not chosen. Design & Implementation Guide written: 4 phases, ~13–18 days. |
 | 2026-12-23 | in-dev | **Revision (Boss/Clay):** migrate to a **permanent member library with unlimited downloads** — per-(user, title) entitlements, no expiry, no download-count limit, authenticated downloads only; safety net = per-download log (user, title, format, channel, time, ip hash, UA, success), per-user-per-title daily rate limit (default 10, configurable), staff anomaly report, optional per-product cap (null = unlimited). Supersedes the earlier expiry / `max_downloads` / renewal plan (P3 self-renew cap, "keep 5 downloads", device downloads counting against `max_downloads`); the broken customer "Request renewal" button is removed with it. Backfill entitlements from paid orders + `digital_downloads` (guest orders reported to staff). Phases re-ordered/re-estimated (~16–22 days). Implementation started. |
+| 2026-12-23 | in-testing | Boss accepted the five defaults (refund/staff-cancel revokes; 16 MB cap on all digital files for now; link-free signed-in downloads, token links only for device links; stamped name = account name or email; daily limit 10 + current anomaly thresholds) and asked for the remaining work. Built: Kindle housekeeping, data fix, Option C (device links + picker + landing page), PRD 09/11 updates. Four migrations written, **none applied**. Not deployed. |
 
 ---
 
@@ -765,7 +766,25 @@ Everything else in this plan is a recommendation with a default and does not nee
 - Migration `20261223120000_digital_entitlements_and_logs` (additive; idempotent backfill from paid orders and `digital_downloads`) — **written, never applied**.
 - Read-only `backend/scripts/report-guest-digital-orders.js` lists guest digital orders for staff.
 
-**Not yet done:** Kindle throttler (`@Throttle` ~5/min) and `kindle_send_attempts` idempotency; `kindle_email_enc` encryption + backfill; data-normalisation of existing digital products' `guest_purchaseable`; PRD 09/11 text updates; P5 Option C (device picker / one-time links); manual QA against a real database; deploy-order note: apply migration before/with the code deploy (self-heal covers payments landing in between).
+**Built (second run, 2026-12-23):**
+- Revocation consistency: a refund via the refund endpoint **or** staff moving a paid order to `refunded`/`cancelled` (`PATCH /orders/:id/status`) revokes the entitlement unless another paid, non-refunded order covers the title. Boss accepted this as a default.
+- Kindle housekeeping: 5/min per-user throttle on `POST /kindle/send` (module-local `ThrottlerModule`, per-instance memory); `kindle_send_attempts` idempotency (`requestId`; repeat returns the stored outcome; failed attempts re-claimed atomically, max 3; stale `sending` rows reclaimable after 2 min); `kindle_devices.kindle_email_enc` dual-write + read-first + duplicate check on decrypted values (`kindle_email` relaxed to nullable); 16 MB check on the personalised buffer. *Not implemented:* automatic server-side retry on transient SMTP errors (error classification is unverified against the real provider) — retries are client-driven with the same `requestId`.
+- Data fix: existing digital products set to `guest_purchaseable = false` (idempotent SQL migration).
+- Option C: `digital_delivery_links` (SHA-256 token hash, 15-min TTL, single use, supersede-on-mint); mint (signed-in owner, entitlement + cap + daily limit + log, channel `device_link`), read-only GET landing, POST redeem with atomic consume; `/get/[token]` landing page (plain HTML POST form, noindex, no-referrer, no-store, `robots.txt` disallow, `get` reserved as a page slug); "Send to e-reader" picker (Kindle → unchanged wizard; NOOK GlowLight, NOOK tablet, Kobo, PocketBook, Boox, Apple Books, Google Play Books, Other) with data-driven guides (`frontend/components/digital/readerGuides.ts`) and QR via the existing `react-qr-code`.
+- Docs: PRD 09 (guest purchase rule, `guest_purchaseable` default) and PRD 11 v2.0 (permanent library) updated; FEATURE_REQUESTS index row added.
+
+**Device-guide verification status** (guide steps are data in `readerGuides.ts`; each step has `verified`):
+- ✅ from official pages read in §3: NOOK GlowLight USB → "My Files"; NOOK tablet USB/MTP and Dropbox/file-sharing app; Kobo Dropbox/Google Drive folders (select models); PocketBook Send-to-PocketBook (@pbsync.com, trusted-sender default); Boox cloud sync/BOOXDrop/Push (existence only); Apple Books Mac import and iPhone PDF-from-Mail; Google Play Books upload and "email it to yourself" on Android.
+- ❌ shown in the UI as **"not verified"**: Kobo and PocketBook USB copy; whether any e-reader/tablet **browser** can use a device link (NOOK tablet, Kobo, PocketBook, Boox, Apple Books, Play Books, Other — all untested); NOOK tablet format support; EPUB opening on iPhone/iPad; Play Books personal upload limits. NOOK GlowLight deliberately offers **no** device link (documented route is USB only). The hands-on device matrix still needs physical devices.
+
+**Migrations written — NONE APPLIED** (all additive/loosening; apply in this order with or before the code deploy):
+1. `20261223110000_digital_products_members_only` — data-only, idempotent `UPDATE products SET guest_purchaseable=false WHERE product_type='digital'`. (Its timestamp sorts before the next one; `migrate deploy` applies all pending migrations regardless of order.)
+2. `20261223120000_digital_entitlements_and_logs` — `digital_entitlements`, `digital_download_logs`, `products.digital_download_cap`, idempotent backfill.
+3. `20261223130000_kindle_send_attempts_and_email_enc` — `kindle_send_attempts`, `kindle_devices.kindle_email_enc`, `kindle_email` DROP NOT NULL.
+4. `20261223140000_digital_delivery_links` — `digital_delivery_links`.
+Human-run scripts (never run by automation): `backend/scripts/report-guest-digital-orders.js` (read-only), `backend/scripts/encrypt-kindle-emails-backfill.js` (run after deploy 1 of the Kindle email encryption; a later deploy stops writing plaintext; dropping `kindle_email` is deferred).
+
+**Not done / left:** hands-on device matrix (hardware); manual QA against a real database and the real SMTP/Kindle path; automatic transient-error retry for Kindle sends; second deploy that stops writing plaintext `kindle_email`, and the later cleanup that drops `max_downloads`, `digital_downloads` and `kindle_email`; Phase 4.5 (guest PII on `GET /orders/:id` for physical/service guest orders — separate bug); a PRD 11 pass to delete (rather than mark historical) the old token sections; Owner's Manual/setup copy beyond the two reworded lines. Deploy-order note: apply the migrations before/with the code (self-heal covers payments landing in between); the throttler is per-instance memory on Cloud Run (accepted).
 
 ---
 
