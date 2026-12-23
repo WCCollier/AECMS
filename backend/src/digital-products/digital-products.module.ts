@@ -6,6 +6,8 @@ import { PersonalizationService } from './personalization.service';
 import { EntitlementsService } from './entitlements.service';
 import { DownloadLogService } from './download-log.service';
 import { KindleController } from './kindle.controller';
+import { DeviceLinksController } from './device-links.controller';
+import { DeviceLinksService } from './device-links.service';
 import { KindleService } from './kindle.service';
 import { PrismaModule } from '../prisma/prisma.module';
 import { StorageModule } from '../storage/storage.module';
@@ -18,15 +20,32 @@ import { SettingsModule } from '../settings/settings.module';
   imports: [
     // Module-local throttling (used by UserThrottlerGuard on /kindle/send and device-link routes)
     ThrottlerModule.forRoot([{ name: 'default', ttl: 60_000, limit: 60 }]),
-    PrismaModule, StorageModule, EmailModule, AuthModule, CapabilitiesModule, SettingsModule],
-  controllers: [DigitalProductsController, KindleController],
+    PrismaModule,
+    StorageModule,
+    EmailModule,
+    AuthModule,
+    CapabilitiesModule,
+    SettingsModule,
+  ],
+  controllers: [
+    DigitalProductsController,
+    DeviceLinksController,
+    KindleController,
+  ],
   providers: [
+    DigitalProductsService,
+    DeviceLinksService,
+    EntitlementsService,
+    DownloadLogService,
+    PersonalizationService,
+    KindleService,
+  ],
+  exports: [
     DigitalProductsService,
     EntitlementsService,
     DownloadLogService,
     PersonalizationService,
     KindleService,
   ],
-  exports: [DigitalProductsService, EntitlementsService, DownloadLogService, PersonalizationService, KindleService],
 })
 export class DigitalProductsModule {}
