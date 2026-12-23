@@ -16,6 +16,7 @@ import { CreateOrderDto, UpdateOrderStatusDto, UpdateFulfillmentDto, QueryOrders
 import { Prisma } from '@prisma/client';
 import { AuditLogService } from '../audit/audit.service';
 import { DIGITAL_ACCOUNT_REQUIRED_MESSAGE } from './digital-account-policy';
+import { EntitlementsService } from '../digital-products/entitlements.service';
 
 @Injectable()
 export class OrdersService {
@@ -40,6 +41,7 @@ export class OrdersService {
     private capabilitiesService: CapabilitiesService,
     private settingsService: SettingsService,
     private encryption: EncryptionService,
+    private entitlements: EntitlementsService,
   ) {}
 
   private async computeShippingCents(
@@ -384,6 +386,17 @@ export class OrdersService {
       changes: { before: { status: order.status }, after: { status: dto.status } },
       metadata: undefined,
     });
+
+    // A paid order that staff move to refunded/cancelled voids the sale, so the library copy
+    // goes too (same rule as the refund endpoint: unless another paid order still covers the
+    // title). Never let this block the status change.
+    if (order.paid_at && (dto.status === 'refunded' || dto.status === 'cancelled')) {
+      try {
+        await this.entitlements.revokeForOrder(id, dto.status);
+      } catch (err) {
+        this.logger.error(`Failed to revoke library entitlements for order ${id} (${dto.status})`, err);
+      }
+    }
 
     return this.transformOrder(updated);
   }

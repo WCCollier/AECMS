@@ -351,6 +351,15 @@ describe('KindleService', () => {
       expect(mockDigitalProducts.buildMemberFile).toHaveBeenCalledWith(userId, expect.anything(), expect.anything());
     });
 
+    it('refuses to email a (personalised) buffer over 16 MB and logs it as failed', async () => {
+      prisma.kindleDevice.findFirst.mockResolvedValue(mockDevice);
+      mockDigitalProducts.buildMemberFile.mockResolvedValue({ ...built, buffer: Buffer.alloc(16 * 1024 * 1024 + 1) });
+
+      await expect(service.sendToKindle(userId, { fileId: 'file-123' })).rejects.toThrow(BadRequestException);
+      expect(emailProvider.sendWithAttachment).not.toHaveBeenCalled();
+      expect(mockDownloadLog.record).toHaveBeenCalledWith(target, false, 'too_large', {});
+    });
+
     it('rejects formats Kindle cannot take', async () => {
       mockDigitalProducts.gateDelivery.mockResolvedValue({
         file: { ...file, format: 'mobi' }, product: file.product, entitlement: {}, target,

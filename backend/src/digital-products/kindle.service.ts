@@ -14,7 +14,7 @@ import type { EmailProvider } from '../email';
 import { EMAIL_PROVIDER, isKindleEmail } from '../email';
 import { SettingsService } from '../settings/settings.service';
 import { PersonalizationService } from './personalization.service';
-import { DigitalProductsService } from './digital-products.service';
+import { DigitalProductsService, MAX_DIGITAL_FILE_BYTES } from './digital-products.service';
 import { DownloadLogService, RequestContext } from './download-log.service';
 import {
   CreateKindleDeviceDto,
@@ -291,6 +291,15 @@ export class KindleService {
     } catch (err: any) {
       await this.downloadLog.record(target, false, 'delivery_failed', ctx);
       throw err;
+    }
+
+    // The personalised buffer is what actually gets attached: refuse before emailing if it is
+    // over the limit (nothing was delivered, so log it as a failed attempt).
+    if (built.buffer.length > MAX_DIGITAL_FILE_BYTES) {
+      await this.downloadLog.record(target, false, 'too_large', ctx);
+      throw new BadRequestException(
+        `This file is too large to send by email (max ${MAX_DIGITAL_FILE_BYTES / 1024 / 1024} MB). Please download it instead.`,
+      );
     }
 
     // Send email with attachment

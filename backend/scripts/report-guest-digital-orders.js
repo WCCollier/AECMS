@@ -6,6 +6,9 @@
  *
  * Usage:  DATABASE_URL=... node scripts/report-guest-digital-orders.js
  * Runs SELECT statements only. Writes nothing.
+ *
+ * Note: `orders.email` is a plaintext column (schema.prisma `Order.email String`; the app reads
+ * it directly, e.g. the orders CSV export). Only the customer/shipping names are `_enc`.
  */
 const { Pool } = require('pg');
 
