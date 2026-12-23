@@ -1,6 +1,6 @@
 # FR-021: E-reader Delivery Beyond Kindle (Nook, Kobo and Others)
 
-**Status:** `in-testing` — built on branch `feat/fr-021-ereader-delivery` (local commits, not deployed; 4 migrations written, none applied). Plan chosen by Boss 2026-12-23: members-only digital + **permanent member library (unlimited downloads, entitlements, safety net)** + Kindle housekeeping + Option C. See "Implementation progress".ation in progress on branch `feat/fr-021-ereader-delivery` (local commits, not deployed)
+**Status:** `in-testing` — built on branch `feat/fr-021-ereader-delivery` (local commits, not deployed; 4 migrations written, none applied). Plan chosen by Boss 2026-12-23: members-only digital + **permanent member library (unlimited downloads, entitlements, safety net)** + Kindle housekeeping + Option C. See "Implementation progress".
 **Requested:** 2026-12-23
 **Deployed:** —
 **Size:** `large` (≈16–22 working days in five sequential deploys; see "Design & Implementation Guide")
