@@ -14,6 +14,8 @@ import type { EmailProvider } from '../email';
 import { EMAIL_PROVIDER, isKindleEmail } from '../email';
 import { SettingsService } from '../settings/settings.service';
 import { PersonalizationService } from './personalization.service';
+import { DigitalProductsService } from './digital-products.service';
+import { DownloadLogService, RequestContext } from './download-log.service';
 import {
   CreateKindleDeviceDto,
   UpdateKindleDeviceDto,
@@ -49,6 +51,8 @@ export class KindleService {
     private personalizationService: PersonalizationService,
     private settingsService: SettingsService,
     private encryption: EncryptionService,
+    private digitalProducts: DigitalProductsService,
+    private downloadLog: DownloadLogService,
   ) {}
 
   // ============================================================================
@@ -226,37 +230,16 @@ export class KindleService {
   async sendToKindle(
     userId: string,
     dto: SendToKindleDto,
+    ctx: RequestContext = {},
   ): Promise<SendToKindleResultDto> {
-    // Get the download record
-    const download = await this.prisma.digitalDownload.findUnique({
-      where: { id: dto.downloadId },
-      include: {
-        digital_file: {
-          include: {
-            product: true,
-          },
-        },
-        order: true,
-      },
-    });
-
-    if (!download) {
-      throw new NotFoundException('Download not found');
-    }
-
-    // Verify ownership
-    if (download.user_id !== userId) {
-      throw new ForbiddenException('You do not own this download');
-    }
-
-    // Check if download is still valid
-    if (download.expires_at < new Date()) {
-      throw new ForbiddenException('Download has expired');
-    }
-
-    if (download.download_count >= download.max_downloads) {
-      throw new ForbiddenException('Maximum downloads reached');
-    }
+    // Entitlement + per-title cap + daily rate limit + refusal logging (same gate as downloads)
+    const { file, entitlement, target } = await this.digitalProducts.gateDelivery(
+      userId,
+      dto.fileId,
+      'kindle',
+      ctx,
+    );
+    const productTitle = file.product.title;
 
     // Determine Kindle email
     let kindleEmail: string;
@@ -290,84 +273,58 @@ export class KindleService {
     }
 
     // Check format - Kindle supports EPUB and PDF
-    const format = download.digital_file.format as FileFormat;
+    const format = file.format as FileFormat;
     if (format !== FileFormat.EPUB && format !== FileFormat.PDF) {
       throw new BadRequestException(
         `Format ${format} is not supported for Send to Kindle`,
       );
     }
 
-    // Get the file
-    let fileBuffer = await this.storageProvider.download(
-      download.digital_file.file_id,
-    );
-
-    // Personalize if enabled
-    if (download.digital_file.personalization_enabled) {
-      const user = await this.prisma.user.findUnique({
-        where: { id: userId },
-      });
-
-      const fn = user ? await this.encryption.decrypt(user.first_name_enc) : null;
-      const ln = user ? await this.encryption.decrypt(user.last_name_enc) : null;
-      const options: PersonalizationOptionsDto = {
-        customerName: user
-          ? `${fn || ''} ${ln || ''}`.trim() || user.email
-          : undefined,
-        orderNumber: download.order.order_number,
-        purchaseDate: download.order.created_at.toLocaleDateString(),
-      };
-
-      fileBuffer = await this.personalizationService.personalize(
-        fileBuffer,
-        format,
-        options,
+    // Build the (personalised, account-named) file — same builder as in-app downloads
+    let built;
+    try {
+      built = await this.digitalProducts.buildMemberFile(
+        userId,
+        { ...file, product: { title: productTitle } },
+        entitlement,
       );
+    } catch (err: any) {
+      await this.downloadLog.record(target, false, 'delivery_failed', ctx);
+      throw err;
     }
-
-    // Get content type
-    const contentType =
-      format === FileFormat.EPUB ? 'application/epub+zip' : 'application/pdf';
 
     // Send email with attachment
     // from must be the address the customer has whitelisted in their Amazon account
     const kindleFrom = await this.settingsService.getEffective('email.kindle_from');
-    const filename = `${download.digital_file.product.title}.${format}`;
+    const filename = built.filename;
 
     const emailResult = await this.emailProvider.sendWithAttachment({
       to: kindleEmail,
       from: kindleFrom || undefined,
-      subject: download.digital_file.product.title,
-      text: `Your purchased book: ${download.digital_file.product.title}`,
+      subject: productTitle,
+      text: `Your purchased book: ${productTitle}`,
       attachments: [
         {
           filename,
-          content: fileBuffer,
-          contentType,
+          content: built.buffer,
+          contentType: built.contentType,
         },
       ],
     });
 
     if (!emailResult.success) {
       this.logger.error(`Failed to send to Kindle: ${emailResult.error}`);
+      await this.downloadLog.record(target, false, 'email_failed', ctx);
       return {
         success: false,
         message: `Failed to send: ${emailResult.error}`,
         kindleEmail,
-        productName: download.digital_file.product.title,
+        productName: productTitle,
         format,
       };
     }
 
-    // Increment download count + kindle_send_count (Kindle send counts as a download)
-    await this.prisma.digitalDownload.update({
-      where: { id: dto.downloadId },
-      data: {
-        download_count: download.download_count + 1,
-        kindle_send_count: (download.kindle_send_count ?? 0) + 1,
-        last_downloaded_at: new Date(),
-      },
-    });
+    await this.downloadLog.record(target, true, null, ctx);
 
     // Update last used on device if applicable
     if (dto.kindleDeviceId) {
@@ -383,9 +340,9 @@ export class KindleService {
 
     return {
       success: true,
-      message: `Successfully sent ${download.digital_file.product.title} to ${kindleEmail}`,
+      message: `Successfully sent ${productTitle} to ${kindleEmail}`,
       kindleEmail,
-      productName: download.digital_file.product.title,
+      productName: productTitle,
       format,
     };
   }

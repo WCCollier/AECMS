@@ -95,6 +95,16 @@ export class CreateProductDto {
   guest_purchaseable?: boolean;
 
   @ApiPropertyOptional({
+    description:
+      'Digital products only: optional lifetime cap on successful deliveries per buyer (omit/null = unlimited)',
+    nullable: true,
+  })
+  @IsInt()
+  @Min(1)
+  @IsOptional()
+  digital_download_cap?: number | null;
+
+  @ApiPropertyOptional({
     description: 'Product type',
     enum: ProductType,
     default: ProductType.physical,

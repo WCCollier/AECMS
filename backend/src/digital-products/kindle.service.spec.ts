@@ -4,6 +4,8 @@ import { PrismaService } from '../prisma/prisma.service';
 import { STORAGE_PROVIDER } from '../storage';
 import { EMAIL_PROVIDER } from '../email';
 import { PersonalizationService } from './personalization.service';
+import { DigitalProductsService } from './digital-products.service';
+import { DownloadLogService } from './download-log.service';
 import { SettingsService } from '../settings/settings.service';
 import { EncryptionService } from '../encryption/encryption.service';
 import { NotFoundException, BadRequestException, ForbiddenException } from '@nestjs/common';
@@ -48,6 +50,9 @@ describe('KindleService', () => {
     personalize: jest.fn(),
   };
 
+  const mockDigitalProducts = { gateDelivery: jest.fn(), buildMemberFile: jest.fn() };
+  const mockDownloadLog = { record: jest.fn() };
+
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -58,6 +63,8 @@ describe('KindleService', () => {
         { provide: PersonalizationService, useValue: mockPersonalizationService },
         { provide: SettingsService, useValue: { getEffective: jest.fn().mockResolvedValue('') } },
         { provide: EncryptionService, useValue: { encrypt: jest.fn().mockResolvedValue('encrypted'), decrypt: jest.fn().mockResolvedValue(null) } },
+        { provide: DigitalProductsService, useValue: mockDigitalProducts },
+        { provide: DownloadLogService, useValue: mockDownloadLog },
       ],
     }).compile();
 
@@ -262,117 +269,94 @@ describe('KindleService', () => {
 
   describe('sendToKindle', () => {
     const userId = 'user-123';
-    const mockDownload = {
-      id: 'download-123',
-      user_id: userId,
-      expires_at: new Date(Date.now() + 86400000),
-      download_count: 0,
-      kindle_send_count: 0,
-      max_downloads: 5,
-      digital_file: {
-        id: 'file-123',
-        format: 'epub',
-        file_id: 'path/book.epub',
-        personalization_enabled: false,
-        product: { name: 'Test Book' },
-      },
-      order: { order_number: 'ORD-001', created_at: new Date() },
+    const file = {
+      id: 'file-123',
+      format: 'epub',
+      file_id: 'path/book.epub',
+      personalization_enabled: false,
+      product: { id: 'product-1', title: 'Test Book' },
     };
+    const target = { userId, productId: 'product-1', productCap: null, fileId: 'file-123', format: 'epub', channel: 'kindle' };
+    const built = { buffer: Buffer.from('epub content'), filename: 'Test Book.epub', contentType: 'application/epub+zip' };
+    const mockDevice = { id: 'device-123', kindle_email: 'user@kindle.com', is_default: true };
 
-    it('should send to Kindle using default device', async () => {
-      const mockDevice = {
-        id: 'device-123',
-        kindle_email: 'user@kindle.com',
-        is_default: true,
-      };
-      const fileBuffer = Buffer.from('epub content');
-
-      prisma.digitalDownload.findUnique.mockResolvedValue(mockDownload);
-      prisma.digitalDownload.update.mockResolvedValue(mockDownload);
-      prisma.kindleDevice.findFirst.mockResolvedValue(mockDevice);
-      prisma.kindleDevice.update.mockResolvedValue(mockDevice);
-      storageProvider.download.mockResolvedValue(fileBuffer);
-      emailProvider.sendWithAttachment.mockResolvedValue({ success: true, messageId: 'msg-123' });
-
-      const result = await service.sendToKindle(userId, { downloadId: 'download-123' });
-
-      expect(result.success).toBe(true);
-      expect(result.kindleEmail).toBe('user@kindle.com');
-      expect(emailProvider.sendWithAttachment).toHaveBeenCalled();
+    beforeEach(() => {
+      mockDigitalProducts.gateDelivery.mockResolvedValue({
+        file,
+        product: file.product,
+        entitlement: { order_id: 'o1', granted_at: new Date() },
+        target,
+      });
+      mockDigitalProducts.buildMemberFile.mockResolvedValue(built);
     });
 
-    it('should send to Kindle using specified email', async () => {
-      const fileBuffer = Buffer.from('epub content');
+    it('sends via the default device, gated as the kindle channel, and logs success', async () => {
+      prisma.kindleDevice.findFirst.mockResolvedValue(mockDevice);
+      prisma.kindleDevice.update.mockResolvedValue(mockDevice);
+      emailProvider.sendWithAttachment.mockResolvedValue({ success: true, messageId: 'msg-123' });
 
-      prisma.digitalDownload.findUnique.mockResolvedValue(mockDownload);
-      prisma.digitalDownload.update.mockResolvedValue(mockDownload);
-      storageProvider.download.mockResolvedValue(fileBuffer);
+      const result = await service.sendToKindle(userId, { fileId: 'file-123' }, { ip: '1.2.3.4' });
+
+      expect(mockDigitalProducts.gateDelivery).toHaveBeenCalledWith(userId, 'file-123', 'kindle', { ip: '1.2.3.4' });
+      expect(result.success).toBe(true);
+      expect(result.kindleEmail).toBe('user@kindle.com');
+      expect(emailProvider.sendWithAttachment).toHaveBeenCalledWith(
+        expect.objectContaining({ attachments: [expect.objectContaining({ filename: 'Test Book.epub' })] }),
+      );
+      expect(mockDownloadLog.record).toHaveBeenCalledWith(target, true, null, { ip: '1.2.3.4' });
+    });
+
+    it('sends to a specified Kindle email', async () => {
       emailProvider.sendWithAttachment.mockResolvedValue({ success: true });
-
-      const result = await service.sendToKindle(userId, {
-        downloadId: 'download-123',
-        kindleEmail: 'other@kindle.com',
-      });
-
+      const result = await service.sendToKindle(userId, { fileId: 'file-123', kindleEmail: 'other@kindle.com' });
       expect(result.kindleEmail).toBe('other@kindle.com');
     });
 
-    it('should throw NotFoundException if download not found', async () => {
-      prisma.digitalDownload.findUnique.mockResolvedValue(null);
+    it('is refused (nothing built or sent) when the gate refuses: not entitled / rate limited', async () => {
+      mockDigitalProducts.gateDelivery.mockRejectedValue(new ForbiddenException('You do not have access to this title'));
 
-      await expect(service.sendToKindle(userId, { downloadId: 'non-existent' }))
-        .rejects.toThrow(NotFoundException);
+      await expect(service.sendToKindle(userId, { fileId: 'file-123' })).rejects.toThrow(ForbiddenException);
+      expect(mockDigitalProducts.buildMemberFile).not.toHaveBeenCalled();
+      expect(emailProvider.sendWithAttachment).not.toHaveBeenCalled();
     });
 
-    it('should throw ForbiddenException if user does not own download', async () => {
-      prisma.digitalDownload.findUnique.mockResolvedValue({
-        ...mockDownload,
-        user_id: 'other-user',
-      });
-
-      await expect(service.sendToKindle(userId, { downloadId: 'download-123' }))
-        .rejects.toThrow(ForbiddenException);
-    });
-
-    it('should throw ForbiddenException if download expired', async () => {
-      prisma.digitalDownload.findUnique.mockResolvedValue({
-        ...mockDownload,
-        expires_at: new Date(Date.now() - 86400000),
-      });
-
-      await expect(service.sendToKindle(userId, { downloadId: 'download-123' }))
-        .rejects.toThrow(ForbiddenException);
-    });
-
-    it('should throw BadRequestException if no Kindle specified and no default', async () => {
-      prisma.digitalDownload.findUnique.mockResolvedValue(mockDownload);
-      prisma.kindleDevice.findFirst.mockResolvedValue(null);
-
-      await expect(service.sendToKindle(userId, { downloadId: 'download-123' }))
-        .rejects.toThrow(BadRequestException);
-    });
-
-    it('should apply personalization when enabled', async () => {
-      const personalizedDownload = {
-        ...mockDownload,
-        digital_file: { ...mockDownload.digital_file, personalization_enabled: true },
-      };
-      const mockDevice = { id: 'device-123', kindle_email: 'user@kindle.com', is_default: true };
-      const originalBuffer = Buffer.from('original');
-      const personalizedBuffer = Buffer.from('personalized');
-
-      prisma.digitalDownload.findUnique.mockResolvedValue(personalizedDownload);
-      prisma.digitalDownload.update.mockResolvedValue(personalizedDownload);
+    it('has no download-count limit: repeat sends keep succeeding while the gate allows', async () => {
       prisma.kindleDevice.findFirst.mockResolvedValue(mockDevice);
-      prisma.kindleDevice.update.mockResolvedValue(mockDevice);
-      prisma.user.findUnique.mockResolvedValue({ email: 'user@example.com', first_name: 'John', last_name: 'Doe' });
-      storageProvider.download.mockResolvedValue(originalBuffer);
-      personalizationService.personalize.mockResolvedValue(personalizedBuffer);
       emailProvider.sendWithAttachment.mockResolvedValue({ success: true });
+      for (let i = 0; i < 25; i++) {
+        await expect(service.sendToKindle(userId, { fileId: 'file-123' })).resolves.toMatchObject({ success: true });
+      }
+    });
 
-      await service.sendToKindle(userId, { downloadId: 'download-123' });
+    it('throws BadRequestException if no Kindle specified and no default', async () => {
+      prisma.kindleDevice.findFirst.mockResolvedValue(null);
+      await expect(service.sendToKindle(userId, { fileId: 'file-123' })).rejects.toThrow(BadRequestException);
+    });
 
-      expect(personalizationService.personalize).toHaveBeenCalled();
+    it('logs a failure (not a success) when the email provider fails', async () => {
+      prisma.kindleDevice.findFirst.mockResolvedValue(mockDevice);
+      emailProvider.sendWithAttachment.mockResolvedValue({ success: false, error: 'smtp down' });
+
+      const result = await service.sendToKindle(userId, { fileId: 'file-123' });
+
+      expect(result.success).toBe(false);
+      expect(mockDownloadLog.record).toHaveBeenCalledWith(target, false, 'email_failed', {});
+      expect(mockDownloadLog.record).not.toHaveBeenCalledWith(target, true, null, expect.anything());
+    });
+
+    it('builds the file for the authenticated user (account-name personalisation lives in the shared builder)', async () => {
+      prisma.kindleDevice.findFirst.mockResolvedValue(mockDevice);
+      emailProvider.sendWithAttachment.mockResolvedValue({ success: true });
+      await service.sendToKindle(userId, { fileId: 'file-123' });
+      expect(mockDigitalProducts.buildMemberFile).toHaveBeenCalledWith(userId, expect.anything(), expect.anything());
+    });
+
+    it('rejects formats Kindle cannot take', async () => {
+      mockDigitalProducts.gateDelivery.mockResolvedValue({
+        file: { ...file, format: 'mobi' }, product: file.product, entitlement: {}, target,
+      });
+      prisma.kindleDevice.findFirst.mockResolvedValue(mockDevice);
+      await expect(service.sendToKindle(userId, { fileId: 'file-123' })).rejects.toThrow(BadRequestException);
     });
   });
 });

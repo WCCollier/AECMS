@@ -65,8 +65,10 @@ export class OrderEmailService {
     let typeText = '';
 
     if (hasDigital) {
-      typeHtml += `<p style="color: #555;">Your download link(s) will arrive in a separate email shortly.</p>`;
-      typeText += `\nYour download link(s) will arrive in a separate email shortly.`;
+      // Digital purchases live in the member library (no emailed download links).
+      const libraryUrl = `${appUrl.replace(/\/+$/, '')}/account`;
+      typeHtml += `<p style="color: #555;">Your digital purchase is now in your library. <a href="${libraryUrl}">Sign in to your account</a> to download it or send it to your e-reader — any time, as often as you like.</p>`;
+      typeText += `\nYour digital purchase is now in your library. Sign in to download it or send it to your e-reader, any time: ${libraryUrl}`;
     }
     const shippingName = await this.encryption.decrypt(order.shipping_name_enc);
     const shippingAddress = await this.encryption.decrypt(order.shipping_address_enc);

@@ -125,7 +125,7 @@ export class SetupService {
       h2('Product types'),
       { type: 'bulletList', content: [
         li('Physical — shipped to the buyer. Requires a shipping address at checkout. Has stock quantity and SKU.'),
-        li('Digital — delivered by download link or email after payment. Upload source files (PDF, EPUB, ZIP, MP3, etc.) in the Digital Files panel.'),
+        li('Digital — members only; after payment the title appears in the buyer\'s account library (download or send to e-reader). Upload source files (PDF, EPUB, ZIP, MP3, etc.) in the Digital Files panel.'),
         li('Service — a consultation, session, or subscription. No shipping, no file. Stock is replaced by an "available / unavailable" toggle.'),
       ] },
       h2('Key fields'),
@@ -141,7 +141,7 @@ export class SetupService {
         li('Status: draft or published'),
       ] },
       h2('Digital file delivery'),
-      { type: 'paragraph', content: [{ type: 'text', text: 'For digital products, upload source files in the Digital Files panel (visible after saving the product). You can upload multiple formats (e.g. PDF + EPUB). After purchase, the buyer receives a timed download link. Optionally, files can be personalised with the buyer\'s name.' }] },
+      { type: 'paragraph', content: [{ type: 'text', text: 'For digital products, upload source files in the Digital Files panel (visible after saving the product). You can upload multiple formats (e.g. PDF + EPUB). After purchase, the title is added to the buyer\'s permanent library in their account. Optionally, files can be personalised with the buyer\'s name.' }] },
       h2('Payments'),
       { type: 'paragraph', content: [{ type: 'text', text: 'Stripe handles cards, Apple Pay, Google Pay, and Amazon Pay via Stripe Checkout. PayPal is available as an alternative. Configure your payment credentials in Admin → Settings → Payment Providers.' }] },
     ] });

@@ -8,7 +8,10 @@ import {
   Body,
   UseGuards,
   ParseUUIDPipe,
+  Req,
 } from '@nestjs/common';
+import type { Request } from 'express';
+import { requestContext } from './digital-products.controller';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { KindleService } from './kindle.service';
@@ -92,7 +95,8 @@ export class KindleController {
   async sendToKindle(
     @Body() dto: SendToKindleDto,
     @CurrentUser() user: any,
+    @Req() req: Request,
   ) {
-    return this.kindleService.sendToKindle(user.id, dto);
+    return this.kindleService.sendToKindle(user.id, dto, requestContext(req));
   }
 }

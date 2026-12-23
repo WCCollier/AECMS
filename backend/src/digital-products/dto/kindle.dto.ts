@@ -36,8 +36,9 @@ export class UpdateKindleDeviceDto {
 }
 
 export class SendToKindleDto {
+  /** The library file (DigitalProductFile id) to send; the member must be entitled to its title. */
   @IsUUID()
-  downloadId: string;
+  fileId: string;
 
   @IsUUID()
   @IsOptional()

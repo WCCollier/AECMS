@@ -97,7 +97,9 @@ export class ProductsService {
         stock_status: dto.stock_status || (dto.product_type === 'service' ? 'available' : 'in_stock'),
         status: dto.status || 'draft',
         visibility: dto.visibility || 'public',
-        guest_purchaseable: dto.guest_purchaseable ?? false,
+        // Digital products are members-only (FR-021): never guest-purchaseable.
+        guest_purchaseable: dto.product_type === 'digital' ? false : (dto.guest_purchaseable ?? false),
+        digital_download_cap: dto.product_type === 'digital' ? (dto.digital_download_cap ?? null) : null,
         product_type: dto.product_type || 'physical',
         author_id: canEditAny ? (dto.author_id ?? creatorId) : creatorId,
         og_image_url: dto.og_image_url ?? null,
@@ -460,7 +462,10 @@ export class ProductsService {
       stock_status: dto.stock_status,
       status: dto.status,
       visibility: dto.visibility,
-      guest_purchaseable: dto.guest_purchaseable,
+      // Digital products are members-only (FR-021): force off whenever the effective type is digital.
+      guest_purchaseable: effectiveType === 'digital' ? false : dto.guest_purchaseable,
+      digital_download_cap:
+        effectiveType === 'digital' ? dto.digital_download_cap : effectiveType !== product.product_type ? null : undefined,
       product_type: dto.product_type,
       author: dto.author_id !== undefined
         ? (dto.author_id ? { connect: { id: dto.author_id } } : { disconnect: true })
