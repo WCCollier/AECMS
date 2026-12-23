@@ -43,7 +43,6 @@ interface DigitalFile {
   file_path: string;
   personalization_enabled: boolean;
   personalization_tested: boolean;
-  max_downloads: number;
   created_at: string;
 }
 
