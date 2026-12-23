@@ -2,6 +2,8 @@ import { Module } from '@nestjs/common';
 import { DigitalProductsController } from './digital-products.controller';
 import { DigitalProductsService } from './digital-products.service';
 import { PersonalizationService } from './personalization.service';
+import { EntitlementsService } from './entitlements.service';
+import { DownloadLogService } from './download-log.service';
 import { KindleController } from './kindle.controller';
 import { KindleService } from './kindle.service';
 import { PrismaModule } from '../prisma/prisma.module';
@@ -16,9 +18,11 @@ import { SettingsModule } from '../settings/settings.module';
   controllers: [DigitalProductsController, KindleController],
   providers: [
     DigitalProductsService,
+    EntitlementsService,
+    DownloadLogService,
     PersonalizationService,
     KindleService,
   ],
-  exports: [DigitalProductsService, PersonalizationService, KindleService],
+  exports: [DigitalProductsService, EntitlementsService, DownloadLogService, PersonalizationService, KindleService],
 })
 export class DigitalProductsModule {}

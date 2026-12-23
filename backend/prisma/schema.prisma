@@ -83,6 +83,7 @@ model User {
   orders                Order[]
   cart_items            CartItem[]
   kindle_devices        KindleDevice[]
+  digital_entitlements  DigitalEntitlement[]
   audit_logs            AuditLog[]
   media_uploads         Media[]       @relation("MediaUploader")
   domain_aliases        DomainAlias[]
@@ -450,6 +451,10 @@ model Product {
   // Shipping
   shipping_override   Int?      // Per-product flat shipping rate in cents; null = use shop tier rates
 
+  // Digital library (FR-021): optional lifetime cap on successful deliveries of this title per member.
+  // null = unlimited (the default — downloads from the member library are unlimited).
+  digital_download_cap Int?
+
   published_at        DateTime?
   created_at          DateTime    @default(now())
   updated_at          DateTime    @updatedAt
@@ -462,6 +467,7 @@ model Product {
   cart_items       CartItem[]
   order_items      OrderItem[]
   digital_files    DigitalProductFile[]
+  entitlements     DigitalEntitlement[]
   versions         ProductVersion[]
 
   @@index([slug])
@@ -527,6 +533,48 @@ model DigitalDownload {
   @@index([download_token])
   @@index([order_id])
   @@map("digital_downloads")
+}
+
+// FR-021 — permanent member library. One row per (user, title); never expires and has no
+// download-count limit. Replaces the per-order expiring DigitalDownload tokens (table kept).
+model DigitalEntitlement {
+  id             String    @id @default(uuid())
+  user_id        String
+  product_id     String
+  order_id       String?   // first order that granted it
+  source         String    @default("purchase") // purchase | backfill | admin
+  granted_at     DateTime  @default(now())
+  revoked_at     DateTime? // set on refund / staff revoke
+  revoked_reason String?
+  created_at     DateTime  @default(now())
+  updated_at     DateTime  @updatedAt
+
+  user    User    @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  product Product @relation(fields: [product_id], references: [id], onDelete: Cascade)
+
+  @@unique([user_id, product_id])
+  @@index([product_id])
+  @@map("digital_entitlements")
+}
+
+// FR-021 — one row per delivery attempt (any channel), including refusals.
+// No foreign keys on purpose: the log must survive deletion of the user/product it describes.
+model DigitalDownloadLog {
+  id              String   @id @default(uuid())
+  user_id         String
+  product_id      String
+  digital_file_id String?
+  format          String?
+  channel         String   // download | kindle | device_link
+  success         Boolean
+  failure_reason  String?  // rate_limited | cap_reached | not_entitled | too_large | send_failed | ...
+  ip_hash         String?  // sha256 of the client IP (never the raw address)
+  user_agent      String?  // truncated to 255 chars
+  created_at      DateTime @default(now())
+
+  @@index([user_id, product_id, created_at])
+  @@index([created_at])
+  @@map("digital_download_logs")
 }
 
 model KindleDevice {
