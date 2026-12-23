@@ -8,6 +8,7 @@ import { fetcher } from '@/lib/swr';
 import api, { getErrorMessage } from '@/lib/api';
 import type { LibraryItem, LibraryFileTarget } from '@/types';
 import { KindleWizard } from './KindleWizard';
+import { ReaderPicker } from './ReaderPicker';
 
 /**
  * The signed-in member's permanent digital library (FR-021). Titles never expire and downloads
@@ -15,6 +16,7 @@ import { KindleWizard } from './KindleWizard';
  */
 export function LibraryList({ items, heading = 'Digital Library' }: { items: LibraryItem[]; heading?: string }) {
   const [kindleTarget, setKindleTarget] = useState<LibraryFileTarget | null>(null);
+  const [picker, setPicker] = useState<{ item: LibraryItem; file: { id: string; format: string } } | null>(null);
   const [downloading, setDownloading] = useState<string | null>(null);
   const [error, setError] = useState('');
 
@@ -83,20 +85,15 @@ export function LibraryList({ items, heading = 'Digital Library' }: { items: Lib
                         <Download className="w-3 h-3 mr-1" />
                         Download
                       </Button>
-                      {(f.format === 'epub' || f.format === 'pdf') && (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() => setKindleTarget({ fileId: f.id, format: f.format, productName: item.productName })}
-                          title={f.format === 'pdf' ? 'PDF files are supported by Kindle but display as fixed-layout documents. EPUB is recommended for the best reading experience.' : undefined}
-                        >
-                          <Send className="w-3 h-3 mr-1" />
-                          Kindle
-                          {f.format === 'pdf' && (
-                            <span className="ml-1 text-[10px] text-orange-400 font-normal">(PDF)</span>
-                          )}
-                        </Button>
-                      )}
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setPicker({ item, file: f })}
+                        title={f.format === 'pdf' ? 'PDF files display as fixed-layout documents on most e-readers. EPUB is recommended where available.' : undefined}
+                      >
+                        <Send className="w-3 h-3 mr-1" />
+                        Send to e-reader
+                      </Button>
                     </div>
                   </div>
                 ))}
@@ -106,6 +103,17 @@ export function LibraryList({ items, heading = 'Digital Library' }: { items: Lib
         </div>
       </section>
 
+      {picker && (
+        <ReaderPicker
+          target={{ fileId: picker.file.id, format: picker.file.format, productName: picker.item.productName }}
+          onClose={() => setPicker(null)}
+          onKindle={() => {
+            setKindleTarget({ fileId: picker.file.id, format: picker.file.format, productName: picker.item.productName });
+            setPicker(null);
+          }}
+          onDownload={() => void handleDownload(picker.item, picker.file)}
+        />
+      )}
       {kindleTarget && <KindleWizard download={kindleTarget} onClose={() => setKindleTarget(null)} />}
     </>
   );
