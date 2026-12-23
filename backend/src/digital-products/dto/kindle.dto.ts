@@ -5,6 +5,7 @@ import {
   IsBoolean,
   IsOptional,
   MaxLength,
+  Length,
   Matches,
 } from 'class-validator';
 
@@ -39,6 +40,15 @@ export class SendToKindleDto {
   /** The library file (DigitalProductFile id) to send; the member must be entitled to its title. */
   @IsUUID()
   fileId: string;
+
+  /**
+   * Client-generated id for one logical send (e.g. a UUID per wizard open). Repeating a request
+   * with the same id returns the stored outcome instead of emailing again.
+   */
+  @IsString()
+  @Length(8, 64)
+  @IsOptional()
+  requestId?: string;
 
   @IsUUID()
   @IsOptional()

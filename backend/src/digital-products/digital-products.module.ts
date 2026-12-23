@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { ThrottlerModule } from '@nestjs/throttler';
 import { DigitalProductsController } from './digital-products.controller';
 import { DigitalProductsService } from './digital-products.service';
 import { PersonalizationService } from './personalization.service';
@@ -14,7 +15,10 @@ import { CapabilitiesModule } from '../capabilities/capabilities.module';
 import { SettingsModule } from '../settings/settings.module';
 
 @Module({
-  imports: [PrismaModule, StorageModule, EmailModule, AuthModule, CapabilitiesModule, SettingsModule],
+  imports: [
+    // Module-local throttling (used by UserThrottlerGuard on /kindle/send and device-link routes)
+    ThrottlerModule.forRoot([{ name: 'default', ttl: 60_000, limit: 60 }]),
+    PrismaModule, StorageModule, EmailModule, AuthModule, CapabilitiesModule, SettingsModule],
   controllers: [DigitalProductsController, KindleController],
   providers: [
     DigitalProductsService,

@@ -581,7 +581,11 @@ model KindleDevice {
   id            String    @id @default(uuid())
   user_id       String
   friendly_name String
-  kindle_email  String
+  // FR-021 two-deploy encryption: deploy 1 dual-writes `kindle_email` (plaintext, now nullable)
+  // and `kindle_email_enc` (AES-256-GCM); reads prefer `_enc`. A later deploy stops writing the
+  // plaintext column; dropping it is deferred until after that.
+  kindle_email     String?
+  kindle_email_enc String?
   is_default    Boolean   @default(false)
   last_used_at  DateTime?
   created_at    DateTime  @default(now())
@@ -591,6 +595,41 @@ model KindleDevice {
 
   @@index([user_id])
   @@map("kindle_devices")
+}
+
+/// FR-021: idempotency/retry record for POST /kindle/send. A repeated (user, file, request_id)
+/// returns the stored outcome instead of emailing again. No FKs (like digital_download_logs).
+model KindleSendAttempt {
+  id              String   @id @default(uuid())
+  user_id         String
+  digital_file_id String
+  request_id      String
+  status          String   // 'sending' | 'sent' | 'failed'
+  attempts        Int      @default(1)
+  result          Json?
+  created_at      DateTime @default(now())
+  updated_at      DateTime @updatedAt
+
+  @@unique([user_id, digital_file_id, request_id])
+  @@index([created_at])
+  @@map("kindle_send_attempts")
+}
+
+/// FR-021 Option C: short-lived, single-use "get it on your device" link. Only the SHA-256 of
+/// the token is stored; the raw token is shown once to the signed-in owner who minted it.
+model DigitalDeliveryLink {
+  id              String    @id @default(uuid())
+  user_id         String
+  digital_file_id String
+  token_hash      String    @unique
+  expires_at      DateTime
+  consumed_at     DateTime?
+  superseded_at   DateTime?
+  created_at      DateTime  @default(now())
+
+  @@index([user_id, digital_file_id])
+  @@index([expires_at])
+  @@map("digital_delivery_links")
 }
 
 model ProductTag {

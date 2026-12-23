@@ -8,7 +8,7 @@ import { DigitalProductsService } from './digital-products.service';
 import { DownloadLogService } from './download-log.service';
 import { SettingsService } from '../settings/settings.service';
 import { EncryptionService } from '../encryption/encryption.service';
-import { NotFoundException, BadRequestException, ForbiddenException } from '@nestjs/common';
+import { NotFoundException, BadRequestException, ForbiddenException, ConflictException } from '@nestjs/common';
 
 describe('KindleService', () => {
   let service: KindleService;
@@ -27,8 +27,10 @@ describe('KindleService', () => {
       updateMany: jest.fn(),
       delete: jest.fn(),
     },
-    digitalDownload: {
+    kindleSendAttempt: {
+      create: jest.fn(),
       findUnique: jest.fn(),
+      updateMany: jest.fn(),
       update: jest.fn(),
     },
     user: {
@@ -50,6 +52,10 @@ describe('KindleService', () => {
     personalize: jest.fn(),
   };
 
+  const mockEncryption = {
+    encrypt: jest.fn().mockResolvedValue('encrypted'),
+    decrypt: jest.fn().mockResolvedValue(null),
+  };
   const mockDigitalProducts = { gateDelivery: jest.fn(), buildMemberFile: jest.fn() };
   const mockDownloadLog = { record: jest.fn() };
 
@@ -62,7 +68,7 @@ describe('KindleService', () => {
         { provide: EMAIL_PROVIDER, useValue: mockEmailProvider },
         { provide: PersonalizationService, useValue: mockPersonalizationService },
         { provide: SettingsService, useValue: { getEffective: jest.fn().mockResolvedValue('') } },
-        { provide: EncryptionService, useValue: { encrypt: jest.fn().mockResolvedValue('encrypted'), decrypt: jest.fn().mockResolvedValue(null) } },
+        { provide: EncryptionService, useValue: mockEncryption },
         { provide: DigitalProductsService, useValue: mockDigitalProducts },
         { provide: DownloadLogService, useValue: mockDownloadLog },
       ],
@@ -97,7 +103,7 @@ describe('KindleService', () => {
         updated_at: new Date(),
       };
 
-      prisma.kindleDevice.findFirst.mockResolvedValue(null);
+      prisma.kindleDevice.findMany.mockResolvedValue([]);
       prisma.kindleDevice.count.mockResolvedValue(0);
       prisma.kindleDevice.updateMany.mockResolvedValue({ count: 0 });
       prisma.kindleDevice.create.mockResolvedValue(mockDevice);
@@ -109,6 +115,45 @@ describe('KindleService', () => {
       expect(result.kindleEmail).toBe('user_test@kindle.com');
     });
 
+    it('dual-writes the plaintext and encrypted email', async () => {
+      prisma.kindleDevice.findMany.mockResolvedValue([]);
+      prisma.kindleDevice.count.mockResolvedValue(0);
+      prisma.kindleDevice.updateMany.mockResolvedValue({ count: 0 });
+      prisma.kindleDevice.create.mockResolvedValue({
+        id: 'd', user_id: userId, friendly_name: 'My Kindle', kindle_email: 'user_test@kindle.com',
+        kindle_email_enc: 'encrypted', is_default: true, last_used_at: null, created_at: new Date(), updated_at: new Date(),
+      });
+
+      await service.addDevice(userId, { ...dto, kindleEmail: 'User_Test@Kindle.com' });
+
+      expect(prisma.kindleDevice.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ kindle_email: 'user_test@kindle.com', kindle_email_enc: 'encrypted' }),
+      });
+    });
+
+    it('detects a duplicate via the encrypted column even when plaintext is gone', async () => {
+      mockEncryption.decrypt.mockResolvedValueOnce('user_test@kindle.com');
+      prisma.kindleDevice.findMany.mockResolvedValue([
+        { id: 'x', kindle_email: null, kindle_email_enc: 'cipher' },
+      ]);
+
+      await expect(service.addDevice(userId, dto)).rejects.toThrow(BadRequestException);
+    });
+
+    it('reads the encrypted email first and falls back to plaintext for un-backfilled rows', async () => {
+      mockEncryption.decrypt.mockImplementation(async (v: string) => (v === 'cipher' ? 'enc@kindle.com' : null));
+      prisma.kindleDevice.findMany.mockResolvedValue([
+        { id: 'a', user_id: userId, friendly_name: 'A', kindle_email: 'old@kindle.com', kindle_email_enc: 'cipher', is_default: true },
+        { id: 'b', user_id: userId, friendly_name: 'B', kindle_email: 'legacy@kindle.com', kindle_email_enc: null, is_default: false },
+      ]);
+
+      const result = await service.getUserDevices(userId);
+
+      expect(result.map((d) => d.kindleEmail)).toEqual(['enc@kindle.com', 'legacy@kindle.com']);
+      mockEncryption.decrypt.mockReset();
+      mockEncryption.decrypt.mockResolvedValue(null);
+    });
+
     it('should throw BadRequestException for invalid Kindle email', async () => {
       const invalidDto = { ...dto, kindleEmail: 'user@gmail.com' };
 
@@ -117,7 +162,9 @@ describe('KindleService', () => {
     });
 
     it('should throw BadRequestException for duplicate email', async () => {
-      prisma.kindleDevice.findFirst.mockResolvedValue({ id: 'existing-device' });
+      prisma.kindleDevice.findMany.mockResolvedValue([
+        { id: 'existing-device', kindle_email: 'user_test@kindle.com', kindle_email_enc: null },
+      ]);
 
       await expect(service.addDevice(userId, dto))
         .rejects.toThrow(BadRequestException);
@@ -136,7 +183,7 @@ describe('KindleService', () => {
         updated_at: new Date(),
       };
 
-      prisma.kindleDevice.findFirst.mockResolvedValue(null);
+      prisma.kindleDevice.findMany.mockResolvedValue([]);
       prisma.kindleDevice.count.mockResolvedValue(0);
       prisma.kindleDevice.create.mockResolvedValue(mockDevice);
 
@@ -366,6 +413,111 @@ describe('KindleService', () => {
       });
       prisma.kindleDevice.findFirst.mockResolvedValue(mockDevice);
       await expect(service.sendToKindle(userId, { fileId: 'file-123' })).rejects.toThrow(BadRequestException);
+    });
+
+    describe('idempotency (requestId)', () => {
+      const dto = { fileId: 'file-123', requestId: 'req-12345678' };
+      const attempts = () => prisma.kindleSendAttempt;
+      const stored = { success: true, message: 'ok', kindleEmail: 'user@kindle.com', productName: 'Test Book', format: 'epub' };
+
+      beforeEach(() => {
+        prisma.kindleDevice.findFirst.mockResolvedValue(mockDevice);
+        emailProvider.sendWithAttachment.mockResolvedValue({ success: true });
+        attempts().create.mockResolvedValue({ id: 'att-1' });
+        attempts().update.mockResolvedValue({});
+      });
+
+      it('claims the request, sends once and stores the outcome', async () => {
+        const res = await service.sendToKindle(userId, dto);
+
+        expect(res.success).toBe(true);
+        expect(attempts().create).toHaveBeenCalledWith({
+          data: { user_id: userId, digital_file_id: 'file-123', request_id: 'req-12345678', status: 'sending' },
+        });
+        expect(attempts().update).toHaveBeenCalledWith({
+          where: { id: 'att-1' },
+          data: { status: 'sent', result: expect.objectContaining({ success: true }) },
+        });
+      });
+
+      it('a repeated requestId returns the stored outcome: no second email, gate or log row', async () => {
+        attempts().create.mockRejectedValue({ code: 'P2002' });
+        attempts().findUnique.mockResolvedValue({ id: 'att-1', status: 'sent', attempts: 1, result: stored });
+
+        const res = await service.sendToKindle(userId, dto);
+
+        expect(res).toEqual(stored);
+        expect(emailProvider.sendWithAttachment).not.toHaveBeenCalled();
+        expect(mockDigitalProducts.gateDelivery).not.toHaveBeenCalled();
+        expect(mockDownloadLog.record).not.toHaveBeenCalled();
+      });
+
+      it('refuses (409) while the same request is still sending', async () => {
+        attempts().create.mockRejectedValue({ code: 'P2002' });
+        attempts().findUnique.mockResolvedValue({ id: 'att-1', status: 'sending', attempts: 1, result: null });
+        attempts().updateMany.mockResolvedValue({ count: 0 });
+
+        await expect(service.sendToKindle(userId, dto)).rejects.toThrow(ConflictException);
+        expect(emailProvider.sendWithAttachment).not.toHaveBeenCalled();
+      });
+
+      it('a failed attempt can be retried (atomic re-claim) and then succeeds', async () => {
+        attempts().create.mockRejectedValue({ code: 'P2002' });
+        attempts().findUnique.mockResolvedValue({ id: 'att-1', status: 'failed', attempts: 1, result: null });
+        attempts().updateMany.mockResolvedValue({ count: 1 });
+
+        const res = await service.sendToKindle(userId, dto);
+
+        expect(res.success).toBe(true);
+        expect(attempts().updateMany).toHaveBeenCalledWith(
+          expect.objectContaining({ data: { status: 'sending', attempts: { increment: 1 } } }),
+        );
+        expect(emailProvider.sendWithAttachment).toHaveBeenCalledTimes(1);
+      });
+
+      it('two concurrent retries: only the caller that wins the re-claim sends', async () => {
+        attempts().create.mockRejectedValue({ code: 'P2002' });
+        attempts().findUnique.mockResolvedValue({ id: 'att-1', status: 'failed', attempts: 1, result: null });
+        attempts().updateMany.mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 });
+
+        const results = await Promise.allSettled([service.sendToKindle(userId, dto), service.sendToKindle(userId, dto)]);
+
+        expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+        expect(results.filter((r) => r.status === 'rejected')).toHaveLength(1);
+        expect(emailProvider.sendWithAttachment).toHaveBeenCalledTimes(1);
+      });
+
+      it('gives up with 429 after the maximum number of attempts', async () => {
+        attempts().create.mockRejectedValue({ code: 'P2002' });
+        attempts().findUnique.mockResolvedValue({ id: 'att-1', status: 'failed', attempts: 3, result: null });
+
+        await expect(service.sendToKindle(userId, dto)).rejects.toMatchObject({ status: 429 });
+        expect(emailProvider.sendWithAttachment).not.toHaveBeenCalled();
+      });
+
+      it('marks the attempt failed (retryable) when the email provider fails', async () => {
+        emailProvider.sendWithAttachment.mockResolvedValue({ success: false, error: 'smtp down' });
+
+        const res = await service.sendToKindle(userId, dto);
+
+        expect(res.success).toBe(false);
+        expect(attempts().update).toHaveBeenCalledWith({
+          where: { id: 'att-1' },
+          data: { status: 'failed', result: expect.objectContaining({ success: false }) },
+        });
+      });
+
+      it('marks the attempt failed when the gate refuses, and rethrows', async () => {
+        mockDigitalProducts.gateDelivery.mockRejectedValue(new ForbiddenException('nope'));
+
+        await expect(service.sendToKindle(userId, dto)).rejects.toThrow(ForbiddenException);
+        expect(attempts().update).toHaveBeenCalledWith({ where: { id: 'att-1' }, data: { status: 'failed', result: undefined } });
+      });
+
+      it('without a requestId nothing is recorded in kindle_send_attempts', async () => {
+        await service.sendToKindle(userId, { fileId: 'file-123' });
+        expect(attempts().create).not.toHaveBeenCalled();
+      });
     });
   });
 });

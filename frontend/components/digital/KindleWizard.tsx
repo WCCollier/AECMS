@@ -173,6 +173,11 @@ export function KindleWizard({ download, onClose }: Props) {
 
   const [state, setState] = useState<WizardState | null>(null);
   const [selectedDeviceId, setSelectedDeviceId] = useState<string | null>(null);
+  const requestIdRef = useRef<string>(
+    typeof crypto !== 'undefined' && 'randomUUID' in crypto
+      ? crypto.randomUUID()
+      : `req-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+  );
   const [kindleEmail, setKindleEmail] = useState('');
   const [deviceName, setDeviceName] = useState('My Kindle');
   const [saveDevice, setSaveDevice] = useState(true);
@@ -268,6 +273,8 @@ export function KindleWizard({ download, onClose }: Props) {
     try {
       let body: Record<string, unknown> = {
         fileId: download.fileId,
+        // One id per wizard open: a retry (double-click, flaky network) never emails twice
+        requestId: requestIdRef.current,
       };
 
       if (state === 'step-confirm' && !hasDevices) {
