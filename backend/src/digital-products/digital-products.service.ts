@@ -26,6 +26,9 @@ import {
   TestPersonalizationDto,
 } from './dto/digital-product.dto';
 
+/** Largest source file accepted (FR-021): keeps e-reader email attachments deliverable. */
+export const MAX_DIGITAL_FILE_BYTES = 16 * 1024 * 1024;
+
 export interface MemberFile {
   buffer: Buffer;
   filename: string;
@@ -54,6 +57,11 @@ export class DigitalProductsService {
     fileBuffer: Buffer,
     originalFilename: string,
   ): Promise<DigitalFileResponseDto> {
+    if (fileBuffer.length > MAX_DIGITAL_FILE_BYTES) {
+      throw new BadRequestException(
+        `File is too large (max ${MAX_DIGITAL_FILE_BYTES / 1024 / 1024} MB)`,
+      );
+    }
     // Verify product exists and is digital
     const product = await this.prisma.product.findUnique({
       where: { id: dto.productId },

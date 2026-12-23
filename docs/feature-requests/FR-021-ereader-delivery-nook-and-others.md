@@ -754,7 +754,18 @@ Everything else in this plan is a recommendation with a default and does not nee
 
 ## Completion Report / Testing Guide
 
-*Not applicable yet.*
+### Implementation progress (branch `feat/fr-021-ereader-delivery`, local commits only — not deployed)
+
+**Built (2026-12-23):**
+- Permanent library: `DigitalEntitlement` (unique user+title), granted on every paid path (Stripe webhook, PayPal capture, free order, reconcile), idempotent, revoked on refund unless another paid order covers the title, self-heal on library load.
+- Safety net: `DigitalDownloadLog` (ip hash, UA, channel, success/failure reason), per-title daily rate limit (default 10, ISM `digital.daily_download_limit` / env `DIGITAL_DAILY_DOWNLOAD_LIMIT`; 429 + one audit event per window), optional per-product cap (`products.digital_download_cap`), staff anomaly report `GET /digital-products/anomalies` shown in the admin order page panel.
+- Authenticated downloads (`GET /digital-products/library/files/:fileId/download`); personalisation uses the account name, never a query parameter. Token download/regenerate/extend/renewal routes and UI removed; old tables/columns left in place.
+- Members-only digital: `createFromCart` and `createPaymentIntent` refuse guests with digital items; cart still lets guests add; checkout page gates all digital carts; products force `guest_purchaseable=false` for digital; `orders/number` closed to guests.
+- Kindle sends go through the same gate/log (`SendToKindleDto.fileId`); order confirmation email points to the library instead of promising a second email.
+- Migration `20261223120000_digital_entitlements_and_logs` (additive; idempotent backfill from paid orders and `digital_downloads`) — **written, never applied**.
+- Read-only `backend/scripts/report-guest-digital-orders.js` lists guest digital orders for staff.
+
+**Not yet done:** Kindle throttler (`@Throttle` ~5/min) and `kindle_send_attempts` idempotency; `kindle_email_enc` encryption + backfill; data-normalisation of existing digital products' `guest_purchaseable`; PRD 09/11 text updates; P5 Option C (device picker / one-time links); manual QA against a real database; deploy-order note: apply migration before/with the code deploy (self-heal covers payments landing in between).
 
 ---
 

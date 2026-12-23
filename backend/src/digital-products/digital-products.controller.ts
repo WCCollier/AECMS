@@ -16,6 +16,7 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import type { Request, Response } from 'express';
+import { MAX_DIGITAL_FILE_BYTES } from './digital-products.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { BackstageGuard } from '../auth/guards/backstage.guard';
 import { CapabilityGuard } from '../capabilities/guards/capability.guard';
@@ -127,7 +128,7 @@ export class DigitalProductsController {
   @Post('files')
   @UseGuards(JwtAuthGuard, BackstageGuard, CapabilityGuard)
   @RequiresCapability('product.edit')
-  @UseInterceptors(FileInterceptor('file'))
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: MAX_DIGITAL_FILE_BYTES } }))
   async uploadFile(
     @Body() dto: CreateDigitalFileDto,
     @UploadedFile() file: Express.Multer.File,
