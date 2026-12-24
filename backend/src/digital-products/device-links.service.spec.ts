@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/require-await, @typescript-eslint/no-unsafe-return, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-argument -- mock-heavy spec: collaborators are hand-built `any` mocks */
 import {
+  BadRequestException,
   ForbiddenException,
   GoneException,
   HttpException,
@@ -8,6 +9,7 @@ import * as crypto from 'crypto';
 import { DEVICE_LINK_TTL_MS, DeviceLinksService } from './device-links.service';
 
 type Row = {
+  reader_id?: string | null;
   id: string;
   user_id: string;
   digital_file_id: string;
@@ -87,6 +89,7 @@ describe('DeviceLinksService', () => {
   };
   let store: ReturnType<typeof makeStore>;
   let digitalProducts: any;
+  let verification: any;
   let log: any;
   let svc: DeviceLinksService;
 
@@ -107,7 +110,54 @@ describe('DeviceLinksService', () => {
     const config: any = {
       get: jest.fn().mockReturnValue('https://shop.example/'),
     };
-    svc = new DeviceLinksService(store as any, digitalProducts, log, config);
+    verification = { onLinkRedeemed: jest.fn().mockResolvedValue(undefined) };
+    svc = new DeviceLinksService(
+      store as any,
+      digitalProducts,
+      log,
+      config,
+      verification,
+    );
+  });
+
+  describe('reader id (FR-021 verification)', () => {
+    it('records the reader on the link; a missing reader stays null (old clients)', async () => {
+      await svc.mint('u1', 'f1', {}, 'kobo');
+      await svc.mint('u1', 'f2');
+      expect(store.rows[0].reader_id).toBe('kobo');
+      expect(store.rows[1].reader_id).toBeNull();
+    });
+
+    it('rejects an unknown reader id before touching the gate or the table', async () => {
+      await expect(svc.mint('u1', 'f1', {}, 'toaster')).rejects.toBeInstanceOf(
+        BadRequestException,
+      );
+      expect(digitalProducts.gateDelivery).not.toHaveBeenCalled();
+      expect(store.rows).toHaveLength(0);
+    });
+
+    it('hands the consumed link to the verification service exactly once, only on success', async () => {
+      const token = tokenFromUrl((await svc.mint('u1', 'f1', {}, 'boox')).url);
+      await svc.redeem(token);
+      expect(verification.onLinkRedeemed).toHaveBeenCalledTimes(1);
+      expect(verification.onLinkRedeemed).toHaveBeenCalledWith(
+        expect.objectContaining({ user_id: 'u1', reader_id: 'boox' }),
+      );
+
+      await expect(svc.redeem(token)).rejects.toBeInstanceOf(GoneException);
+      expect(verification.onLinkRedeemed).toHaveBeenCalledTimes(1);
+    });
+
+    it('a refused redeem (gate) never reaches verification', async () => {
+      const token = tokenFromUrl((await svc.mint('u1', 'f1', {}, 'boox')).url);
+      digitalProducts.gateDelivery.mockRejectedValueOnce(
+        new ForbiddenException('no'),
+      );
+      await expect(svc.redeem(token)).rejects.toBeInstanceOf(
+        ForbiddenException,
+      );
+      expect(verification.onLinkRedeemed).not.toHaveBeenCalled();
+    });
   });
 
   describe('mint (owner only, through the gate)', () => {

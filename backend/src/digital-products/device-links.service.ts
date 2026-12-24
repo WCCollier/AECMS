@@ -1,7 +1,14 @@
-import { GoneException, Injectable, Logger } from '@nestjs/common';
+import {
+  BadRequestException,
+  GoneException,
+  Injectable,
+  Logger,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as crypto from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
+import { isDeviceLinkMethod } from './device-link-methods';
+import { DeviceLinkVerificationService } from './device-link-verification.service';
 import { DownloadLogService, RequestContext } from './download-log.service';
 import { DigitalProductsService, MemberFile } from './digital-products.service';
 
@@ -41,6 +48,7 @@ export class DeviceLinksService {
     private readonly digitalProducts: DigitalProductsService,
     private readonly downloadLog: DownloadLogService,
     private readonly config: ConfigService,
+    private readonly verification: DeviceLinkVerificationService,
   ) {}
 
   static hashToken(token: string): string {
@@ -56,7 +64,12 @@ export class DeviceLinksService {
     userId: string,
     fileId: string,
     ctx: RequestContext = {},
+    readerId?: string,
   ): Promise<{ url: string; expiresAt: Date }> {
+    // Optional so existing clients keep working; when given it must be a known method.
+    if (readerId !== undefined && !isDeviceLinkMethod(readerId)) {
+      throw new BadRequestException('Unknown delivery method');
+    }
     await this.digitalProducts.gateDelivery(userId, fileId, 'device_link', ctx);
 
     const token = crypto.randomBytes(24).toString('base64url');
@@ -78,6 +91,7 @@ export class DeviceLinksService {
         digital_file_id: fileId,
         token_hash: DeviceLinksService.hashToken(token),
         expires_at: expiresAt,
+        reader_id: readerId ?? null,
       },
     });
     void this.purgeOld(now);
@@ -146,6 +160,9 @@ export class DeviceLinksService {
     this.logger.log(
       `Device link redeemed: ${built.filename} (user ${link.user_id})`,
     );
+    // Only a really consumed link can lead to a "did it arrive?" question. Fire-and-forget
+    // (it never throws) so a slow mail server cannot delay the file.
+    void this.verification.onLinkRedeemed(link);
     return built;
   }
 

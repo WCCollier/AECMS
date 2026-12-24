@@ -625,11 +625,50 @@ model DigitalDeliveryLink {
   expires_at      DateTime
   consumed_at     DateTime?
   superseded_at   DateTime?
+  // FR-021: which reader/method the member picked when minting (validated against the known list).
+  // Null for links minted by older clients — those never produce a confirmation prompt.
+  reader_id       String?
   created_at      DateTime  @default(now())
 
   @@index([user_id, digital_file_id])
   @@index([expires_at])
   @@map("digital_delivery_links")
+}
+
+// FR-021: one row per CONSUMED device link whose method is not yet verified — the member's answer
+// to "did the file arrive and open?". delivery_link_id is deliberately a plain unique column (no FK):
+// delivery links are purged after ~7 days, the answer history must outlive them.
+model DeviceLinkConfirmation {
+  id               String    @id @default(uuid())
+  delivery_link_id String    @unique
+  user_id          String
+  digital_file_id  String
+  reader_id        String
+  token_hash       String?   @unique // SHA-256 of the emailed confirmation token (null = no email sent)
+  expires_at       DateTime
+  answer           String?   // 'yes' | 'no'; null until answered (set exactly once)
+  answered_at      DateTime?
+  answered_via     String?   // 'in_app' | 'email'
+  email_sent_at    DateTime?
+  created_at       DateTime  @default(now())
+
+  @@index([user_id, answer])
+  @@index([reader_id, created_at])
+  @@map("device_link_confirmations")
+}
+
+// FR-021: SOURCE OF TRUTH for "is the device-link route verified for this reader?".
+// No row, or verified_at = null, means unverified. Confirmations above are the evidence/history.
+model DeviceLinkMethodStatus {
+  reader_id                   String    @id
+  verified_at                 DateTime?
+  verified_by_confirmation_id String?
+  reset_at                    DateTime?
+  reset_by_user_id            String?
+  created_at                  DateTime  @default(now())
+  updated_at                  DateTime  @updatedAt
+
+  @@map("device_link_method_status")
 }
 
 model ProductTag {

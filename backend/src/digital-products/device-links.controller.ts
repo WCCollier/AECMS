@@ -1,4 +1,5 @@
 import {
+  Body,
   Controller,
   Get,
   HttpCode,
@@ -19,6 +20,7 @@ import {
   requestContext,
 } from './digital-products.controller';
 import { UserThrottlerGuard } from './user-throttler.guard';
+import { MintDeviceLinkDto } from './dto/device-link.dto';
 
 /**
  * FR-021 Option C — device links.
@@ -41,9 +43,15 @@ export class DeviceLinksController {
     @CurrentUser() user: { id: string },
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
+    @Body() body?: MintDeviceLinkDto,
   ) {
     res.setHeader('Cache-Control', 'no-store');
-    return this.deviceLinks.mint(user.id, fileId, requestContext(req));
+    return this.deviceLinks.mint(
+      user.id,
+      fileId,
+      requestContext(req),
+      body?.readerId,
+    );
   }
 
   @Get('device-links/:token')

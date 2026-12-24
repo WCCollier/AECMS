@@ -64,8 +64,29 @@ describe('DeviceLinksController (HTTP)', () => {
       .set('x-user', 'owner-1')
       .expect(201);
 
-    expect(svc.mint).toHaveBeenCalledWith('owner-1', fid, expect.any(Object));
+    // No body (older client): no reader id is passed
+    expect(svc.mint).toHaveBeenCalledWith(
+      'owner-1',
+      fid,
+      expect.any(Object),
+      undefined,
+    );
     expect(res.headers['cache-control']).toBe('no-store');
+  });
+
+  it('minting passes the optional reader id from the body to the service', async () => {
+    svc.mint.mockResolvedValue({ url: 'https://x/get/abc', expiresAt: 'x' });
+    await request(app.getHttpServer())
+      .post(`/digital-products/library/files/${fid}/device-link`)
+      .set('x-user', 'owner-1')
+      .send({ readerId: 'kobo' })
+      .expect(201);
+    expect(svc.mint).toHaveBeenCalledWith(
+      'owner-1',
+      fid,
+      expect.any(Object),
+      'kobo',
+    );
   });
 
   it('GET landing is public, read-only metadata, uncacheable, and only calls describe()', async () => {

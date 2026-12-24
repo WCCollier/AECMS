@@ -8,6 +8,8 @@ import { DownloadLogService } from './download-log.service';
 import { KindleController } from './kindle.controller';
 import { DeviceLinksController } from './device-links.controller';
 import { DeviceLinksService } from './device-links.service';
+import { DeviceLinkVerificationController } from './device-link-verification.controller';
+import { DeviceLinkVerificationService } from './device-link-verification.service';
 import { KindleService } from './kindle.service';
 import { PrismaModule } from '../prisma/prisma.module';
 import { StorageModule } from '../storage/storage.module';
@@ -30,11 +32,13 @@ import { SettingsModule } from '../settings/settings.module';
   controllers: [
     DigitalProductsController,
     DeviceLinksController,
+    DeviceLinkVerificationController,
     KindleController,
   ],
   providers: [
     DigitalProductsService,
     DeviceLinksService,
+    DeviceLinkVerificationService,
     EntitlementsService,
     DownloadLogService,
     PersonalizationService,
