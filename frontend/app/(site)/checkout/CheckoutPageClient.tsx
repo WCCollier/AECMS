@@ -547,11 +547,11 @@ export function CheckoutPageClient() {
                 )}
               </CardHeader>
               <CardContent className="space-y-4">
-                {/* Guest login gate for free digital products */}
-                {isFreeCart && hasDigital && !isAuthenticated ? (
+                {/* Digital products are members-only: they live in the account library (FR-021) */}
+                {hasDigital && !isAuthenticated ? (
                   <div className="text-center py-4 space-y-4">
                     <p className="text-foreground/70">
-                      Please sign in to claim free digital products. This ensures you can access your downloads at any time from your account.
+                      Digital products are added to your account library, so please sign in or create an account to continue. Your cart will be kept.
                     </p>
                     <div className="flex gap-3 justify-center">
                       <Button variant="outline" onClick={() => router.push('/auth/login?redirect=/checkout')}>

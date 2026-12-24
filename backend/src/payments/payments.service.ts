@@ -3,6 +3,7 @@ import {
   NotFoundException,
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   UnauthorizedException,
   Logger,
 } from '@nestjs/common';
@@ -11,7 +12,8 @@ import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service';
 import { OrdersService } from '../orders/orders.service';
 import { pendingOrderTracker } from '../orders/pending-order-tracker';
-import { DigitalProductsService } from '../digital-products/digital-products.service';
+import { EntitlementsService } from '../digital-products/entitlements.service';
+import { orderRequiresAccount, DIGITAL_ACCOUNT_REQUIRED_MESSAGE } from '../orders/digital-account-policy';
 import { StripeProvider } from './providers/stripe.provider';
 import { PayPalProvider } from './providers/paypal.provider';
 import {
@@ -35,7 +37,7 @@ export class PaymentsService {
   constructor(
     private prisma: PrismaService,
     private ordersService: OrdersService,
-    private digitalProductsService: DigitalProductsService,
+    private entitlements: EntitlementsService,
     private configService: ConfigService,
     private stripeProvider: StripeProvider,
     private paypalProvider: PayPalProvider,
@@ -93,7 +95,7 @@ export class PaymentsService {
     // Get order
     const order = await this.prisma.order.findUnique({
       where: { id: dto.order_id },
-      include: { items: true },
+      include: { items: { include: { product: { select: { product_type: true } } } } },
     });
 
     if (!order) {
@@ -103,6 +105,12 @@ export class PaymentsService {
     // Verify ownership
     if (order.user_id && order.user_id !== userId) {
       throw new BadRequestException('Access denied');
+    }
+
+    // Digital products are members-only (FR-021): refuse to open a Stripe Checkout session or
+    // PayPal order for a guest order that contains one (e.g. created before this rule shipped).
+    if (orderRequiresAccount(order, order.items)) {
+      throw new ForbiddenException(DIGITAL_ACCOUNT_REQUIRED_MESSAGE);
     }
 
     // Verify order is pending
@@ -219,9 +227,9 @@ export class PaymentsService {
     if (capture.status === 'succeeded') {
       await this.ordersService.markAsPaid(order.id, dto.paypal_order_id);
       try {
-        await this.digitalProductsService.createDownloadTokensForOrder(order.id);
+        await this.entitlements.grantForOrder(order.id);
       } catch (dlErr) {
-        this.logger.error(`Failed to create download tokens for order ${order.id}`, dlErr);
+        this.logger.error(`Failed to grant library entitlements for order ${order.id}`, dlErr);
       }
       this.orderEmailService.sendOrderConfirmation(order.id).catch((e) =>
         this.logger.error(`Failed to send order confirmation email for ${order.id}`, e),
@@ -287,9 +295,9 @@ export class PaymentsService {
     this.logger.log(`Free order ${order.order_number} completed`);
 
     try {
-      await this.digitalProductsService.createDownloadTokensForOrder(orderId);
+      await this.entitlements.grantForOrder(orderId);
     } catch (dlErr) {
-      this.logger.error(`Failed to create download tokens for free order ${orderId}`, dlErr);
+      this.logger.error(`Failed to grant library entitlements for free order ${orderId}`, dlErr);
     }
     this.orderEmailService.sendOrderConfirmation(orderId).catch((e) =>
       this.logger.error(`Failed to send confirmation email for free order ${orderId}`, e),
@@ -339,6 +347,13 @@ export class PaymentsService {
           refund_amount: dto.amount != null ? dto.amount / 100 : null,
         },
       });
+      // A refunded purchase no longer entitles the buyer to the library copy (unless another
+      // paid order of theirs still covers the same title). Never let this block the refund.
+      try {
+        await this.entitlements.revokeForOrder(orderId, 'refunded');
+      } catch (revokeErr) {
+        this.logger.error(`Failed to revoke library entitlements for refunded order ${orderId}`, revokeErr);
+      }
     }
 
     await this.auditLog.log({
@@ -486,11 +501,11 @@ export class PaymentsService {
     try {
       await this.ordersService.markAsPaid(orderId, paymentId, taxAmountCents, taxDetails);
       this.logger.log(`Order ${orderId} marked as paid`);
-      // Create download tokens for any digital items in the order (idempotent)
+      // Grant the buyer permanent library entitlements for any digital items (idempotent upsert)
       try {
-        await this.digitalProductsService.createDownloadTokensForOrder(orderId);
+        await this.entitlements.grantForOrder(orderId);
       } catch (dlErr) {
-        this.logger.error(`Failed to create download tokens for order ${orderId}`, dlErr);
+        this.logger.error(`Failed to grant library entitlements for order ${orderId}`, dlErr);
       }
       // Send order confirmation email (failure must never block the webhook response)
       this.orderEmailService.sendOrderConfirmation(orderId).catch((e) =>
@@ -660,7 +675,7 @@ export class PaymentsService {
           const capture = await provider.capturePayment(paypalId);
           if (capture.status === 'succeeded') {
             const paid = await this.ordersService.markAsPaid(order.id, capture.id);
-            try { await this.digitalProductsService.createDownloadTokensForOrder(order.id); } catch (_) {}
+            try { await this.entitlements.grantForOrder(order.id); } catch (_) {}
             await this.auditLog.log({
               event_type: 'order.status_changed',
               resource_type: 'order',
@@ -674,7 +689,7 @@ export class PaymentsService {
         } else if (rawStatus === 'COMPLETED') {
           // Already captured (maybe by a late webhook) — sync our side.
           const paid = await this.ordersService.markAsPaid(order.id, paypalId);
-          try { await this.digitalProductsService.createDownloadTokensForOrder(order.id); } catch (_) {}
+          try { await this.entitlements.grantForOrder(order.id); } catch (_) {}
           await this.auditLog.log({
             event_type: 'order.status_changed',
             resource_type: 'order',

@@ -3,9 +3,6 @@ import {
   IsUUID,
   IsBoolean,
   IsOptional,
-  IsInt,
-  Min,
-  Max,
   IsEnum,
 } from 'class-validator';
 import { Transform } from 'class-transformer';
@@ -26,12 +23,8 @@ export class CreateDigitalFileDto {
   @IsBoolean()
   @IsOptional()
   personalizationEnabled?: boolean;
-
-  @IsInt()
-  @Min(1)
-  @Max(100)
-  @IsOptional()
-  maxDownloads?: number;
+  // `maxDownloads` was retired (FR-021: the member library has unlimited downloads). A client
+  // that still sends it has the field stripped by the global ValidationPipe (whitelist: true).
 }
 
 export class UpdateDigitalFileDto {
@@ -39,12 +32,6 @@ export class UpdateDigitalFileDto {
   @IsBoolean()
   @IsOptional()
   personalizationEnabled?: boolean;
-
-  @IsInt()
-  @Min(1)
-  @Max(100)
-  @IsOptional()
-  maxDownloads?: number;
 }
 
 export class DigitalFileResponseDto {
@@ -54,24 +41,8 @@ export class DigitalFileResponseDto {
   fileId: string;
   personalizationEnabled: boolean;
   personalizationTested: boolean;
-  maxDownloads: number;
   createdAt: Date;
   updatedAt: Date;
-}
-
-export class DigitalDownloadResponseDto {
-  id: string;
-  digitalFileId: string;
-  orderId: string;
-  downloadToken: string;
-  downloadCount: number;
-  kindleSendCount: number;
-  maxDownloads: number;
-  expiresAt: Date;
-  createdAt: Date;
-  lastDownloadedAt: Date | null;
-  format: string;
-  productName: string;
 }
 
 export class TestPersonalizationDto {
@@ -86,33 +57,6 @@ export class TestPersonalizationDto {
   @IsEnum(FileFormat)
   @IsOptional()
   format?: FileFormat;
-}
-
-export class ExtendExpiryDto {
-  @IsInt()
-  @Min(1)
-  @Max(365)
-  days: number;
-}
-
-export class CreateDownloadTokenDto {
-  @IsUUID()
-  orderId: string;
-
-  @IsUUID()
-  digitalFileId: string;
-
-  @IsInt()
-  @Min(1)
-  @Max(100)
-  @IsOptional()
-  maxDownloads?: number;
-
-  @IsInt()
-  @Min(1)
-  @Max(365)
-  @IsOptional()
-  expiryDays?: number;
 }
 
 export class PersonalizationOptionsDto {

@@ -572,7 +572,7 @@ export function AccountPageClient() {
                 <li>Account verification — sent when you register</li>
                 <li>Password reset — sent when you request a reset</li>
                 <li>Order confirmation — sent after every purchase</li>
-                <li>Digital product delivery — sent with your download links</li>
+                <li>Digital product delivery — added to your account library</li>
               </ul>
             </div>
             <div>

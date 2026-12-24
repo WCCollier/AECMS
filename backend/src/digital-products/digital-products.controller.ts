@@ -7,6 +7,7 @@ import {
   Param,
   Body,
   Query,
+  Req,
   UseGuards,
   UseInterceptors,
   UploadedFile,
@@ -14,28 +15,94 @@ import {
   ParseUUIDPipe,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
-import type { Response } from 'express';
+import type { Request, Response } from 'express';
+import { MAX_DIGITAL_FILE_BYTES } from './digital-products.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { BackstageGuard } from '../auth/guards/backstage.guard';
 import { CapabilityGuard } from '../capabilities/guards/capability.guard';
 import { RequiresCapability } from '../capabilities/decorators/requires-capability.decorator';
 import { DigitalProductsService } from './digital-products.service';
-import { CapabilitiesService } from '../capabilities/capabilities.service';
+import { DownloadLogService, RequestContext } from './download-log.service';
 import {
   CreateDigitalFileDto,
   UpdateDigitalFileDto,
-  PersonalizationOptionsDto,
   TestPersonalizationDto,
-  ExtendExpiryDto,
 } from './dto/digital-product.dto';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
+
+/** Client IP + user agent for the download log (IP is hashed before it is stored). */
+export function requestContext(req: Request): RequestContext {
+  const fwd = req.headers['x-forwarded-for'];
+  const first = (Array.isArray(fwd) ? fwd[0] : fwd)?.split(',')[0]?.trim();
+  const ua = req.headers['user-agent'];
+  return { ip: first || req.ip, userAgent: Array.isArray(ua) ? ua[0] : ua };
+}
+
+/** RFC 6266 header with an ASCII fallback plus the UTF-8 name, so titles with spaces/accents save correctly. */
+export function attachmentHeader(filename: string): string {
+  const fallback = filename.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_');
+  return `attachment; filename="${fallback}"; filename*=UTF-8''${encodeURIComponent(filename)}`;
+}
 
 @Controller('digital-products')
 export class DigitalProductsController {
   constructor(
     private readonly digitalProductsService: DigitalProductsService,
-    private readonly capabilitiesService: CapabilitiesService,
+    private readonly downloadLog: DownloadLogService,
   ) {}
+
+  // ==========================================================================
+  // MEMBER LIBRARY (FR-021) — permanent entitlements, authenticated only
+  // ==========================================================================
+
+  /**
+   * The signed-in member's library: every title they own with its downloadable formats.
+   * No counters and no expiry — access is permanent.
+   */
+  @Get('library')
+  @UseGuards(JwtAuthGuard)
+  async getLibrary(@CurrentUser() user: any) {
+    return this.digitalProductsService.getLibrary(user.id);
+  }
+
+  /**
+   * Download one file from the library. Authenticated request (no URL/token involved):
+   * entitlement → per-title cap → daily rate limit → personalised with the ACCOUNT's name → logged.
+   */
+  @Get('library/files/:fileId/download')
+  @UseGuards(JwtAuthGuard)
+  async downloadLibraryFile(
+    @Param('fileId', ParseUUIDPipe) fileId: string,
+    @CurrentUser() user: any,
+    @Req() req: Request,
+    @Res() res: Response,
+  ) {
+    const { buffer, filename, contentType } = await this.digitalProductsService.downloadForMember(
+      user.id,
+      fileId,
+      requestContext(req),
+    );
+
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Content-Disposition', attachmentHeader(filename));
+    res.setHeader('Content-Length', buffer.length);
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(buffer);
+  }
+
+  // ==========================================================================
+  // BACKSTAGE
+  // ==========================================================================
+
+  /**
+   * Staff report of unusual download activity (rate-limit refusals, high volume, many IPs).
+   */
+  @Get('anomalies')
+  @UseGuards(JwtAuthGuard, BackstageGuard, CapabilityGuard)
+  @RequiresCapability('digital.deliver')
+  async getAnomalies() {
+    return { data: await this.downloadLog.anomalies() };
+  }
 
   /**
    * List all digital files across all products — for the backstage Digital Storage panel
@@ -61,7 +128,7 @@ export class DigitalProductsController {
   @Post('files')
   @UseGuards(JwtAuthGuard, BackstageGuard, CapabilityGuard)
   @RequiresCapability('product.edit')
-  @UseInterceptors(FileInterceptor('file'))
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: MAX_DIGITAL_FILE_BYTES } }))
   async uploadFile(
     @Body() dto: CreateDigitalFileDto,
     @UploadedFile() file: Express.Multer.File,
@@ -122,103 +189,6 @@ export class DigitalProductsController {
   }
 
   /**
-   * Create download tokens for an order (Admin or system use)
-   */
-  @Post('orders/:orderId/downloads')
-  @UseGuards(JwtAuthGuard, BackstageGuard, CapabilityGuard)
-  @RequiresCapability('digital.deliver')
-  async createOrderDownloads(
-    @Param('orderId', ParseUUIDPipe) orderId: string,
-    @Query('expiryDays') expiryDays?: string,
-  ) {
-    const days = expiryDays ? parseInt(expiryDays, 10) : 30;
-    return this.digitalProductsService.createDownloadTokensForOrder(orderId, days);
-  }
-
-  /**
-   * Get download tokens for an order — owner of the order or digital.deliver cap required
-   */
-  @Get('orders/:orderId/downloads')
-  @UseGuards(JwtAuthGuard)
-  async getOrderDownloads(
-    @Param('orderId', ParseUUIDPipe) orderId: string,
-    @CurrentUser() user: any,
-  ) {
-    const canAdmin = await this.capabilitiesService.can(user, 'digital.deliver');
-    return this.digitalProductsService.getOrderDownloads(orderId, user.id, canAdmin);
-  }
-
-  /**
-   * Get current user's downloads
-   */
-  @Get('my-downloads')
-  @UseGuards(JwtAuthGuard)
-  async getMyDownloads(@CurrentUser() user: any) {
-    return this.digitalProductsService.getUserDownloads(user.id);
-  }
-
-  /**
-   * Validate a download token (public endpoint)
-   */
-  @Get('validate/:token')
-  async validateToken(@Param('token') token: string) {
-    return this.digitalProductsService.validateToken(token);
-  }
-
-  /**
-   * Download a file using token (public endpoint)
-   */
-  @Get('download/:token')
-  async downloadFile(
-    @Param('token') token: string,
-    @Query('customerName') customerName: string | undefined,
-    @Res() res: Response,
-  ) {
-    const personalizationOptions: PersonalizationOptionsDto = {};
-    if (customerName) {
-      personalizationOptions.customerName = customerName;
-    }
-
-    const { buffer, filename, contentType } =
-      await this.digitalProductsService.downloadFile(token, personalizationOptions);
-
-    res.setHeader('Content-Type', contentType);
-    res.setHeader(
-      'Content-Disposition',
-      `attachment; filename="${encodeURIComponent(filename)}"`,
-    );
-    res.setHeader('Content-Length', buffer.length);
-    res.send(buffer);
-  }
-
-  /**
-   * Regenerate a download token (digital.deliver required)
-   */
-  @Post('downloads/:id/regenerate')
-  @UseGuards(JwtAuthGuard, BackstageGuard, CapabilityGuard)
-  @RequiresCapability('digital.deliver')
-  async regenerateToken(
-    @Param('id', ParseUUIDPipe) id: string,
-    @Query('expiryDays') expiryDays?: string,
-  ) {
-    const days = expiryDays ? parseInt(expiryDays, 10) : 30;
-    return this.digitalProductsService.regenerateToken(id, days);
-  }
-
-  /**
-   * Extend a download token's expiry (digital.deliver required)
-   */
-  @Post('downloads/:id/extend')
-  @UseGuards(JwtAuthGuard, BackstageGuard, CapabilityGuard)
-  @RequiresCapability('digital.deliver')
-  async extendExpiry(
-    @Param('id', ParseUUIDPipe) id: string,
-    @Body() dto: ExtendExpiryDto,
-  ) {
-    return this.digitalProductsService.extendExpiry(id, dto.days);
-  }
-
-  /**
    * Test personalization — generates a sample personalized file (Admin only)
    */
   @Post('files/test-personalization')
@@ -232,10 +202,7 @@ export class DigitalProductsController {
       await this.digitalProductsService.testPersonalization(dto);
 
     res.setHeader('Content-Type', contentType);
-    res.setHeader(
-      'Content-Disposition',
-      `attachment; filename="${encodeURIComponent(filename)}"`,
-    );
+    res.setHeader('Content-Disposition', attachmentHeader(filename));
     res.setHeader('Content-Length', buffer.length);
     res.send(buffer);
   }

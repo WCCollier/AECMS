@@ -172,7 +172,6 @@ export function DigitalFilesPanel({ productId, onFileCountChange }: Props) {
                     ) : (
                       <span className="text-xs text-foreground/40">Personalization off</span>
                     )}
-                    <span className="text-xs text-foreground/30">· max {file.maxDownloads} downloads</span>
                   </div>
                 </div>
               </div>

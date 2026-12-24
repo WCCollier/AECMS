@@ -15,6 +15,8 @@ import { EncryptionService } from '../encryption/encryption.service';
 import { CreateOrderDto, UpdateOrderStatusDto, UpdateFulfillmentDto, QueryOrdersDto } from './dto';
 import { Prisma } from '@prisma/client';
 import { AuditLogService } from '../audit/audit.service';
+import { DIGITAL_ACCOUNT_REQUIRED_MESSAGE } from './digital-account-policy';
+import { EntitlementsService } from '../digital-products/entitlements.service';
 
 @Injectable()
 export class OrdersService {
@@ -39,6 +41,7 @@ export class OrdersService {
     private capabilitiesService: CapabilitiesService,
     private settingsService: SettingsService,
     private encryption: EncryptionService,
+    private entitlements: EntitlementsService,
   ) {}
 
   private async computeShippingCents(
@@ -88,15 +91,16 @@ export class OrdersService {
 
     // Enforce purchase capabilities
     if (!userId) {
-      // Guest checkout
+      // Guest checkout — digital products are members-only (FR-021): downloads live in the
+      // member library, so any cart containing a digital item needs an account.
+      if (hasDigital) {
+        throw new ForbiddenException(DIGITAL_ACCOUNT_REQUIRED_MESSAGE);
+      }
       if (!await this.capabilitiesService.guestHasCapability('checkout.guest')) {
         throw new ForbiddenException('Guest checkout is not enabled on this site');
       }
       if (hasPhysical && !await this.capabilitiesService.guestHasCapability('purchase.physical')) {
         throw new ForbiddenException('An account is required to purchase physical products');
-      }
-      if (hasDigital && !await this.capabilitiesService.guestHasCapability('purchase.digital')) {
-        throw new ForbiddenException('An account is required to purchase digital products');
       }
       if (hasService && !await this.capabilitiesService.guestHasCapability('purchase.service')) {
         throw new ForbiddenException('An account is required to purchase service products');
@@ -343,8 +347,10 @@ export class OrdersService {
       throw new NotFoundException('Order not found');
     }
 
-    // Check access
-    if (!isAdmin && order.user_id !== userId) {
+    // Check access. Guests are deliberately denied: order numbers are guessable
+    // (ORD-<timestamp>-<4 random chars>), so an unauthenticated lookup by number would expose
+    // guest-order PII. Only the signed-in owner or an admin may read by number.
+    if (!isAdmin && (!userId || order.user_id !== userId)) {
       throw new ForbiddenException('Access denied');
     }
 
@@ -380,6 +386,17 @@ export class OrdersService {
       changes: { before: { status: order.status }, after: { status: dto.status } },
       metadata: undefined,
     });
+
+    // A paid order that staff move to refunded/cancelled voids the sale, so the library copy
+    // goes too (same rule as the refund endpoint: unless another paid order still covers the
+    // title). Never let this block the status change.
+    if (order.paid_at && (dto.status === 'refunded' || dto.status === 'cancelled')) {
+      try {
+        await this.entitlements.revokeForOrder(id, dto.status);
+      } catch (err) {
+        this.logger.error(`Failed to revoke library entitlements for order ${id} (${dto.status})`, err);
+      }
+    }
 
     return this.transformOrder(updated);
   }

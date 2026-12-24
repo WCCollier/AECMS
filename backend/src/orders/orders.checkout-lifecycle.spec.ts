@@ -12,7 +12,7 @@ function build(order: any) {
     $transaction: jest.fn(async (fn: any) => fn(tx)),
   };
   const auditLog: any = { log: jest.fn() };
-  const service = new OrdersService(prisma, {} as any, auditLog, {} as any, {} as any, { decrypt: jest.fn() } as any);
+  const service = new OrdersService(prisma, {} as any, auditLog, {} as any, {} as any, { decrypt: jest.fn() } as any, { revokeForOrder: jest.fn() } as any);
   return { service, prisma, tx, auditLog };
 }
 

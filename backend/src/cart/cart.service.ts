@@ -105,7 +105,8 @@ export class CartService {
     if (product.status !== 'published') {
       throw new BadRequestException('Product is not available');
     }
-    if (!userId && !product.guest_purchaseable) {
+    // Guests may ADD digital items (they sign in at checkout; the cart merges on login).
+    if (!userId && !product.guest_purchaseable && product.product_type !== 'digital') {
       throw new ForbiddenException('Login required to purchase this product');
     }
 

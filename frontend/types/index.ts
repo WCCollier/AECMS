@@ -362,17 +362,19 @@ export interface ShippingAddress {
 
 // Digital products types
 
-export interface DigitalDownload {
-  id: string;
-  digitalFileId: string;
-  orderId: string;
-  downloadToken: string;
-  downloadCount: number;
-  kindleSendCount: number;
-  maxDownloads: number;
-  expiresAt: string;
-  createdAt: string;
-  lastDownloadedAt: string | null;
+/** A title in the member's permanent library (GET /digital-products/library). */
+export interface LibraryItem {
+  entitlementId: string;
+  productId: string;
+  productName: string;
+  productSlug: string;
+  grantedAt: string;
+  files: { id: string; format: string }[];
+}
+
+/** One library file chosen for delivery (download or Send to Kindle). */
+export interface LibraryFileTarget {
+  fileId: string;
   format: string;
   productName: string;
 }
@@ -384,7 +386,6 @@ export interface DigitalProductFile {
   fileId: string;
   personalizationEnabled: boolean;
   personalizationTested: boolean;
-  maxDownloads: number;
   createdAt: string;
   updatedAt: string;
 }

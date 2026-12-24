@@ -3,9 +3,12 @@ import {
   Logger,
   NotFoundException,
   BadRequestException,
-  ForbiddenException,
+  ConflictException,
+  HttpException,
+  HttpStatus,
   Inject,
 } from '@nestjs/common';
+import type { KindleDevice } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { EncryptionService } from '../encryption/encryption.service';
 import type { StorageProvider } from '../storage';
@@ -15,13 +18,23 @@ import { EMAIL_PROVIDER, isKindleEmail } from '../email';
 import { SettingsService } from '../settings/settings.service';
 import { PersonalizationService } from './personalization.service';
 import {
+  DigitalProductsService,
+  MAX_DIGITAL_FILE_BYTES,
+} from './digital-products.service';
+import { DownloadLogService, RequestContext } from './download-log.service';
+import {
   CreateKindleDeviceDto,
   UpdateKindleDeviceDto,
   SendToKindleDto,
   KindleDeviceResponseDto,
   SendToKindleResultDto,
 } from './dto/kindle.dto';
-import { FileFormat, PersonalizationOptionsDto } from './dto/digital-product.dto';
+import { FileFormat } from './dto/digital-product.dto';
+
+/** A retry with the same requestId is refused after this many attempts. */
+export const MAX_SEND_ATTEMPTS = 3;
+/** A "sending" attempt older than this is presumed dead (crashed instance) and may be reclaimed. */
+const STALE_SENDING_MS = 2 * 60 * 1000;
 
 /**
  * Kindle Service
@@ -49,6 +62,8 @@ export class KindleService {
     private personalizationService: PersonalizationService,
     private settingsService: SettingsService,
     private encryption: EncryptionService,
+    private digitalProducts: DigitalProductsService,
+    private downloadLog: DownloadLogService,
   ) {}
 
   // ============================================================================
@@ -75,16 +90,17 @@ export class KindleService {
       });
     }
 
-    // Check for duplicate email
-    const existing = await this.prisma.kindleDevice.findFirst({
-      where: {
-        user_id: userId,
-        kindle_email: dto.kindleEmail.toLowerCase(),
-      },
+    // Check for duplicate email (compare decrypted values: the plaintext column is being retired)
+    const email = dto.kindleEmail.toLowerCase();
+    const mine = await this.prisma.kindleDevice.findMany({
+      where: { user_id: userId },
     });
-
-    if (existing) {
-      throw new BadRequestException('This Kindle email is already registered');
+    for (const d of mine) {
+      if ((await this.readDeviceEmail(d)) === email) {
+        throw new BadRequestException(
+          'This Kindle email is already registered',
+        );
+      }
     }
 
     // Get count to determine if this is the first device
@@ -96,12 +112,16 @@ export class KindleService {
       data: {
         user_id: userId,
         friendly_name: dto.friendlyName,
-        kindle_email: dto.kindleEmail.toLowerCase(),
+        // Dual-write during the two-deploy encryption rollout (plaintext dropped in a later deploy)
+        kindle_email: email,
+        kindle_email_enc: await this.encryption.encrypt(email),
         is_default: dto.isDefault ?? count === 0, // First device is default
       },
     });
 
-    this.logger.log(`Kindle device added for user ${userId}: ${dto.friendlyName}`);
+    this.logger.log(
+      `Kindle device added for user ${userId}: ${dto.friendlyName}`,
+    );
 
     return this.mapToDeviceResponse(device);
   }
@@ -115,7 +135,7 @@ export class KindleService {
       orderBy: [{ is_default: 'desc' }, { created_at: 'desc' }],
     });
 
-    return devices.map((d) => this.mapToDeviceResponse(d));
+    return Promise.all(devices.map((d) => this.mapToDeviceResponse(d)));
   }
 
   /**
@@ -208,7 +228,9 @@ export class KindleService {
   /**
    * Get user's default Kindle device
    */
-  async getDefaultDevice(userId: string): Promise<KindleDeviceResponseDto | null> {
+  async getDefaultDevice(
+    userId: string,
+  ): Promise<KindleDeviceResponseDto | null> {
     const device = await this.prisma.kindleDevice.findFirst({
       where: { user_id: userId, is_default: true },
     });
@@ -226,37 +248,126 @@ export class KindleService {
   async sendToKindle(
     userId: string,
     dto: SendToKindleDto,
+    ctx: RequestContext = {},
   ): Promise<SendToKindleResultDto> {
-    // Get the download record
-    const download = await this.prisma.digitalDownload.findUnique({
-      where: { id: dto.downloadId },
-      include: {
-        digital_file: {
-          include: {
-            product: true,
-          },
+    if (!dto.requestId) return this.performSend(userId, dto, ctx);
+
+    // Idempotent path: a repeated requestId never emails twice.
+    const claim = await this.claimAttempt(userId, dto.fileId, dto.requestId);
+    if (claim.replay) return claim.replay;
+    try {
+      const result = await this.performSend(userId, dto, ctx);
+      await this.finishAttempt(
+        claim.id,
+        result.success ? 'sent' : 'failed',
+        result,
+      );
+      return result;
+    } catch (err) {
+      await this.finishAttempt(claim.id, 'failed', null);
+      throw err;
+    }
+  }
+
+  /**
+   * Claim (user, file, requestId). Returns `{ replay }` with the stored outcome when this send
+   * already succeeded, throws 409 while another attempt is in flight, 429 after too many retries,
+   * otherwise `{ id }` for the (new or re-claimed failed) attempt.
+   */
+  private async claimAttempt(
+    userId: string,
+    fileId: string,
+    requestId: string,
+  ): Promise<
+    | { id: string; replay?: undefined }
+    | { replay: SendToKindleResultDto; id?: undefined }
+  > {
+    try {
+      const created = await this.prisma.kindleSendAttempt.create({
+        data: {
+          user_id: userId,
+          digital_file_id: fileId,
+          request_id: requestId,
+          status: 'sending',
         },
-        order: true,
+      });
+      return { id: created.id };
+    } catch (err) {
+      if ((err as { code?: string })?.code !== 'P2002') throw err;
+    }
+
+    const existing = await this.prisma.kindleSendAttempt.findUnique({
+      where: {
+        user_id_digital_file_id_request_id: {
+          user_id: userId,
+          digital_file_id: fileId,
+          request_id: requestId,
+        },
       },
     });
+    if (!existing) throw new ConflictException('Send already in progress');
 
-    if (!download) {
-      throw new NotFoundException('Download not found');
+    if (existing.status === 'sent' && existing.result) {
+      return { replay: existing.result as unknown as SendToKindleResultDto };
+    }
+    if (existing.attempts >= MAX_SEND_ATTEMPTS) {
+      throw new HttpException(
+        'Too many attempts for this send. Please try again later.',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
     }
 
-    // Verify ownership
-    if (download.user_id !== userId) {
-      throw new ForbiddenException('You do not own this download');
-    }
+    // Atomically take over a failed attempt (or a stale "sending" one); only one caller wins.
+    const staleBefore = new Date(Date.now() - STALE_SENDING_MS);
+    const won = await this.prisma.kindleSendAttempt.updateMany({
+      where: {
+        id: existing.id,
+        OR: [
+          { status: 'failed' },
+          { status: 'sending', updated_at: { lt: staleBefore } },
+        ],
+      },
+      data: { status: 'sending', attempts: { increment: 1 } },
+    });
+    if (won.count === 0)
+      throw new ConflictException('Send already in progress');
+    return { id: existing.id };
+  }
 
-    // Check if download is still valid
-    if (download.expires_at < new Date()) {
-      throw new ForbiddenException('Download has expired');
+  private async finishAttempt(
+    id: string,
+    status: 'sent' | 'failed',
+    result: SendToKindleResultDto | null,
+  ) {
+    try {
+      await this.prisma.kindleSendAttempt.update({
+        where: { id },
+        data: {
+          status,
+          result: result ? (result as unknown as object) : undefined,
+        },
+      });
+    } catch (err) {
+      this.logger.error(
+        `Failed to record send attempt ${id}: ${err instanceof Error ? err.message : String(err)}`,
+      );
     }
+  }
 
-    if (download.download_count >= download.max_downloads) {
-      throw new ForbiddenException('Maximum downloads reached');
-    }
+  private async performSend(
+    userId: string,
+    dto: SendToKindleDto,
+    ctx: RequestContext,
+  ): Promise<SendToKindleResultDto> {
+    // Entitlement + per-title cap + daily rate limit + refusal logging (same gate as downloads)
+    const { file, entitlement, target } =
+      await this.digitalProducts.gateDelivery(
+        userId,
+        dto.fileId,
+        'kindle',
+        ctx,
+      );
+    const productTitle = file.product.title;
 
     // Determine Kindle email
     let kindleEmail: string;
@@ -275,7 +386,7 @@ export class KindleService {
       if (!device) {
         throw new NotFoundException('Kindle device not found');
       }
-      kindleEmail = device.kindle_email;
+      kindleEmail = await this.readDeviceEmail(device);
     } else {
       // Use default device
       const defaultDevice = await this.prisma.kindleDevice.findFirst({
@@ -286,88 +397,72 @@ export class KindleService {
           'No Kindle device specified and no default device configured',
         );
       }
-      kindleEmail = defaultDevice.kindle_email;
+      kindleEmail = await this.readDeviceEmail(defaultDevice);
     }
 
     // Check format - Kindle supports EPUB and PDF
-    const format = download.digital_file.format as FileFormat;
+    const format = file.format as FileFormat;
     if (format !== FileFormat.EPUB && format !== FileFormat.PDF) {
       throw new BadRequestException(
-        `Format ${format} is not supported for Send to Kindle`,
+        `Format ${String(file.format)} is not supported for Send to Kindle`,
       );
     }
 
-    // Get the file
-    let fileBuffer = await this.storageProvider.download(
-      download.digital_file.file_id,
-    );
-
-    // Personalize if enabled
-    if (download.digital_file.personalization_enabled) {
-      const user = await this.prisma.user.findUnique({
-        where: { id: userId },
-      });
-
-      const fn = user ? await this.encryption.decrypt(user.first_name_enc) : null;
-      const ln = user ? await this.encryption.decrypt(user.last_name_enc) : null;
-      const options: PersonalizationOptionsDto = {
-        customerName: user
-          ? `${fn || ''} ${ln || ''}`.trim() || user.email
-          : undefined,
-        orderNumber: download.order.order_number,
-        purchaseDate: download.order.created_at.toLocaleDateString(),
-      };
-
-      fileBuffer = await this.personalizationService.personalize(
-        fileBuffer,
-        format,
-        options,
+    // Build the (personalised, account-named) file — same builder as in-app downloads
+    let built;
+    try {
+      built = await this.digitalProducts.buildMemberFile(
+        userId,
+        { ...file, product: { title: productTitle } },
+        entitlement,
       );
+    } catch (err) {
+      await this.downloadLog.record(target, false, 'delivery_failed', ctx);
+      throw err;
     }
 
-    // Get content type
-    const contentType =
-      format === FileFormat.EPUB ? 'application/epub+zip' : 'application/pdf';
+    // The personalised buffer is what actually gets attached: refuse before emailing if it is
+    // over the limit (nothing was delivered, so log it as a failed attempt).
+    if (built.buffer.length > MAX_DIGITAL_FILE_BYTES) {
+      await this.downloadLog.record(target, false, 'too_large', ctx);
+      throw new BadRequestException(
+        `This file is too large to send by email (max ${MAX_DIGITAL_FILE_BYTES / 1024 / 1024} MB). Please download it instead.`,
+      );
+    }
 
     // Send email with attachment
     // from must be the address the customer has whitelisted in their Amazon account
-    const kindleFrom = await this.settingsService.getEffective('email.kindle_from');
-    const filename = `${download.digital_file.product.title}.${format}`;
+    const kindleFrom =
+      await this.settingsService.getEffective('email.kindle_from');
+    const filename = built.filename;
 
     const emailResult = await this.emailProvider.sendWithAttachment({
       to: kindleEmail,
       from: kindleFrom || undefined,
-      subject: download.digital_file.product.title,
-      text: `Your purchased book: ${download.digital_file.product.title}`,
+      subject: productTitle,
+      text: `Your purchased book: ${productTitle}`,
       attachments: [
         {
           filename,
-          content: fileBuffer,
-          contentType,
+          content: built.buffer,
+          contentType: built.contentType,
         },
       ],
     });
 
     if (!emailResult.success) {
       this.logger.error(`Failed to send to Kindle: ${emailResult.error}`);
+      await this.downloadLog.record(target, false, 'email_failed', ctx);
       return {
         success: false,
         message: `Failed to send: ${emailResult.error}`,
         kindleEmail,
-        productName: download.digital_file.product.title,
+        productName: productTitle,
         format,
       };
     }
 
-    // Increment download count + kindle_send_count (Kindle send counts as a download)
-    await this.prisma.digitalDownload.update({
-      where: { id: dto.downloadId },
-      data: {
-        download_count: download.download_count + 1,
-        kindle_send_count: (download.kindle_send_count ?? 0) + 1,
-        last_downloaded_at: new Date(),
-      },
-    });
+    await this.downloadLog.record(target, true, null, ctx);
 
     // Update last used on device if applicable
     if (dto.kindleDeviceId) {
@@ -383,19 +478,32 @@ export class KindleService {
 
     return {
       success: true,
-      message: `Successfully sent ${download.digital_file.product.title} to ${kindleEmail}`,
+      message: `Successfully sent ${productTitle} to ${kindleEmail}`,
       kindleEmail,
-      productName: download.digital_file.product.title,
+      productName: productTitle,
       format,
     };
   }
 
-  private mapToDeviceResponse(device: any): KindleDeviceResponseDto {
+  /** Encrypted value first; falls back to the legacy plaintext column until it is retired. */
+  private async readDeviceEmail(device: {
+    kindle_email: string | null;
+    kindle_email_enc: string | null;
+  }): Promise<string> {
+    const decrypted = device.kindle_email_enc
+      ? await this.encryption.decrypt(device.kindle_email_enc)
+      : null;
+    return decrypted ?? device.kindle_email ?? '';
+  }
+
+  private async mapToDeviceResponse(
+    device: KindleDevice,
+  ): Promise<KindleDeviceResponseDto> {
     return {
       id: device.id,
       userId: device.user_id,
       friendlyName: device.friendly_name,
-      kindleEmail: device.kindle_email,
+      kindleEmail: await this.readDeviceEmail(device),
       isDefault: device.is_default,
       lastUsedAt: device.last_used_at,
       createdAt: device.created_at,
