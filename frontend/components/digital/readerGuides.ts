@@ -17,7 +17,28 @@ export interface GuideStep {
   text: string;
   /** false = not confirmed from an official source; shown with a caution. */
   verified: boolean;
+  /**
+   * 'device-link' marks a step whose only caveat is "the device-link route is untested on this
+   * reader". It is hidden once that method has been confirmed working (members' yes answers, see
+   * FR-021). Steps without it (USB copy, format support, …) keep their notes regardless.
+   */
+  about?: 'device-link';
 }
+
+/**
+ * Ids of the readers whose device link is `'untested'` — these are the verifiable delivery
+ * methods. MUST match DEVICE_LINK_METHODS in backend/src/digital-products/device-link-methods.ts
+ * (a test pins this list).
+ */
+export const DEVICE_LINK_METHOD_IDS = [
+  'nook-tablet',
+  'kobo',
+  'pocketbook',
+  'boox',
+  'apple-books',
+  'google-play-books',
+  'other',
+] as const;
 
 export interface ReaderGuide {
   id: string;
@@ -72,6 +93,7 @@ export const READER_GUIDES: ReaderGuide[] = [
       {
         text: 'Opening the link below in the tablet’s own browser may also work, but we have not tested it.',
         verified: false,
+        about: 'device-link',
       },
       {
         text: 'Which file formats the tablet opens is not stated in B&N’s article.',
@@ -106,6 +128,7 @@ export const READER_GUIDES: ReaderGuide[] = [
       {
         text: 'Whether the Kobo’s own browser can use the link below is untested.',
         verified: false,
+        about: 'device-link',
       },
     ],
     deviceLink: 'untested',
@@ -140,6 +163,7 @@ export const READER_GUIDES: ReaderGuide[] = [
       {
         text: 'Whether the reader’s browser can use the link below is untested.',
         verified: false,
+        about: 'device-link',
       },
     ],
     deviceLink: 'untested',
@@ -166,6 +190,7 @@ export const READER_GUIDES: ReaderGuide[] = [
       {
         text: 'Whether the Boox browser can use the link below is untested.',
         verified: false,
+        about: 'device-link',
       },
     ],
     deviceLink: 'untested',

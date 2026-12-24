@@ -9,6 +9,7 @@ import api, { getErrorMessage } from '@/lib/api';
 import type { LibraryItem, LibraryFileTarget } from '@/types';
 import { KindleWizard } from './KindleWizard';
 import { ReaderPicker } from './ReaderPicker';
+import { DeviceLinkPrompts } from './DeviceLinkPrompts';
 
 /**
  * The signed-in member's permanent digital library (FR-021). Titles never expire and downloads
@@ -61,6 +62,8 @@ export function LibraryList({ items, heading = 'Digital Library' }: { items: Lib
         </p>
 
         {error && <p role="alert" className="text-sm text-red-500 mb-3">{error}</p>}
+
+        <DeviceLinkPrompts />
 
         <div className="space-y-6">
           {items.map((item) => (
