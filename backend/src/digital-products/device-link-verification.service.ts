@@ -215,8 +215,15 @@ export class DeviceLinkVerificationService {
       take: 20,
     });
     if (rows.length === 0) return [];
-    const status = await this.getPublicStatus();
-    const open = rows.filter((r) => !status[r.reader_id]);
+    const statuses = await this.prisma.deviceLinkMethodStatus.findMany();
+    // Hide prompts for verified methods, and prompts that predate an admin reset (a "yes" to
+    // those can no longer verify, so asking would be pointless).
+    const open = rows.filter((r) => {
+      const s = statuses.find((x) => x.reader_id === r.reader_id);
+      if (s?.verified_at) return false;
+      if (s?.reset_at && r.created_at <= s.reset_at) return false;
+      return true;
+    });
     if (open.length === 0) return [];
     const files = await this.prisma.digitalProductFile.findMany({
       where: { id: { in: open.map((r) => r.digital_file_id) } },
@@ -285,7 +292,7 @@ export class DeviceLinkVerificationService {
   }
 
   private async record(
-    row: { id: string; user_id: string; reader_id: string },
+    row: { id: string; user_id: string; reader_id: string; created_at: Date },
     answer: ConfirmationAnswer,
     via: AnswerChannel,
   ): Promise<void> {
@@ -305,8 +312,17 @@ export class DeviceLinkVerificationService {
         resource_id: row.reader_id,
         metadata: { confirmation_id: row.id, via },
       });
+      void this.notifyStaffOfNo(row.reader_id, now);
       return;
     }
+
+    // An admin reset is a deliberate "start again": a "yes" for a confirmation that was created
+    // BEFORE the reset is kept as history but must not undo it. (A "no" is real evidence about the
+    // device whenever it arrives, so it is recorded and surfaced as usual.)
+    const status = await this.prisma.deviceLinkMethodStatus.findUnique({
+      where: { reader_id: row.reader_id },
+    });
+    if (status?.reset_at && row.created_at <= status.reset_at) return;
 
     // First "yes" wins; later "yes" answers are kept as evidence but change nothing.
     let newlyVerified =
@@ -338,6 +354,93 @@ export class DeviceLinkVerificationService {
         resource_id: row.reader_id,
         metadata: { confirmation_id: row.id, via },
       });
+      void this.notifyStaff(
+        `Device link verified for ${DEVICE_LINK_METHODS[row.reader_id]}`,
+        `A member confirmed that the device-link download works on ${DEVICE_LINK_METHODS[row.reader_id]}. ` +
+          `The "untested" note is now hidden for that reader. If this was a mistake you can reset it.`,
+      );
+    }
+  }
+
+  // ── Staff notification (existing pattern: email the holders of a capability) ──
+
+  /** A "no" emails staff only for the first one per method per 24 h, so a flurry cannot flood them. */
+  private async notifyStaffOfNo(readerId: string, now: Date): Promise<void> {
+    try {
+      const recent = await this.prisma.deviceLinkConfirmation.count({
+        where: {
+          reader_id: readerId,
+          answer: 'no',
+          answered_at: { gte: new Date(now.getTime() - 86_400_000) },
+        },
+      });
+      if (recent !== 1) return;
+      await this.notifyStaff(
+        `A member says the device link did not work on ${DEVICE_LINK_METHODS[readerId]}`,
+        `A member reported that the file did not arrive or open on ${DEVICE_LINK_METHODS[readerId]} ` +
+          `after using a device link. Further "no" answers for this reader in the next 24 hours will not be emailed.`,
+      );
+    } catch (err) {
+      this.logger.warn(
+        `Staff notification failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  /**
+   * Same recipients logic as the registration-approval email (AuthService.notifyApprovers): everyone
+   * who holds the capability through their role or a direct grant, plus the Owner (who always has
+   * every capability but has no role-capability rows). Capability: `digital.deliver` — the one that
+   * gates the admin panel itself. Best-effort; never throws.
+   */
+  private async notifyStaff(subject: string, text: string): Promise<void> {
+    try {
+      const cap = await this.prisma.capability.findUnique({
+        where: { name: 'digital.deliver' },
+      });
+      const [roleCaps, userCaps] = cap
+        ? await Promise.all([
+            this.prisma.roleCapability.findMany({
+              where: { capability_id: cap.id },
+              select: { role_name: true },
+            }),
+            this.prisma.userCapability.findMany({
+              where: { capability_id: cap.id },
+              select: { user_id: true },
+            }),
+          ])
+        : [[], []];
+      const roleNames = [
+        ...new Set(['owner', ...roleCaps.map((rc) => rc.role_name)]),
+      ];
+      const staff = await this.prisma.user.findMany({
+        where: {
+          deleted_at: null,
+          OR: [
+            { role_name: { in: roleNames } },
+            { id: { in: userCaps.map((uc) => uc.user_id) } },
+          ],
+        },
+        select: { email: true },
+      });
+      const base = this.config
+        .get<string>('APP_URL', 'http://localhost:3000')
+        .replace(/\/+$/, '');
+      const link = `${base}/admin/media`;
+      for (const s of staff) {
+        await this.emailProvider
+          .send({
+            to: s.email,
+            subject,
+            text: `${text}\n\nReview (Digital Files tab): ${link}`,
+            html: `<div style="font-family: Arial, sans-serif; max-width: 560px; margin: 0 auto;"><p>${escapeHtml(text)}</p><p><a href="${link}">Review in the Digital Files tab</a></p></div>`,
+          })
+          .catch(() => undefined);
+      }
+    } catch (err) {
+      this.logger.warn(
+        `Staff notification failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
     }
   }
 

@@ -652,7 +652,11 @@ Frontend: `/confirm-delivery/[token]` (landing), `DeviceLinkPrompts` (library), 
 
 #### Admin notification — what exists, what was used
 
-The repo has: the tamper-evident `AuditLog` (`AuditLogService`), staff-only anomaly reports in the admin UI, and transactional email through the `EmailProvider`. It has **no** "notify admins" mechanism (no admin recipient setting, no per-user notification preferences for staff, no dashboard badge system). Used: **audit log events + the admin panel** (a "new" badge for recent verifications and a flagged count of recent "no" answers on each method). Not built: an email to staff — it would need a new recipient setting or a role-membership lookup plus PII handling for a once-per-method event. This is left as a Clay decision below.
+Checked (QA follow-up, 2026-12-24): there is **no** notification table, no admin-recipient/owner-email setting and no dashboard badge system (`email.notification_from` is only the *sender* for member subscription mail; the anomaly report is a pull-only panel). The one existing staff-email path is `AuthService.notifyApprovers`: email every user who holds a capability (via role or direct grant) when a registration awaits approval. The verification feature reuses that pattern with **`digital.deliver`** (the capability that gates the admin panel itself), plus the Owner (who holds every capability implicitly and has no role-capability rows) — **no new recipient setting**. Staff are emailed (best effort, fire-and-forget, no member details) when a method becomes verified, and on a "no" — but only the first "no" per method per 24 h, so a flurry cannot flood them. Always available as well: the audit log events and the admin panel ("new" badge, flagged count of recent "no" answers).
+
+**Reset semantics.** A reset is a deliberate "start again": a "yes" on a confirmation **created before the reset** is recorded as history but does not re-verify the method, and such stale prompts are no longer offered in the library (the emailed link still records the answer as history). A "no" on an old prompt is recorded, audited and counted as usual (it is evidence about the device whenever it arrives). Confirmations created after the reset verify normally.
+
+**Reserved slugs.** `get` and `confirm-delivery` are reserved page slugs (`pages.service.ts`), so a CMS page cannot be shadowed by the static `/get/[token]` or `/confirm-delivery/[token]` routes.
 
 #### Limits worth knowing
 

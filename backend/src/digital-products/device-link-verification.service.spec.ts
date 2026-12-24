@@ -39,6 +39,9 @@ function makePrisma() {
   const matchConf = (r: Conf, w: any) =>
     (w.id === undefined || r.id === w.id) &&
     (w.user_id === undefined || r.user_id === w.user_id) &&
+    (w.reader_id === undefined || r.reader_id === w.reader_id) &&
+    (w.answered_at?.gte === undefined ||
+      (r.answered_at !== null && r.answered_at >= w.answered_at.gte)) &&
     (w.answer === undefined ||
       (w.answer === null
         ? r.answer === null
@@ -163,7 +166,16 @@ function makePrisma() {
     },
     user: {
       findUnique: jest.fn(async () => ({ email: 'member@example.com' })),
+      findMany: jest.fn(async () => [
+        { email: 'owner@example.com' },
+        { email: 'admin@example.com' },
+      ]),
     },
+    capability: { findUnique: jest.fn(async () => ({ id: 'cap1' })) },
+    roleCapability: {
+      findMany: jest.fn(async () => [{ role_name: 'admin' }]),
+    },
+    userCapability: { findMany: jest.fn(async () => []) },
     digitalProductFile: {
       findUnique: jest.fn(async () => ({
         format: 'epub',
@@ -565,6 +577,148 @@ describe('DeviceLinkVerificationService', () => {
       );
       await svc.reset('kobo', 'admin1');
       expect(audit.log).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('a reset is not undone by confirmations created before it', () => {
+    const flush = () => new Promise((r) => setImmediate(r));
+
+    it('an old open "yes" is recorded as history but does not re-verify; a new confirmation does', async () => {
+      // two members used links while kobo was unverified; one answers and verifies
+      await svc.onLinkRedeemed(link({ id: 'old1', user_id: 'u1' }));
+      await svc.onLinkRedeemed(link({ id: 'old2', user_id: 'u2' }));
+      prisma.confs.forEach(
+        (c) => (c.created_at = new Date(Date.now() - 60_000)),
+      );
+      await svc.answerInApp('u1', prisma.confs[0].id, 'yes');
+      expect(await verifiedIds()).toEqual(['kobo']);
+
+      await svc.reset('kobo', 'admin1'); // "confirmed by mistake"
+      expect(await verifiedIds()).toEqual([]);
+
+      // the other, older prompt is answered afterwards
+      await svc.answerInApp('u2', prisma.confs[1].id, 'yes');
+      expect(prisma.confs[1].answer).toBe('yes'); // kept as history…
+      expect(await verifiedIds()).toEqual([]); // …but the reset stands
+      expect(
+        audit.log.mock.calls.filter(
+          ([e]) => e.event_type === 'device_link.method_verified',
+        ),
+      ).toHaveLength(1); // only the original verification
+
+      // a link used after the reset starts a fresh confirmation, which can verify
+      await svc.onLinkRedeemed(link({ id: 'new1', user_id: 'u3' }));
+      await svc.answerInApp('u3', prisma.confs[2].id, 'yes');
+      expect(await verifiedIds()).toEqual(['kobo']);
+    });
+
+    it('the emailed link of an old confirmation behaves the same (history only)', async () => {
+      await svc.onLinkRedeemed(link({ id: 'old1' }));
+      const token = tokenFromEmail();
+      prisma.confs[0].created_at = new Date(Date.now() - 60_000);
+      prisma.statuses.push({
+        reader_id: 'kobo',
+        verified_at: null,
+        verified_by_confirmation_id: null,
+        reset_at: new Date(),
+        reset_by_user_id: 'admin1',
+      });
+      await svc.answerByToken(token, 'yes');
+      expect(prisma.confs[0].answer).toBe('yes');
+      expect(await verifiedIds()).toEqual([]);
+    });
+
+    it('a "no" on an old prompt is still recorded, audited and counted for admins', async () => {
+      await svc.onLinkRedeemed(link({ id: 'old1' }));
+      prisma.confs[0].created_at = new Date(Date.now() - 60_000);
+      prisma.statuses.push({
+        reader_id: 'kobo',
+        verified_at: null,
+        verified_by_confirmation_id: null,
+        reset_at: new Date(),
+        reset_by_user_id: 'admin1',
+      });
+      await svc.answerInApp('u1', prisma.confs[0].id, 'no');
+      expect(audit.log).toHaveBeenCalledWith(
+        expect.objectContaining({ event_type: 'device_link.confirmed_no' }),
+      );
+      const kobo = (await svc.adminOverview()).methods.find(
+        (m) => m.readerId === 'kobo',
+      )!;
+      expect(kobo.no).toBe(1);
+      await flush();
+    });
+
+    it('prompts that predate a reset are no longer offered in the library', async () => {
+      await svc.onLinkRedeemed(link({ id: 'old1' }));
+      prisma.confs[0].created_at = new Date(Date.now() - 60_000);
+      expect(await svc.listPrompts('u1')).toHaveLength(1);
+      prisma.statuses.push({
+        reader_id: 'kobo',
+        verified_at: null,
+        verified_by_confirmation_id: null,
+        reset_at: new Date(),
+        reset_by_user_id: 'admin1',
+      });
+      expect(await svc.listPrompts('u1')).toEqual([]);
+    });
+  });
+
+  describe('staff email (recipients like the registration-approval email)', () => {
+    const flush = () => new Promise((r) => setImmediate(r));
+    const staffMails = () =>
+      email.send.mock.calls
+        .map(([m]) => m)
+        .filter((m) => /owner@|admin@/.test(String(m.to)));
+
+    it('verification emails the Owner and holders of digital.deliver, without member details', async () => {
+      await svc.onLinkRedeemed(link());
+      await svc.answerInApp('u1', prisma.confs[0].id, 'yes');
+      await flush();
+
+      const mails = staffMails();
+      expect(mails.map((m) => m.to).sort()).toEqual([
+        'admin@example.com',
+        'owner@example.com',
+      ]);
+      expect(mails[0].subject).toContain('verified for Kobo');
+      expect(JSON.stringify(mails)).not.toContain('member@example.com');
+      expect(JSON.stringify(mails)).not.toContain('u1');
+      // recipients are looked up by the capability, always including the owner role
+      expect(
+        (prisma.user.findMany as jest.Mock).mock.calls[0][0].where.OR[0]
+          .role_name.in,
+      ).toEqual(expect.arrayContaining(['owner', 'admin']));
+    });
+
+    it('a second "yes" or a repeat of the same state sends no further staff email', async () => {
+      await svc.onLinkRedeemed(link());
+      await svc.onLinkRedeemed(link({ id: 'l2', user_id: 'u2' }));
+      await svc.answerInApp('u1', prisma.confs[0].id, 'yes');
+      await svc.answerInApp('u2', prisma.confs[1].id, 'yes');
+      await flush();
+      expect(staffMails()).toHaveLength(2); // one verification, two recipients
+    });
+
+    it('only the first "no" per method per day emails staff', async () => {
+      for (const [i, u] of ['u1', 'u2', 'u3'].entries()) {
+        await svc.onLinkRedeemed(link({ id: `l${i}`, user_id: u }));
+        await svc.answerInApp(u, prisma.confs[i].id, 'no');
+        await flush();
+      }
+      const mails = staffMails();
+      expect(mails).toHaveLength(2); // first "no" only, two recipients
+      expect(mails[0].subject).toContain('did not work on Kobo');
+    });
+
+    it('a mail failure never breaks the answer', async () => {
+      email.send.mockRejectedValue(new Error('smtp down'));
+      await svc.onLinkRedeemed(link());
+      await expect(
+        svc.answerInApp('u1', prisma.confs[0].id, 'yes'),
+      ).resolves.toBeUndefined();
+      await flush();
+      expect(await verifiedIds()).toEqual(['kobo']);
     });
   });
 
