@@ -1,6 +1,6 @@
 # FR-021: E-reader Delivery Beyond Kindle (Nook, Kobo and Others)
 
-**Status:** `in-testing` — built on branch `feat/fr-021-ereader-delivery` (local commits, not deployed; 4 migrations written, none applied). Plan chosen by Boss 2026-12-23: members-only digital + **permanent member library (unlimited downloads, entitlements, safety net)** + Kindle housekeeping + Option C. See "Implementation progress".
+**Status:** `in-testing` — built on branch `feat/fr-021-ereader-delivery` (local commits, not deployed; 5 migrations written, none applied). Plan chosen by Boss 2026-12-23: members-only digital + **permanent member library (unlimited downloads, entitlements, safety net)** + Kindle housekeeping + Option C. See "Implementation progress".
 **Requested:** 2026-12-23
 **Deployed:** —
 **Size:** `large` (≈16–22 working days in five sequential deploys; see "Design & Implementation Guide")
@@ -30,6 +30,7 @@ AECMS can already email a purchased EPUB/PDF straight to a customer's Kindle ("S
 | 2026-12-23 | in-planning | **Decisions (Boss/Clay):** (1) Option C chosen as the e-reader delivery design; Kindle wizard unchanged. (2) Device downloads count against `max_downloads` (default 5). (3) Kindle housekeeping WILL be fixed (16 MB limit, rate limit, retry/idempotency, encrypt `kindle_email`, PRD drift). (4) Guests: **force membership for downloadable e-products** — no guest checkout for any cart containing a digital product ("simplest method, and it serves other purposes, like encouraging membership/subscription"). G1–G3 not chosen. Design & Implementation Guide written: 4 phases, ~13–18 days. |
 | 2026-12-23 | in-dev | **Revision (Boss/Clay):** migrate to a **permanent member library with unlimited downloads** — per-(user, title) entitlements, no expiry, no download-count limit, authenticated downloads only; safety net = per-download log (user, title, format, channel, time, ip hash, UA, success), per-user-per-title daily rate limit (default 10, configurable), staff anomaly report, optional per-product cap (null = unlimited). Supersedes the earlier expiry / `max_downloads` / renewal plan (P3 self-renew cap, "keep 5 downloads", device downloads counting against `max_downloads`); the broken customer "Request renewal" button is removed with it. Backfill entitlements from paid orders + `digital_downloads` (guest orders reported to staff). Phases re-ordered/re-estimated (~16–22 days). Implementation started. |
 | 2026-12-23 | in-testing | Boss accepted the five defaults (refund/staff-cancel revokes; 16 MB cap on all digital files for now; link-free signed-in downloads, token links only for device links; stamped name = account name or email; daily limit 10 + current anomaly thresholds) and asked for the remaining work. Built: Kindle housekeeping, data fix, Option C (device links + picker + landing page), PRD 09/11 updates. Four migrations written, **none applied**. Not deployed. |
+| 2026-12-24 | in-testing | Clay: go ahead; keep the warning on untested device links until tested, and automate the test (first use asks for confirmation; after the first confirmed success the warning is removed). Built: per-method verification (reader id on the link, in-app prompt + emailed confirmation link, first "yes" verifies, "no" flagged, admin status/history/reset). Fifth migration written, **none applied**. Not deployed. |
 
 ---
 
@@ -581,6 +582,7 @@ Every channel runs the same gate: **entitled (not revoked) → per-product cap �
 | 2 | create `digital_entitlements`, `digital_download_logs`; add `products.digital_download_cap INT NULL`; **backfill** entitlements | new tables/nullable column; backfill is `INSERT … ON CONFLICT DO NOTHING`; `digital_downloads` untouched |
 | 3 | create `kindle_send_attempts`; add `kindle_devices.kindle_email_enc TEXT NULL`; relax `kindle_email` to nullable | loosening only; later deploys stop plaintext, drop last |
 | 5 | create `digital_delivery_links` | new table |
+| 5b | `20261224100000_device_link_verification`: add `digital_delivery_links.reader_id TEXT NULL`; create `device_link_confirmations`, `device_link_method_status` | additive only; no FK from confirmations to delivery links (purged separately) |
 | scripts | `report-guest-digital-orders.js` (read-only), `encrypt-kindle-emails-backfill.js` | human-run |
 
 Settings: new key `digital.daily_download_limit` (env `DIGITAL_DAILY_DOWNLOAD_LIMIT`, default 10). No existing key renamed.
@@ -593,6 +595,70 @@ Settings: new key `digital.daily_download_limit` (env `DIGITAL_DAILY_DOWNLOAD_LI
 4. Existing guest digital orders are **reported to staff, not auto-linked**.
 5. Personalisation name = account first/last name, else email (order-entered name no longer used).
 6. Backfill runs inside the migration so existing buyers keep access at deploy; a self-heal covers orders paid around the deploy.
+
+### Device-link verification (added 2026-12-24 — Clay: "automate the test")
+
+**Request (Clay, 2026-12-24):** keep the "untested" warning on device links until they are tested; automate the test — the first use of a link should ask for confirmation (link or email), and once the first successful delivery is confirmed, remove the warning thereafter.
+
+**Decisions made in the build** (all reversible; flagged for Clay at the end of this section):
+
+| Question | Choice | Why |
+|---|---|---|
+| Granularity | One flag **per reader/method** (7 ids: `nook-tablet`, `kobo`, `pocketbook`, `boox`, `apple-books`, `google-play-books`, `other`) | The warning is per reader; a Kobo success says nothing about a Boox. Kindle (email) and NOOK GlowLight (no link) are not verifiable methods. |
+| How to ask | **Both**: an in-app prompt in the library **and** a short email with one opaque confirmation link | The in-app prompt is the strongest binding (authenticated session = the member who minted the link, no token, no mail dependency) but it only reaches a member who comes back to the library tab. The email reaches them on the device/phone they just used and needs no sign-in. Both write the same row, so a link can still only be answered once. Email volume is bounded: only while a method is unverified, only for consumed links, max 3/member/day. |
+| Reader on the link | New nullable `digital_delivery_links.reader_id`, sent in an **optional** mint body `{ readerId }`, validated against a server-side list (unknown → 400; absent → `null`) | Old clients (no body) keep working; their links never produce a prompt because we cannot know the method. A frontend test and a backend test pin the two copies of the id list to the guides' `deviceLink: 'untested'` set. |
+| "Signed" links | Opaque random token (24 bytes), SHA-256 stored, looked up server-side, rather than an HMAC-signed payload | Same properties the device links already have: unguessable, tamper-proof (any change misses the hash), bound to one row, expiring (7 days), single use (compare-and-set), revocable — and no signing key to manage or rotate. The Yes/No choice is **not** in the URL: one link → landing page → button POST. |
+| GET vs POST | GET `/confirm-delivery/<token>` renders the question and records nothing; only the button POSTs | Mail scanners and link previews prefetch GETs. |
+
+#### Where the verified flag lives (new source of truth) — and why
+
+**Chosen: a dedicated table `device_link_method_status`** (`reader_id` PK, `verified_at` nullable, `verified_by_confirmation_id`, `reset_at`, `reset_by_user_id`, timestamps). Absent row or `verified_at IS NULL` = unverified. Evidence lives in `device_link_confirmations` (one row per consumed link: reader, answer yes/no, channel, timestamps, hashed email token). Reads: public status endpoint (`SELECT … WHERE verified_at IS NOT NULL`) and the admin overview.
+
+Alternatives considered:
+
+| Alternative | Why not |
+|---|---|
+| **ISM / `site_settings` keys** (`digital.device_link_verified.kobo = true`) | The settings store is *configuration an owner edits through Settings → capability-gated atoms* (`system.configure.*`) and is read through `SettingsService` with an env-var fallback and (for `_enc` keys) encryption. This flag is **earned state written by public, unauthenticated-adjacent flows**, not configuration: it would need a new write path that bypasses the settings capability model, there is no per-key history, no actor/timestamp columns, and ISM keys are treated as a stable API (CLAUDE.md) — adding keys that the app itself flips is the wrong contract. It would also make "reset" indistinguishable from "an owner edited a setting". |
+| **A column derived on the fly** (`verified = EXISTS yes-confirmation`) with no status table | Elegant, but "reset" cannot be expressed without deleting evidence or adding exclusion flags to every answer, and "first yes wins" would be an aggregate query on every page load of the library. A tiny status table makes the flag an O(1) read, makes reset a single audited UPDATE, and keeps the evidence intact. |
+| **Hard-code in `readerGuides.ts`** (set `deviceLink: 'verified'` after hands-on testing) | Still the right outcome for the *hands-on matrix* eventually (and the guides remain the default), but it needs a code deploy per method and cannot use member evidence. The table complements it: a method can later be promoted to permanent in code. |
+| **Redis / cache** | Not durable; the instance keeps no other state like this. |
+
+**Audit:** every state change is written to the existing tamper-evident `AuditLog` (hash-chained): `device_link.method_verified` (confirming user, reader, confirmation id, channel), `device_link.confirmed_no`, and `device_link.method_reset` (acting admin). Past answers are never deleted by a reset.
+
+**Migration** (additive per the Live Deployment Policy; **written, not applied**): `20261224100000_device_link_verification` — `ALTER TABLE digital_delivery_links ADD COLUMN reader_id TEXT` (nullable), `CREATE TABLE device_link_confirmations`, `CREATE TABLE device_link_method_status`. No `FOREIGN KEY` on `delivery_link_id` on purpose: delivery-link rows are purged about 7 days after expiry and the answer history must outlive them. Old code never touches these; the new code treats a missing row as "unverified", so the deploy is safe in either order.
+
+#### Flow end to end
+
+1. Member picks e.g. Kobo in the picker; the UI shows "Untested on Kobo — it may not work" (public status says `kobo: false`) and mints a link with `{ readerId: 'kobo' }`.
+2. Member opens the link on the device and presses *Download to this device* (existing `POST …/redeem`). After the link is atomically consumed and the delivery logged, the server — fire-and-forget, never affecting the file — checks `reader_id` is a known method that is not yet verified, creates **one** `device_link_confirmations` row (unique on the consumed link's id, expires in 7 days), and emails the member a link `…/confirm-delivery/<token>` (skipped if they already received 3 such emails in 24 h; the in-app prompt is still created).
+3. The member answers **either** in the library ("Did *My Book* arrive and open on your Kobo?" → Yes / No) **or** on the emailed landing page. The answer is claimed with `UPDATE … WHERE id = ? AND answer IS NULL AND expires_at > now` — exactly one answer per link even under races; a second answer, an expired one, a foreign member's id or an unknown/tampered token is refused (404/410).
+4. **Yes** → compare-and-set on `device_link_method_status.verified_at` (first yes wins; the winner is audited). The public status flips to `kobo: true`; the UI hides the "link is untested" guide step and replaces the panel warning with "Readers have confirmed this works on Kobo." — for everyone, other methods unaffected. **No** → stored, audited (`device_link.confirmed_no`), counted in the admin "no in the last 30 days" flag; the method stays unverified.
+5. Admin (Owner/Admin, `digital.deliver`) sees all methods in the Digital Files tab (status, yes/no/waiting, flagged "no" answers, history without member identifiers) and can **Reset** a method (confirmation dialog → audited → warning returns for everyone; a later yes verifies it again).
+
+#### Endpoints added
+
+| Method & path | Auth | Purpose |
+|---|---|---|
+| `GET /digital-products/device-link-methods` | public (throttled) | `{ methods: { <readerId>: boolean } }` — ids and booleans only |
+| `GET /digital-products/library/device-link-prompts` | member (JWT) | the caller's open prompts (id, reader, title, format) |
+| `POST /digital-products/library/device-link-prompts/:id/answer` | member (JWT) | `{ answer: 'yes'\|'no' }`; own prompt only |
+| `GET /digital-products/device-link-confirmations/:token` | public (throttled) | read-only landing data (title, format, reader label, expiry); records nothing |
+| `POST /digital-products/device-link-confirmations/:token/answer` | public (token, throttled) | `{ answer }`; single use |
+| `GET /digital-products/device-link-methods/admin` | backstage + `digital.deliver` | status, counts, history |
+| `POST /digital-products/device-link-methods/:readerId/reset` | backstage + `digital.deliver` | un-verify a method |
+| (changed) `POST /digital-products/library/files/:fileId/device-link` | member | accepts optional body `{ readerId }` |
+
+Frontend: `/confirm-delivery/[token]` (landing), `DeviceLinkPrompts` (library), `DeviceLinkMethodsAdmin` (Digital Files tab), `ReaderPicker` reads the public status; steps carrying `about: 'device-link'` in `readerGuides.ts` are the ones hidden on verification.
+
+#### Admin notification — what exists, what was used
+
+The repo has: the tamper-evident `AuditLog` (`AuditLogService`), staff-only anomaly reports in the admin UI, and transactional email through the `EmailProvider`. It has **no** "notify admins" mechanism (no admin recipient setting, no per-user notification preferences for staff, no dashboard badge system). Used: **audit log events + the admin panel** (a "new" badge for recent verifications and a flagged count of recent "no" answers on each method). Not built: an email to staff — it would need a new recipient setting or a role-membership lookup plus PII handling for a once-per-method event. This is left as a Clay decision below.
+
+#### Limits worth knowing
+
+- One member's honest "yes" verifies a method for everyone; it is self-report, not proof — hence the admin Reset and the audit trail. The abuse bound is: every answer needs an entitled member, a real consumed link (≤ 10/title/day), and a single answer per link; "no" answers cannot un-verify (only an admin can).
+- Per-instance throttling of the public endpoints (same as the other device-link routes).
+- The member may never answer; unanswered prompts simply expire after 7 days.
 
 ### Risks (revised)
 
@@ -773,15 +839,22 @@ Everything else in this plan is a recommendation with a default and does not nee
 - Option C: `digital_delivery_links` (SHA-256 token hash, 15-min TTL, single use, supersede-on-mint); mint (signed-in owner, entitlement + cap + daily limit + log, channel `device_link`), read-only GET landing, POST redeem with atomic consume; `/get/[token]` landing page (plain HTML POST form, noindex, no-referrer, no-store, `robots.txt` disallow, `get` reserved as a page slug); "Send to e-reader" picker (Kindle → unchanged wizard; NOOK GlowLight, NOOK tablet, Kobo, PocketBook, Boox, Apple Books, Google Play Books, Other) with data-driven guides (`frontend/components/digital/readerGuides.ts`) and QR via the existing `react-qr-code`.
 - Docs: PRD 09 (guest purchase rule, `guest_purchaseable` default) and PRD 11 v2.0 (permanent library) updated; FEATURE_REQUESTS index row added.
 
+**Built (third run, 2026-12-24) — automated device-link verification** (design: "Device-link verification" above):
+- Backend: optional `readerId` at mint (`digital_delivery_links.reader_id`, validated list in `device-link-methods.ts`); `DeviceLinkVerificationService` (confirmation per consumed link, fire-and-forget email, in-app + token answers with compare-and-set, first-yes verification into `device_link_method_status`, public status, admin overview and reset, audit events); `DeviceLinkVerificationController` (7 routes, see endpoint table).
+- Frontend: picker sends the reader id and shows "Untested on <reader> — it may not work" until the public status says verified (steps tagged `about: 'device-link'` disappear, other unverified notes stay); library `DeviceLinkPrompts`; `/confirm-delivery/[token]` landing (GET records nothing, button POSTs; `robots.txt` disallow); `DeviceLinkMethodsAdmin` in the admin Digital Files tab.
+- Tests added (mocks only): backend service spec (creation rules, first yes verifies, no does not, foreign/unknown/expired/unconsumed-by-construction cannot confirm, double answer and races, token tamper/expiry/single use, GET records nothing, public status shape, admin overview/reset incl. re-verify), HTTP spec for the new controller (guards: anonymous/member/non-capable backstage cannot reset; validation; GET never records), mint/redeem hook specs, id-list sync test; frontend: warning shown until verified and hidden after (only for that method, other notes kept, safe default on error), prompts, landing page, admin panel.
+- Migration `20261224100000_device_link_verification` written, **not applied**.
+
 **Device-guide verification status** (guide steps are data in `readerGuides.ts`; each step has `verified`):
 - ✅ from official pages read in §3: NOOK GlowLight USB → "My Files"; NOOK tablet USB/MTP and Dropbox/file-sharing app; Kobo Dropbox/Google Drive folders (select models); PocketBook Send-to-PocketBook (@pbsync.com, trusted-sender default); Boox cloud sync/BOOXDrop/Push (existence only); Apple Books Mac import and iPhone PDF-from-Mail; Google Play Books upload and "email it to yourself" on Android.
-- ❌ shown in the UI as **"not verified"**: Kobo and PocketBook USB copy; whether any e-reader/tablet **browser** can use a device link (NOOK tablet, Kobo, PocketBook, Boox, Apple Books, Play Books, Other — all untested); NOOK tablet format support; EPUB opening on iPhone/iPad; Play Books personal upload limits. NOOK GlowLight deliberately offers **no** device link (documented route is USB only). The hands-on device matrix still needs physical devices.
+- ❌ shown in the UI as **"not verified"**: Kobo and PocketBook USB copy; whether any e-reader/tablet **browser** can use a device link (NOOK tablet, Kobo, PocketBook, Boox, Apple Books, Play Books, Other — all untested **until members confirm**; each method's note is removed automatically after its first confirmed "yes", see "Device-link verification"); NOOK tablet format support; EPUB opening on iPhone/iPad; Play Books personal upload limits. NOOK GlowLight deliberately offers **no** device link (documented route is USB only). The hands-on device matrix still needs physical devices.
 
 **Migrations written — NONE APPLIED** (all additive/loosening; apply in this order with or before the code deploy):
 1. `20261223110000_digital_products_members_only` — data-only, idempotent `UPDATE products SET guest_purchaseable=false WHERE product_type='digital'`. (Its timestamp sorts before the next one; `migrate deploy` applies all pending migrations regardless of order.)
 2. `20261223120000_digital_entitlements_and_logs` — `digital_entitlements`, `digital_download_logs`, `products.digital_download_cap`, idempotent backfill.
 3. `20261223130000_kindle_send_attempts_and_email_enc` — `kindle_send_attempts`, `kindle_devices.kindle_email_enc`, `kindle_email` DROP NOT NULL.
 4. `20261223140000_digital_delivery_links` — `digital_delivery_links`.
+5. `20261224100000_device_link_verification` — nullable `digital_delivery_links.reader_id`, `device_link_confirmations`, `device_link_method_status` (additive; must be applied with or before the code that reads them — the code does not tolerate missing tables).
 Human-run scripts (never run by automation): `backend/scripts/report-guest-digital-orders.js` (read-only), `backend/scripts/encrypt-kindle-emails-backfill.js` (run after deploy 1 of the Kindle email encryption; a later deploy stops writing plaintext; dropping `kindle_email` is deferred).
 
 **Not done / left:** hands-on device matrix (hardware); manual QA against a real database and the real SMTP/Kindle path; automatic transient-error retry for Kindle sends; second deploy that stops writing plaintext `kindle_email`, and the later cleanup that drops `max_downloads`, `digital_downloads` and `kindle_email`; Phase 4.5 (guest PII on `GET /orders/:id` for physical/service guest orders — separate bug); a PRD 11 pass to delete (rather than mark historical) the old token sections; Owner's Manual/setup copy beyond the two reworded lines. Deploy-order note: apply the migrations before/with the code (self-heal covers payments landing in between); the throttler is per-instance memory on Cloud Run (accepted).
