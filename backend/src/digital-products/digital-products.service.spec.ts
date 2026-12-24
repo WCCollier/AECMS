@@ -4,8 +4,12 @@ import { PrismaService } from '../prisma/prisma.service';
 import { STORAGE_PROVIDER } from '../storage';
 import { PersonalizationService } from './personalization.service';
 import { EncryptionService } from '../encryption/encryption.service';
-import { NotFoundException, BadRequestException, ForbiddenException } from '@nestjs/common';
+import { NotFoundException, BadRequestException, ForbiddenException, HttpException } from '@nestjs/common';
 import { FileFormat } from './dto/digital-product.dto';
+import { EntitlementsService } from './entitlements.service';
+import { DownloadLogService } from './download-log.service';
+import { SettingsService } from '../settings/settings.service';
+import { AuditLogService } from '../audit/audit.service';
 
 describe('DigitalProductsService', () => {
   let service: DigitalProductsService;
@@ -13,9 +17,21 @@ describe('DigitalProductsService', () => {
   let storageProvider: any;
   let personalizationService: any;
 
+  const mockEntitlements = {
+    authorizeFile: jest.fn(),
+    listLibrary: jest.fn(),
+  };
+  const mockSettings = { getEffective: jest.fn() };
+  const mockAudit = { log: jest.fn() };
+
   const mockPrisma = {
     product: {
       findUnique: jest.fn(),
+    },
+    user: { findUnique: jest.fn() },
+    digitalDownloadLog: {
+      create: jest.fn(),
+      count: jest.fn(),
     },
     digitalProductFile: {
       findUnique: jest.fn(),
@@ -23,12 +39,6 @@ describe('DigitalProductsService', () => {
       create: jest.fn(),
       update: jest.fn(),
       delete: jest.fn(),
-    },
-    digitalDownload: {
-      findUnique: jest.fn(),
-      findMany: jest.fn(),
-      create: jest.fn(),
-      update: jest.fn(),
     },
     order: {
       findUnique: jest.fn(),
@@ -58,6 +68,10 @@ describe('DigitalProductsService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         DigitalProductsService,
+        DownloadLogService,
+        { provide: EntitlementsService, useValue: mockEntitlements },
+        { provide: SettingsService, useValue: mockSettings },
+        { provide: AuditLogService, useValue: mockAudit },
         { provide: PrismaService, useValue: mockPrisma },
         { provide: STORAGE_PROVIDER, useValue: mockStorageProvider },
         { provide: PersonalizationService, useValue: mockPersonalizationService },
@@ -71,7 +85,13 @@ describe('DigitalProductsService', () => {
     personalizationService = mockPersonalizationService;
 
     // Reset all mocks
-    jest.clearAllMocks();
+    jest.resetAllMocks();
+    mockStorageProvider.getProviderType.mockReturnValue('local');
+    mockEncryptionService.encrypt.mockResolvedValue('encrypted');
+    mockEncryptionService.decrypt.mockResolvedValue(null);
+    mockSettings.getEffective.mockResolvedValue(undefined);
+    mockPrisma.digitalDownloadLog.create.mockResolvedValue({});
+    mockPrisma.digitalDownloadLog.count.mockResolvedValue(0);
   });
 
   describe('uploadDigitalFile', () => {
@@ -79,7 +99,6 @@ describe('DigitalProductsService', () => {
       productId: 'product-123',
       format: FileFormat.EPUB,
       personalizationEnabled: true,
-      maxDownloads: 5,
     };
     const fileBuffer = Buffer.from('test file content');
     const filename = 'book.epub';
@@ -226,16 +245,13 @@ describe('DigitalProductsService', () => {
       prisma.digitalProductFile.update.mockResolvedValue({
         ...mockFile,
         personalization_enabled: true,
-        max_downloads: 10,
       });
 
       const result = await service.updateDigitalFile('file-123', {
         personalizationEnabled: true,
-        maxDownloads: 10,
       });
 
       expect(result.personalizationEnabled).toBe(true);
-      expect(result.maxDownloads).toBe(10);
     });
 
     it('should throw NotFoundException if file not found', async () => {
@@ -268,129 +284,173 @@ describe('DigitalProductsService', () => {
     });
   });
 
-  describe('downloadFile', () => {
-    const mockDownload = {
-      id: 'download-123',
-      download_token: 'valid-token',
-      download_count: 0,
-      max_downloads: 5,
-      expires_at: new Date(Date.now() + 86400000), // Tomorrow
-      digital_file: {
-        id: 'file-123',
-        format: 'epub',
-        file_id: 'path/file.epub',
-        personalization_enabled: false,
-        product: { title: 'Test Book' },
-      },
-      order: { order_number: 'ORD-001', created_at: new Date() },
+  describe('downloadForMember (permanent library)', () => {
+    const file = {
+      id: 'file-123',
+      format: 'epub',
+      file_id: 'path/file.epub',
+      personalization_enabled: false,
+      product_id: 'product-123',
+      product: { id: 'product-123', title: 'Test Book' },
     };
+    const product = { id: 'product-123', title: 'Test Book', digital_download_cap: null };
+    const entitlement = { id: 'ent-1', order_id: 'order-1', granted_at: new Date('2026-01-02') };
+    const ctx = { ip: '203.0.113.9', userAgent: 'jest' };
 
-    it('should download a file successfully', async () => {
-      const fileBuffer = Buffer.from('epub content');
+    const allow = () =>
+      mockEntitlements.authorizeFile.mockResolvedValue({ file, product, entitlement });
 
-      prisma.digitalDownload.findUnique.mockResolvedValue(mockDownload);
-      storageProvider.download.mockResolvedValue(fileBuffer);
-      prisma.digitalDownload.update.mockResolvedValue({
-        ...mockDownload,
-        download_count: 1,
-      });
+    it('delivers an entitled file and writes a success log row', async () => {
+      const buf = Buffer.from('epub content');
+      allow();
+      storageProvider.download.mockResolvedValue(buf);
 
-      const result = await service.downloadFile('valid-token');
+      const result = await service.downloadForMember('user-1', 'file-123', ctx);
 
-      expect(result.buffer).toEqual(fileBuffer);
+      expect(result.buffer).toEqual(buf);
       expect(result.filename).toBe('Test Book.epub');
       expect(result.contentType).toBe('application/epub+zip');
+      expect(mockPrisma.digitalDownloadLog.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          user_id: 'user-1',
+          product_id: 'product-123',
+          channel: 'download',
+          success: true,
+          failure_reason: null,
+          user_agent: 'jest',
+        }),
+      });
+      // IP is stored only as a hash
+      const row = mockPrisma.digitalDownloadLog.create.mock.calls[0][0].data;
+      expect(row.ip_hash).toMatch(/^[0-9a-f]{64}$/);
+      expect(JSON.stringify(row)).not.toContain('203.0.113.9');
     });
 
-    it('should throw NotFoundException for invalid token', async () => {
-      prisma.digitalDownload.findUnique.mockResolvedValue(null);
+    it('refuses (403) and logs when the member is not entitled', async () => {
+      mockEntitlements.authorizeFile.mockResolvedValue({ file, product, entitlement: null });
 
-      await expect(service.downloadFile('invalid-token'))
-        .rejects.toThrow(NotFoundException);
+      await expect(service.downloadForMember('user-1', 'file-123', ctx)).rejects.toThrow(ForbiddenException);
+      expect(storageProvider.download).not.toHaveBeenCalled();
+      expect(mockPrisma.digitalDownloadLog.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ success: false, failure_reason: 'not_entitled' }),
+      });
     });
 
-    it('should throw ForbiddenException for expired download', async () => {
-      const expiredDownload = {
-        ...mockDownload,
-        expires_at: new Date(Date.now() - 86400000), // Yesterday
-      };
+    it('has no download-count limit: the 50th download still succeeds under the daily limit', async () => {
+      allow();
+      storageProvider.download.mockResolvedValue(Buffer.from('x'));
+      // lifetime successes are huge, but only the rolling-24h count matters (no cap set)
+      mockPrisma.digitalDownloadLog.count.mockImplementation(async (args: any) =>
+        args.where.created_at ? 2 : 50,
+      );
 
-      prisma.digitalDownload.findUnique.mockResolvedValue(expiredDownload);
-
-      await expect(service.downloadFile('valid-token'))
-        .rejects.toThrow(ForbiddenException);
+      await expect(service.downloadForMember('user-1', 'file-123', ctx)).resolves.toBeDefined();
     });
 
-    it('should throw ForbiddenException when max downloads reached', async () => {
-      const maxedDownload = {
-        ...mockDownload,
-        download_count: 5,
-        max_downloads: 5,
-      };
-
-      prisma.digitalDownload.findUnique.mockResolvedValue(maxedDownload);
-
-      await expect(service.downloadFile('valid-token'))
-        .rejects.toThrow(ForbiddenException);
-    });
-
-    it('should apply personalization when enabled', async () => {
-      const personalizedDownload = {
-        ...mockDownload,
-        digital_file: {
-          ...mockDownload.digital_file,
-          personalization_enabled: true,
-        },
-      };
-      const originalBuffer = Buffer.from('original epub');
-      const personalizedBuffer = Buffer.from('personalized epub');
-
-      prisma.digitalDownload.findUnique.mockResolvedValue(personalizedDownload);
-      storageProvider.download.mockResolvedValue(originalBuffer);
-      personalizationService.personalize.mockResolvedValue(personalizedBuffer);
-      prisma.digitalDownload.update.mockResolvedValue({
-        ...personalizedDownload,
-        download_count: 1,
+    it('rate-limits at the default of 10/day with a 429, logs the refusal and raises one audit event', async () => {
+      allow();
+      mockPrisma.digitalDownloadLog.count.mockImplementation(async (args: any) => {
+        if (args.where.failure_reason === 'rate_limited') return 0;
+        return 10; // 10 successes in the last 24h
       });
 
-      const result = await service.downloadFile('valid-token', { customerName: 'John Doe' });
-
-      expect(personalizationService.personalize).toHaveBeenCalled();
-      expect(result.buffer).toEqual(personalizedBuffer);
-    });
-  });
-
-  describe('validateToken', () => {
-    it('should validate a valid token', async () => {
-      const mockDownload = {
-        id: 'download-123',
-        digital_file_id: 'file-123',
-        order_id: 'order-123',
-        download_token: 'valid-token',
-        download_count: 0,
-        max_downloads: 5,
-        expires_at: new Date(Date.now() + 86400000),
-        created_at: new Date(),
-        last_downloaded_at: null,
-        digital_file: {
-          format: 'epub',
-          product: { title: 'Test Book' },
-        },
-      };
-
-      prisma.digitalDownload.findUnique.mockResolvedValue(mockDownload);
-
-      const result = await service.validateToken('valid-token');
-
-      expect(result).toBeDefined();
-      expect(result.downloadToken).toBe('valid-token');
+      let err: any;
+      try {
+        await service.downloadForMember('user-1', 'file-123', ctx);
+      } catch (e) {
+        err = e;
+      }
+      expect(err).toBeInstanceOf(HttpException);
+      expect(err.getStatus()).toBe(429);
+      expect(storageProvider.download).not.toHaveBeenCalled();
+      expect(mockPrisma.digitalDownloadLog.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ success: false, failure_reason: 'rate_limited' }),
+      });
+      expect(mockAudit.log).toHaveBeenCalledWith(
+        expect.objectContaining({ event_type: 'digital.rate_limited', user_id: 'user-1', resource_id: 'product-123' }),
+      );
     });
 
-    it('should throw NotFoundException for invalid token', async () => {
-      prisma.digitalDownload.findUnique.mockResolvedValue(null);
+    it('does not repeat the audit event for later refusals in the same window', async () => {
+      allow();
+      mockPrisma.digitalDownloadLog.count.mockResolvedValue(10);
 
-      await expect(service.validateToken('invalid-token'))
-        .rejects.toThrow(NotFoundException);
+      await expect(service.downloadForMember('user-1', 'file-123', ctx)).rejects.toThrow(HttpException);
+      expect(mockAudit.log).not.toHaveBeenCalled();
+    });
+
+    it('honours a configured daily limit', async () => {
+      allow();
+      storageProvider.download.mockResolvedValue(Buffer.from('x'));
+      mockSettings.getEffective.mockResolvedValue('3');
+      mockPrisma.digitalDownloadLog.count.mockResolvedValue(5);
+
+      await expect(service.downloadForMember('user-1', 'file-123', ctx)).rejects.toThrow(HttpException);
+
+      mockPrisma.digitalDownloadLog.count.mockResolvedValue(2);
+      await expect(service.downloadForMember('user-1', 'file-123', ctx)).resolves.toBeDefined();
+    });
+
+    it('enforces the optional per-product cap with a 403', async () => {
+      mockEntitlements.authorizeFile.mockResolvedValue({
+        file,
+        product: { ...product, digital_download_cap: 3 },
+        entitlement,
+      });
+      mockPrisma.digitalDownloadLog.count.mockResolvedValue(3);
+
+      let err: any;
+      try {
+        await service.downloadForMember('user-1', 'file-123', ctx);
+      } catch (e) {
+        err = e;
+      }
+      expect(err.getStatus()).toBe(403);
+      expect(mockPrisma.digitalDownloadLog.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ failure_reason: 'cap_reached' }),
+      });
+    });
+
+    it('stamps personalised copies with the authenticated account name, not a request value', async () => {
+      mockEntitlements.authorizeFile.mockResolvedValue({
+        file: { ...file, personalization_enabled: true },
+        product,
+        entitlement,
+      });
+      storageProvider.download.mockResolvedValue(Buffer.from('orig'));
+      personalizationService.personalize.mockResolvedValue(Buffer.from('stamped'));
+      mockPrisma.user.findUnique.mockResolvedValue({
+        id: 'user-1',
+        email: 'a@example.com',
+        first_name_enc: 'f',
+        last_name_enc: 'l',
+      });
+      mockEncryptionService.decrypt.mockImplementation(async (v: string) => (v === 'f' ? 'Ada' : 'Lovelace'));
+      mockPrisma.order.findUnique.mockResolvedValue({ order_number: 'ORD-001' });
+
+      const result = await service.downloadForMember('user-1', 'file-123', {
+        ...ctx,
+        // @ts-expect-error — a hostile query-style value must be ignored
+        customerName: 'Mallory',
+      });
+
+      expect(mockPrisma.user.findUnique).toHaveBeenCalledWith({ where: { id: 'user-1' } });
+      expect(personalizationService.personalize).toHaveBeenCalledWith(
+        expect.any(Buffer),
+        'epub',
+        expect.objectContaining({ customerName: 'Ada Lovelace', orderNumber: 'ORD-001' }),
+      );
+      expect(result.buffer).toEqual(Buffer.from('stamped'));
+    });
+
+    it('logs a delivery failure when storage throws', async () => {
+      allow();
+      storageProvider.download.mockRejectedValue(new Error('boom'));
+
+      await expect(service.downloadForMember('user-1', 'file-123', ctx)).rejects.toThrow('boom');
+      expect(mockPrisma.digitalDownloadLog.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ success: false, failure_reason: 'delivery_failed' }),
+      });
     });
   });
 });

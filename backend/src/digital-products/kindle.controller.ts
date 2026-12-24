@@ -8,7 +8,15 @@ import {
   Body,
   UseGuards,
   ParseUUIDPipe,
+  Req,
 } from '@nestjs/common';
+import type { Request } from 'express';
+import { Throttle } from '@nestjs/throttler';
+import {
+  UserThrottlerGuard,
+  KINDLE_SEND_LIMIT_PER_MINUTE,
+} from './user-throttler.guard';
+import { requestContext } from './digital-products.controller';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { KindleService } from './kindle.service';
@@ -89,10 +97,13 @@ export class KindleController {
    * Send a purchased file to Kindle
    */
   @Post('send')
+  @UseGuards(UserThrottlerGuard)
+  @Throttle({ default: { limit: KINDLE_SEND_LIMIT_PER_MINUTE, ttl: 60_000 } })
   async sendToKindle(
     @Body() dto: SendToKindleDto,
     @CurrentUser() user: any,
+    @Req() req: Request,
   ) {
-    return this.kindleService.sendToKindle(user.id, dto);
+    return this.kindleService.sendToKindle(user.id, dto, requestContext(req));
   }
 }

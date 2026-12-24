@@ -11,17 +11,29 @@ import { EncryptionService } from '../encryption/encryption.service';
 import type { StorageProvider } from '../storage';
 import { STORAGE_PROVIDER } from '../storage';
 import { PersonalizationService } from './personalization.service';
+import { EntitlementsService } from './entitlements.service';
+import {
+  DownloadLogService,
+  DeliveryChannel,
+  RequestContext,
+} from './download-log.service';
 import {
   CreateDigitalFileDto,
   UpdateDigitalFileDto,
-  CreateDownloadTokenDto,
   DigitalFileResponseDto,
-  DigitalDownloadResponseDto,
   PersonalizationOptionsDto,
   FileFormat,
   TestPersonalizationDto,
 } from './dto/digital-product.dto';
-import { randomBytes } from 'crypto';
+
+/** Largest source file accepted (FR-021): keeps e-reader email attachments deliverable. */
+export const MAX_DIGITAL_FILE_BYTES = 16 * 1024 * 1024;
+
+export interface MemberFile {
+  buffer: Buffer;
+  filename: string;
+  contentType: string;
+}
 
 @Injectable()
 export class DigitalProductsService {
@@ -33,6 +45,8 @@ export class DigitalProductsService {
     private storageProvider: StorageProvider,
     private personalizationService: PersonalizationService,
     private encryption: EncryptionService,
+    private entitlements: EntitlementsService,
+    private downloadLog: DownloadLogService,
   ) {}
 
   /**
@@ -43,6 +57,11 @@ export class DigitalProductsService {
     fileBuffer: Buffer,
     originalFilename: string,
   ): Promise<DigitalFileResponseDto> {
+    if (fileBuffer.length > MAX_DIGITAL_FILE_BYTES) {
+      throw new BadRequestException(
+        `File is too large (max ${MAX_DIGITAL_FILE_BYTES / 1024 / 1024} MB)`,
+      );
+    }
     // Verify product exists and is digital
     const product = await this.prisma.product.findUnique({
       where: { id: dto.productId },
@@ -85,14 +104,15 @@ export class DigitalProductsService {
       },
     });
 
-    // Upsert database record — replace existing slot if present
+    // Upsert database record — replace existing slot if present.
+    // (max_downloads is retired: downloads from the member library are unlimited. The column
+    // keeps its DB default and is no longer read or written.)
     const digitalFile = existing
       ? await this.prisma.digitalProductFile.update({
           where: { id: existing.id },
           data: {
             file_id: storagePath,
             personalization_enabled: dto.personalizationEnabled ?? existing.personalization_enabled,
-            max_downloads: dto.maxDownloads ?? existing.max_downloads,
             personalization_tested: false,
           },
         })
@@ -102,7 +122,6 @@ export class DigitalProductsService {
             format: dto.format,
             file_id: storagePath,
             personalization_enabled: dto.personalizationEnabled ?? false,
-            max_downloads: dto.maxDownloads ?? 5,
           },
         });
 
@@ -156,7 +175,6 @@ export class DigitalProductsService {
         file_path: f.file_id,
         personalization_enabled: f.personalization_enabled,
         personalization_tested: f.personalization_tested,
-        max_downloads: f.max_downloads,
         created_at: f.created_at,
         updated_at: f.updated_at,
       })),
@@ -198,7 +216,6 @@ export class DigitalProductsService {
       where: { id },
       data: {
         personalization_enabled: dto.personalizationEnabled,
-        max_downloads: dto.maxDownloads,
       },
     });
 
@@ -232,241 +249,109 @@ export class DigitalProductsService {
     this.logger.log(`Deleted digital file ${id}`);
   }
 
-  /**
-   * Create download tokens for an order
-   * Called after successful payment
-   */
-  async createDownloadTokensForOrder(
-    orderId: string,
-    expiryDays: number = 30,
-  ): Promise<DigitalDownloadResponseDto[]> {
-    // Get order with items
-    const order = await this.prisma.order.findUnique({
-      where: { id: orderId },
-      include: {
-        items: {
-          include: {
-            product: {
-              include: {
-                digital_files: true,
-              },
-            },
-          },
-        },
-      },
-    });
+  // ==========================================================================
+  // MEMBER LIBRARY (FR-021) — permanent entitlements, unlimited downloads
+  // ==========================================================================
 
-    if (!order) {
-      throw new NotFoundException('Order not found');
-    }
-
-    const downloads: DigitalDownloadResponseDto[] = [];
-    const expiresAt = new Date();
-    expiresAt.setDate(expiresAt.getDate() + expiryDays);
-
-    // Create download tokens for each digital file in the order
-    for (const item of order.items) {
-      if (item.product.product_type !== 'digital') continue;
-
-      for (const digitalFile of item.product.digital_files) {
-        const token = this.generateDownloadToken();
-
-        const download = await this.prisma.digitalDownload.create({
-          data: {
-            digital_file_id: digitalFile.id,
-            order_id: orderId,
-            user_id: order.user_id,
-            download_token: token,
-            max_downloads: digitalFile.max_downloads,
-            expires_at: expiresAt,
-          },
-          include: {
-            digital_file: {
-              include: {
-                product: true,
-              },
-            },
-          },
-        });
-
-        downloads.push(this.mapToDownloadResponse(download));
-      }
-    }
-
-    this.logger.log(
-      `Created ${downloads.length} download tokens for order ${order.order_number}`,
-    );
-
-    return downloads;
+  /** The signed-in member's library (titles + their files). */
+  async getLibrary(userId: string) {
+    return this.entitlements.listLibrary(userId);
   }
 
   /**
-   * Get download tokens for a user
+   * Gate a delivery of one file to a member, on any channel:
+   * entitled (not revoked) → per-title cap → daily rate limit. Refusals are logged.
+   * Returns the resolved file/product/entitlement; the caller delivers and then calls
+   * `downloadLog.record(..., true, ...)` (or a failure row) with the same target.
    */
-  async getUserDownloads(userId: string): Promise<DigitalDownloadResponseDto[]> {
-    const downloads = await this.prisma.digitalDownload.findMany({
-      where: { user_id: userId },
-      include: {
-        digital_file: {
-          include: {
-            product: true,
-          },
-        },
-      },
-      orderBy: { created_at: 'desc' },
-    });
-
-    return downloads.map((d) => this.mapToDownloadResponse(d));
+  async gateDelivery(
+    userId: string,
+    fileId: string,
+    channel: DeliveryChannel,
+    ctx: RequestContext = {},
+  ) {
+    const { file, product, entitlement } = await this.entitlements.authorizeFile(userId, fileId);
+    const target = {
+      userId,
+      productId: product.id,
+      productCap: product.digital_download_cap ?? null,
+      fileId: file.id,
+      format: file.format as string,
+      channel,
+    };
+    if (!entitlement) {
+      await this.downloadLog.record(target, false, 'not_entitled', ctx);
+      throw new ForbiddenException('You do not have access to this title');
+    }
+    await this.downloadLog.enforce(target, ctx);
+    return { file, product, entitlement, target };
   }
 
   /**
-   * Get download tokens for an order
+   * Build the file a member receives: fetch from storage and, when enabled, stamp it with the
+   * name of the AUTHENTICATED ACCOUNT (never a request parameter). One builder for every channel
+   * (download, Kindle, device link) so the personalisation is identical.
    */
-  async getOrderDownloads(orderId: string, requestingUserId: string, isAdmin: boolean): Promise<DigitalDownloadResponseDto[]> {
-    if (!isAdmin) {
-      const order = await this.prisma.order.findUnique({
-        where: { id: orderId },
-        select: { user_id: true },
-      });
-      if (!order || order.user_id !== requestingUserId) {
-        throw new ForbiddenException('Access denied');
-      }
-    }
+  async buildMemberFile(
+    userId: string,
+    file: { id: string; file_id: string; format: string; personalization_enabled: boolean; product: { title: string } },
+    entitlement: { order_id: string | null; granted_at: Date },
+  ): Promise<MemberFile> {
+    let buffer = await this.storageProvider.download(file.file_id);
+    const format = file.format as FileFormat;
 
-    const downloads = await this.prisma.digitalDownload.findMany({
-      where: { order_id: orderId },
-      include: {
-        digital_file: {
-          include: {
-            product: true,
-          },
-        },
-      },
-    });
-
-    return downloads.map((d) => this.mapToDownloadResponse(d));
-  }
-
-  /**
-   * Download a digital file using a token
-   */
-  async downloadFile(
-    token: string,
-    personalizationOptions?: PersonalizationOptionsDto,
-  ): Promise<{ buffer: Buffer; filename: string; contentType: string }> {
-    const download = await this.prisma.digitalDownload.findUnique({
-      where: { download_token: token },
-      include: {
-        digital_file: {
-          include: {
-            product: true,
-          },
-        },
-        order: true,
-      },
-    });
-
-    if (!download) {
-      throw new NotFoundException('Download token not found');
-    }
-
-    // Check expiry
-    if (download.expires_at < new Date()) {
-      throw new ForbiddenException('Download link has expired');
-    }
-
-    // Check download count
-    if (download.download_count >= download.max_downloads) {
-      throw new ForbiddenException('Maximum downloads reached');
-    }
-
-    // Get file from storage
-    let fileBuffer = await this.storageProvider.download(
-      download.digital_file.file_id,
-    );
-
-    // Apply personalization if enabled
-    if (download.digital_file.personalization_enabled) {
-      // Resolve customer name: explicit param → order.customer_name → user record → order email
-      let resolvedName = personalizationOptions?.customerName;
-      if (!resolvedName) {
-        const orderCustName = await this.encryption.decrypt((download.order as any).customer_name_enc);
-        if (orderCustName) {
-          resolvedName = orderCustName;
-        } else if (download.user_id) {
-          const user = await this.prisma.user.findUnique({ where: { id: download.user_id } });
-          const fn = user ? await this.encryption.decrypt(user.first_name_enc) : null;
-          const ln = user ? await this.encryption.decrypt(user.last_name_enc) : null;
-          resolvedName = user
-            ? `${fn || ''} ${ln || ''}`.trim() || user.email
-            : download.order.email;
-        } else {
-          resolvedName = download.order.email;
-        }
-      }
-
+    if (file.personalization_enabled) {
+      const customerName = await this.resolveAccountName(userId);
+      const order = entitlement.order_id
+        ? await this.prisma.order.findUnique({
+            where: { id: entitlement.order_id },
+            select: { order_number: true },
+          })
+        : null;
       const options: PersonalizationOptionsDto = {
-        customerName: resolvedName || undefined,
-        orderNumber: download.order.order_number,
-        purchaseDate: download.order.created_at.toLocaleDateString(),
+        customerName: customerName || undefined,
+        orderNumber: order?.order_number,
+        purchaseDate: entitlement.granted_at.toLocaleDateString(),
       };
-
-      fileBuffer = await this.personalizationService.personalize(
-        fileBuffer,
-        download.digital_file.format as FileFormat,
-        options,
-      );
+      buffer = await this.personalizationService.personalize(buffer, format, options);
     }
 
-    // Update download count
-    await this.prisma.digitalDownload.update({
-      where: { id: download.id },
-      data: {
-        download_count: download.download_count + 1,
-        last_downloaded_at: new Date(),
-      },
-    });
+    return {
+      buffer,
+      filename: `${file.product.title}.${file.format}`,
+      contentType: this.getContentType(format),
+    };
+  }
 
-    const filename = `${download.digital_file.product.title}.${download.digital_file.format}`;
-    const contentType = this.getContentType(
-      download.digital_file.format as FileFormat,
-    );
-
-    this.logger.log(
-      `Download: ${filename} (token: ${token.substring(0, 8)}..., count: ${download.download_count + 1}/${download.max_downloads})`,
-    );
-
-    return { buffer: fileBuffer, filename, contentType };
+  /** Name printed in a personalised copy: the account's first/last name, else the account email. */
+  async resolveAccountName(userId: string): Promise<string> {
+    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    if (!user) return '';
+    const fn = await this.encryption.decrypt(user.first_name_enc);
+    const ln = await this.encryption.decrypt(user.last_name_enc);
+    return `${fn || ''} ${ln || ''}`.trim() || user.email;
   }
 
   /**
-   * Validate a download token without downloading
+   * In-app download: gate → build → log success. Unlimited in count; protected by entitlement,
+   * the per-title daily rate limit, the optional cap and the log.
    */
-  async validateToken(token: string): Promise<DigitalDownloadResponseDto> {
-    const download = await this.prisma.digitalDownload.findUnique({
-      where: { download_token: token },
-      include: {
-        digital_file: {
-          include: {
-            product: true,
-          },
-        },
-      },
-    });
-
-    if (!download) {
-      throw new NotFoundException('Download token not found');
+  async downloadForMember(
+    userId: string,
+    fileId: string,
+    ctx: RequestContext = {},
+  ): Promise<MemberFile> {
+    const { file, entitlement, target } = await this.gateDelivery(userId, fileId, 'download', ctx);
+    let built: MemberFile;
+    try {
+      built = await this.buildMemberFile(userId, { ...file, product: { title: file.product.title } }, entitlement);
+    } catch (err: any) {
+      await this.downloadLog.record(target, false, 'delivery_failed', ctx);
+      throw err;
     }
-
-    if (download.expires_at < new Date()) {
-      throw new ForbiddenException('Download link has expired');
-    }
-
-    if (download.download_count >= download.max_downloads) {
-      throw new ForbiddenException('Maximum downloads reached');
-    }
-
-    return this.mapToDownloadResponse(download);
+    await this.downloadLog.record(target, true, null, ctx);
+    this.logger.log(`Library download: ${built.filename} (user ${userId})`);
+    return built;
   }
 
   /**
@@ -527,90 +412,7 @@ export class DigitalProductsService {
     return { buffer: personalizedBuffer, filename, contentType };
   }
 
-  /**
-   * Extend download token expiry by N days.
-   * Admin only.
-   */
-  async extendExpiry(
-    downloadId: string,
-    days: number,
-  ): Promise<DigitalDownloadResponseDto> {
-    const download = await this.prisma.digitalDownload.findUnique({
-      where: { id: downloadId },
-      include: { digital_file: { include: { product: true } } },
-    });
-
-    if (!download) {
-      throw new NotFoundException('Download not found');
-    }
-
-    const base = download.expires_at > new Date() ? download.expires_at : new Date();
-    const newExpiresAt = new Date(base);
-    newExpiresAt.setDate(newExpiresAt.getDate() + days);
-
-    const updated = await this.prisma.digitalDownload.update({
-      where: { id: downloadId },
-      data: { expires_at: newExpiresAt },
-      include: { digital_file: { include: { product: true } } },
-    });
-
-    this.logger.log(`Extended download ${downloadId} expiry by ${days} days`);
-
-    return this.mapToDownloadResponse(updated);
-  }
-
-  /**
-   * Regenerate download token (extend expiry, reset count)
-   * Admin only
-   */
-  async regenerateToken(
-    downloadId: string,
-    expiryDays: number = 30,
-  ): Promise<DigitalDownloadResponseDto> {
-    const download = await this.prisma.digitalDownload.findUnique({
-      where: { id: downloadId },
-      include: {
-        digital_file: {
-          include: {
-            product: true,
-          },
-        },
-      },
-    });
-
-    if (!download) {
-      throw new NotFoundException('Download not found');
-    }
-
-    const newExpiresAt = new Date();
-    newExpiresAt.setDate(newExpiresAt.getDate() + expiryDays);
-
-    const updated = await this.prisma.digitalDownload.update({
-      where: { id: downloadId },
-      data: {
-        download_token: this.generateDownloadToken(),
-        download_count: 0,
-        expires_at: newExpiresAt,
-      },
-      include: {
-        digital_file: {
-          include: {
-            product: true,
-          },
-        },
-      },
-    });
-
-    this.logger.log(`Regenerated download token for ${downloadId}`);
-
-    return this.mapToDownloadResponse(updated);
-  }
-
-  private generateDownloadToken(): string {
-    return randomBytes(32).toString('hex');
-  }
-
-  private getContentType(format: FileFormat): string {
+  getContentType(format: FileFormat): string {
     switch (format) {
       case FileFormat.EPUB:
         return 'application/epub+zip';
@@ -629,26 +431,8 @@ export class DigitalProductsService {
       fileId: file.file_id,
       personalizationEnabled: file.personalization_enabled,
       personalizationTested: file.personalization_tested ?? false,
-      maxDownloads: file.max_downloads,
       createdAt: file.created_at,
       updatedAt: file.updated_at,
-    };
-  }
-
-  private mapToDownloadResponse(download: any): DigitalDownloadResponseDto {
-    return {
-      id: download.id,
-      digitalFileId: download.digital_file_id,
-      orderId: download.order_id,
-      downloadToken: download.download_token,
-      downloadCount: download.download_count,
-      kindleSendCount: download.kindle_send_count ?? 0,
-      maxDownloads: download.max_downloads,
-      expiresAt: download.expires_at,
-      createdAt: download.created_at,
-      lastDownloadedAt: download.last_downloaded_at,
-      format: download.digital_file?.format || 'unknown',
-      productName: download.digital_file?.product?.title || 'Unknown Product',
     };
   }
 }

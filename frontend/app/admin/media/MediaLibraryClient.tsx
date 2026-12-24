@@ -7,6 +7,7 @@ import {
   Upload, Trash2, Download, RefreshCw, X, ChevronDown, ChevronUp,
   Image as ImageIcon, FileText, AlertTriangle, Check, Loader2, FolderOpen,
 } from 'lucide-react';
+import { DeviceLinkMethodsAdmin } from '@/components/digital/DeviceLinkMethodsAdmin';
 import Image from 'next/image';
 import Link from 'next/link';
 
@@ -43,7 +44,6 @@ interface DigitalFile {
   file_path: string;
   personalization_enabled: boolean;
   personalization_tested: boolean;
-  max_downloads: number;
   created_at: string;
 }
 
@@ -676,6 +676,7 @@ function DigitalFilesTab() {
 
   return (
     <div className="space-y-4">
+      <DeviceLinkMethodsAdmin />
       <div className="flex items-center gap-2 text-sm text-muted-foreground bg-muted/50 rounded p-3">
         <FolderOpen className="w-4 h-4 shrink-0" />
         <p>Digital source files are managed from each product&apos;s edit page. Click a product name to go there.</p>

@@ -39,6 +39,8 @@ interface ProductFormData {
   status: 'draft' | 'published' | 'archived';
   visibility: 'public' | 'logged_in_only' | 'admin_only';
   guest_purchaseable: boolean;
+  /** Digital only: optional lifetime cap on deliveries per buyer ('' = unlimited). */
+  digital_download_cap: string;
   meta_title: string;
   meta_description: string;
   og_image_url: string;
@@ -101,6 +103,10 @@ export function ProductForm({ productId, initialData, mainExtra, digitalFileCoun
       status: initialData?.status || 'draft',
       visibility: initialData?.visibility || 'public',
       guest_purchaseable: initialData?.guest_purchaseable ?? true,
+      digital_download_cap:
+        (initialData as { digital_download_cap?: number | null } | undefined)?.digital_download_cap != null
+          ? String((initialData as { digital_download_cap?: number | null }).digital_download_cap)
+          : '',
       meta_title: initialData?.meta_title || '',
       meta_description: initialData?.meta_description || '',
       og_image_url: (initialData as any)?.og_image_url || '',
@@ -174,7 +180,11 @@ export function ProductForm({ productId, initialData, mainExtra, digitalFileCoun
         product_type: data.product_type,
         status: data.status,
         visibility: data.visibility,
-        guest_purchaseable: data.guest_purchaseable,
+        // Digital products are always members-only (FR-021); the server enforces this too.
+        guest_purchaseable: data.product_type === 'digital' ? false : data.guest_purchaseable,
+        ...(data.product_type === 'digital'
+          ? { digital_download_cap: data.digital_download_cap ? parseInt(data.digital_download_cap, 10) : null }
+          : {}),
         meta_title: data.meta_title || undefined,
         meta_description: data.meta_description || undefined,
         og_image_url: data.og_image_url || undefined,
@@ -355,15 +365,35 @@ export function ProductForm({ productId, initialData, mainExtra, digitalFileCoun
                 <label className="block text-sm font-medium mb-2">Purchase Access</label>
                 <select
                   {...register('guest_purchaseable', { setValueAs: (v) => v === 'true' || v === true })}
-                  className="w-full px-3 py-2 border border-foreground/20 rounded-lg bg-background focus:outline-none focus:ring-2 focus:ring-foreground/20"
+                  disabled={productType === 'digital'}
+                  value={productType === 'digital' ? 'false' : undefined}
+                  className="w-full px-3 py-2 border border-foreground/20 rounded-lg bg-background focus:outline-none focus:ring-2 focus:ring-foreground/20 disabled:opacity-60"
                 >
                   <option value="true">Open — guests may purchase</option>
                   <option value="false">Members only — login required</option>
                 </select>
                 <p className="text-xs text-foreground/50 mt-1">
-                  Separate from visibility. Controls whether a login is required to buy.
+                  {productType === 'digital'
+                    ? 'Digital products are always members-only: they are delivered to the buyer’s account library.'
+                    : 'Separate from visibility. Controls whether a login is required to buy.'}
                 </p>
               </div>
+
+              {productType === 'digital' && (
+                <div>
+                  <label className="block text-sm font-medium mb-2">Download cap per buyer (optional)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    placeholder="Unlimited"
+                    {...register('digital_download_cap')}
+                    className="w-full px-3 py-2 border border-foreground/20 rounded-lg bg-background focus:outline-none focus:ring-2 focus:ring-foreground/20"
+                  />
+                  <p className="text-xs text-foreground/50 mt-1">
+                    Leave blank for unlimited downloads (recommended). A cap counts every download and e-reader send for each buyer.
+                  </p>
+                </div>
+              )}
 
               <div className="pt-4 flex gap-3">
                 <Button

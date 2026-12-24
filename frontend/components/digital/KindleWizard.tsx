@@ -6,7 +6,7 @@ import { X, ChevronLeft, ChevronRight, Send, Loader2, CheckCircle, AlertCircle, 
 import { Button, Input } from '@/components/ui';
 import api, { getErrorMessage } from '@/lib/api';
 import { fetcher } from '@/lib/swr';
-import type { DigitalDownload, KindleDevice } from '@/types';
+import type { KindleDevice, LibraryFileTarget } from '@/types';
 
 // The Kindle guide images should be placed in /public/kindle-guide/
 // When the images don't exist yet, the component shows a styled placeholder.
@@ -158,7 +158,8 @@ type WizardState =
   | 'error';
 
 interface Props {
-  download: DigitalDownload;
+  /** The library file to send (the member must be entitled to its title). */
+  download: LibraryFileTarget;
   onClose: () => void;
 }
 
@@ -172,10 +173,14 @@ export function KindleWizard({ download, onClose }: Props) {
 
   const [state, setState] = useState<WizardState | null>(null);
   const [selectedDeviceId, setSelectedDeviceId] = useState<string | null>(null);
+  const requestIdRef = useRef<string>(
+    typeof crypto !== 'undefined' && 'randomUUID' in crypto
+      ? crypto.randomUUID()
+      : `req-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+  );
   const [kindleEmail, setKindleEmail] = useState('');
   const [deviceName, setDeviceName] = useState('My Kindle');
   const [saveDevice, setSaveDevice] = useState(true);
-  const [format, setFormat] = useState(download.format);
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
 
@@ -267,8 +272,9 @@ export function KindleWizard({ download, onClose }: Props) {
     setState('sending');
     try {
       let body: Record<string, unknown> = {
-        downloadId: download.id,
-        format,
+        fileId: download.fileId,
+        // One id per wizard open: a retry (double-click, flaky network) never emails twice
+        requestId: requestIdRef.current,
       };
 
       if (state === 'step-confirm' && !hasDevices) {
@@ -380,14 +386,7 @@ export function KindleWizard({ download, onClose }: Props) {
 
         <div className="flex items-center gap-3 mb-4">
           <label className="text-sm font-medium">Format:</label>
-          <select
-            value={format}
-            onChange={(e) => setFormat(e.target.value)}
-            className="text-sm px-3 py-1.5 rounded-lg border border-foreground/20 bg-background"
-          >
-            <option value="epub">EPUB (recommended)</option>
-            <option value="pdf">PDF</option>
-          </select>
+          <span className="text-sm font-mono uppercase">{download.format}</span>
         </div>
 
         <div className="flex gap-3 justify-end pt-4 border-t border-border">
@@ -520,30 +519,19 @@ export function KindleWizard({ download, onClose }: Props) {
 
   // ── STEP 4 — CONFIRM & SEND ──────────────────────────────────────────────
   if (state === 'step-confirm') {
-    const remaining = download.maxDownloads - download.downloadCount;
     return (
       <ModalShell onClose={onClose} title="Send to Kindle" step={4} totalSteps={4}>
         <h3 className="font-semibold mb-4">Ready to Send!</h3>
 
         <div className="flex items-center gap-3 mb-4">
           <label className="text-sm font-medium">Format:</label>
-          <select
-            value={format}
-            onChange={(e) => setFormat(e.target.value)}
-            className="text-sm px-3 py-1.5 rounded-lg border border-foreground/20 bg-background"
-          >
-            <option value="epub">EPUB (recommended for Kindle)</option>
-            <option value="pdf">PDF</option>
-          </select>
+          <span className="text-sm font-mono uppercase">{download.format}</span>
         </div>
 
         <div className="bg-foreground/5 rounded-lg p-4 text-sm space-y-1 mb-4">
           <p className="text-foreground/60">We&apos;ll send <strong className="text-foreground">&ldquo;{download.productName}&rdquo;</strong> to:</p>
           <p className="font-mono text-foreground/80">{kindleEmail}</p>
           {saveDevice && <p className="text-foreground/50">({deviceName})</p>}
-          <p className="text-foreground/50 mt-2 text-xs">
-            This counts as 1 of your {remaining} remaining download{remaining !== 1 ? 's' : ''}.
-          </p>
         </div>
 
         <div className="flex gap-3 justify-end pt-4 border-t border-border">

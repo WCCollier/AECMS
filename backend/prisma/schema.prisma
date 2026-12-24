@@ -83,6 +83,7 @@ model User {
   orders                Order[]
   cart_items            CartItem[]
   kindle_devices        KindleDevice[]
+  digital_entitlements  DigitalEntitlement[]
   audit_logs            AuditLog[]
   media_uploads         Media[]       @relation("MediaUploader")
   domain_aliases        DomainAlias[]
@@ -450,6 +451,10 @@ model Product {
   // Shipping
   shipping_override   Int?      // Per-product flat shipping rate in cents; null = use shop tier rates
 
+  // Digital library (FR-021): optional lifetime cap on successful deliveries of this title per member.
+  // null = unlimited (the default — downloads from the member library are unlimited).
+  digital_download_cap Int?
+
   published_at        DateTime?
   created_at          DateTime    @default(now())
   updated_at          DateTime    @updatedAt
@@ -462,6 +467,7 @@ model Product {
   cart_items       CartItem[]
   order_items      OrderItem[]
   digital_files    DigitalProductFile[]
+  entitlements     DigitalEntitlement[]
   versions         ProductVersion[]
 
   @@index([slug])
@@ -529,11 +535,57 @@ model DigitalDownload {
   @@map("digital_downloads")
 }
 
+// FR-021 — permanent member library. One row per (user, title); never expires and has no
+// download-count limit. Replaces the per-order expiring DigitalDownload tokens (table kept).
+model DigitalEntitlement {
+  id             String    @id @default(uuid())
+  user_id        String
+  product_id     String
+  order_id       String?   // first order that granted it
+  source         String    @default("purchase") // purchase | backfill | admin
+  granted_at     DateTime  @default(now())
+  revoked_at     DateTime? // set on refund / staff revoke
+  revoked_reason String?
+  created_at     DateTime  @default(now())
+  updated_at     DateTime  @updatedAt
+
+  user    User    @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  product Product @relation(fields: [product_id], references: [id], onDelete: Cascade)
+
+  @@unique([user_id, product_id])
+  @@index([product_id])
+  @@map("digital_entitlements")
+}
+
+// FR-021 — one row per delivery attempt (any channel), including refusals.
+// No foreign keys on purpose: the log must survive deletion of the user/product it describes.
+model DigitalDownloadLog {
+  id              String   @id @default(uuid())
+  user_id         String
+  product_id      String
+  digital_file_id String?
+  format          String?
+  channel         String   // download | kindle | device_link
+  success         Boolean
+  failure_reason  String?  // rate_limited | cap_reached | not_entitled | too_large | send_failed | ...
+  ip_hash         String?  // sha256 of the client IP (never the raw address)
+  user_agent      String?  // truncated to 255 chars
+  created_at      DateTime @default(now())
+
+  @@index([user_id, product_id, created_at])
+  @@index([created_at])
+  @@map("digital_download_logs")
+}
+
 model KindleDevice {
   id            String    @id @default(uuid())
   user_id       String
   friendly_name String
-  kindle_email  String
+  // FR-021 two-deploy encryption: deploy 1 dual-writes `kindle_email` (plaintext, now nullable)
+  // and `kindle_email_enc` (AES-256-GCM); reads prefer `_enc`. A later deploy stops writing the
+  // plaintext column; dropping it is deferred until after that.
+  kindle_email     String?
+  kindle_email_enc String?
   is_default    Boolean   @default(false)
   last_used_at  DateTime?
   created_at    DateTime  @default(now())
@@ -543,6 +595,80 @@ model KindleDevice {
 
   @@index([user_id])
   @@map("kindle_devices")
+}
+
+/// FR-021: idempotency/retry record for POST /kindle/send. A repeated (user, file, request_id)
+/// returns the stored outcome instead of emailing again. No FKs (like digital_download_logs).
+model KindleSendAttempt {
+  id              String   @id @default(uuid())
+  user_id         String
+  digital_file_id String
+  request_id      String
+  status          String   // 'sending' | 'sent' | 'failed'
+  attempts        Int      @default(1)
+  result          Json?
+  created_at      DateTime @default(now())
+  updated_at      DateTime @updatedAt
+
+  @@unique([user_id, digital_file_id, request_id])
+  @@index([created_at])
+  @@map("kindle_send_attempts")
+}
+
+/// FR-021 Option C: short-lived, single-use "get it on your device" link. Only the SHA-256 of
+/// the token is stored; the raw token is shown once to the signed-in owner who minted it.
+model DigitalDeliveryLink {
+  id              String    @id @default(uuid())
+  user_id         String
+  digital_file_id String
+  token_hash      String    @unique
+  expires_at      DateTime
+  consumed_at     DateTime?
+  superseded_at   DateTime?
+  // FR-021: which reader/method the member picked when minting (validated against the known list).
+  // Null for links minted by older clients — those never produce a confirmation prompt.
+  reader_id       String?
+  created_at      DateTime  @default(now())
+
+  @@index([user_id, digital_file_id])
+  @@index([expires_at])
+  @@map("digital_delivery_links")
+}
+
+// FR-021: one row per CONSUMED device link whose method is not yet verified — the member's answer
+// to "did the file arrive and open?". delivery_link_id is deliberately a plain unique column (no FK):
+// delivery links are purged after ~7 days, the answer history must outlive them.
+model DeviceLinkConfirmation {
+  id               String    @id @default(uuid())
+  delivery_link_id String    @unique
+  user_id          String
+  digital_file_id  String
+  reader_id        String
+  token_hash       String?   @unique // SHA-256 of the emailed confirmation token (null = no email sent)
+  expires_at       DateTime
+  answer           String?   // 'yes' | 'no'; null until answered (set exactly once)
+  answered_at      DateTime?
+  answered_via     String?   // 'in_app' | 'email'
+  email_sent_at    DateTime?
+  created_at       DateTime  @default(now())
+
+  @@index([user_id, answer])
+  @@index([reader_id, created_at])
+  @@map("device_link_confirmations")
+}
+
+// FR-021: SOURCE OF TRUTH for "is the device-link route verified for this reader?".
+// No row, or verified_at = null, means unverified. Confirmations above are the evidence/history.
+model DeviceLinkMethodStatus {
+  reader_id                   String    @id
+  verified_at                 DateTime?
+  verified_by_confirmation_id String?
+  reset_at                    DateTime?
+  reset_by_user_id            String?
+  created_at                  DateTime  @default(now())
+  updated_at                  DateTime  @updatedAt
+
+  @@map("device_link_method_status")
 }
 
 model ProductTag {

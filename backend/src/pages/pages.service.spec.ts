@@ -45,7 +45,7 @@ describe('PagesService', () => {
   });
 
   describe('create — reserved slug validation', () => {
-    const RESERVED = ['shop', 'articles', 'cart', 'checkout', 'account', 'order-confirmation', 'admin', 'auth', 'api'];
+    const RESERVED = ['shop', 'articles', 'cart', 'checkout', 'account', 'order-confirmation', 'admin', 'auth', 'api', 'get', 'confirm-delivery'];
 
     it.each(RESERVED)('throws ConflictException for reserved slug "%s"', async (slug) => {
       await expect(
