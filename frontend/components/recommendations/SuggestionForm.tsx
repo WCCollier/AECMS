@@ -11,29 +11,31 @@ interface Props {
   onClose?: () => void;
 }
 
-/** Suggest a correction for a person in the graph. Rendered only when CAPTCHA is configured. */
+/** Suggest a recommendation pointer: book, author, who recommended it, and where to check. */
 export function SuggestionForm({ nodes, turnstileSiteKey, onClose }: Props) {
-  const people = useMemo(() => nodes.filter((n) => n.type === 'author' || n.type === 'reviewer').sort((a, b) => a.name.localeCompare(b.name)), [nodes]);
-  const [query, setQuery] = useState('');
-  const [nodeId, setNodeId] = useState('');
+  const anchors = useMemo(
+    () => Array.from(new Set(nodes.filter((n) => n.type === 'author' || n.type === 'reviewer').map((n) => n.name))).sort((a, b) => a.localeCompare(b)),
+    [nodes],
+  );
+  const [bookTitle, setBookTitle] = useState('');
+  const [authorName, setAuthorName] = useState('');
+  const [recommendedBy, setRecommendedBy] = useState('');
   const [url, setUrl] = useState('');
-  const [note, setNote] = useState('');
   const [honeypot, setHoneypot] = useState('');
+  const [company, setCompany] = useState('');
   const [token, setToken] = useState('');
   const [state, setState] = useState<'idle' | 'sending' | 'done'>('idle');
   const [error, setError] = useState<string | null>(null);
   const turnstile = useRef<TurnstileInstance>(null);
 
-  if (!turnstileSiteKey || people.length === 0) return null;
-
-  const matches = people.filter((p) => p.name.toLowerCase().includes(query.trim().toLowerCase()));
+  if (!turnstileSiteKey) return null;
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    if (!nodeId) return setError('Choose a person first.');
-    if (!url.trim() && !note.trim()) return setError('Add a link or a note.');
-    if (url.trim() && !/^https:\/\//i.test(url.trim())) return setError('Links must start with https://');
+    if (!bookTitle.trim() || !authorName.trim() || !recommendedBy.trim()) return setError('Please fill in the book title, author and who recommended it.');
+    if (!url.trim()) return setError('Add a reference link.');
+    if (!/^https:\/\//i.test(url.trim())) return setError('Links must start with https://');
     if (!token) return setError('Please complete the verification.');
     setState('sending');
     try {
@@ -41,16 +43,27 @@ export function SuggestionForm({ nodes, turnstileSiteKey, onClose }: Props) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          node_id: nodeId,
-          suggested_url: url.trim() || undefined,
-          note: note.trim() || undefined,
+          book_title: bookTitle.trim(),
+          author_name: authorName.trim(),
+          recommended_by: recommendedBy.trim(),
+          reference_url: url.trim(),
           captchaToken: token,
           website: honeypot,
+          company,
         }),
       });
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
-        throw new Error(typeof body.message === 'string' ? body.message : 'Could not send your suggestion.');
+        const detail = Array.isArray(body.message) ? body.message[0] : body.message;
+        const fallback =
+          res.status === 409
+            ? 'That recommendation has already been suggested or is already in the graph.'
+            : res.status === 429
+              ? 'Too many suggestions from your connection. Please try again later.'
+              : res.status === 400
+                ? 'Please check the link and the fields, then try again.'
+                : 'Could not send your suggestion.';
+        throw new Error(typeof detail === 'string' && detail ? detail : fallback);
       }
       setState('done');
     } catch (err) {
@@ -65,7 +78,7 @@ export function SuggestionForm({ nodes, turnstileSiteKey, onClose }: Props) {
     return (
       <section aria-labelledby="suggest-heading" className="my-8 rounded-xl border border-border bg-surface p-5">
         <h2 id="suggest-heading" className="text-lg font-semibold">Thank you</h2>
-        <p className="text-sm text-text-muted">Your suggestion was received and will be reviewed.</p>
+        <p className="text-sm text-text-muted">Your pointer is queued for automated review against the existing graph. Nothing is published until it has been checked.</p>
         {onClose && <button type="button" onClick={onClose} className="mt-3 rounded-lg border border-border px-4 py-1.5 text-sm hover:border-accent hover:text-accent">Close</button>}
       </section>
     );
@@ -74,29 +87,47 @@ export function SuggestionForm({ nodes, turnstileSiteKey, onClose }: Props) {
   const field = 'w-full rounded-lg border border-border bg-background px-3 py-1.5 text-sm focus:outline-none focus:ring-1 focus:ring-accent/40';
   return (
     <section aria-labelledby="suggest-heading" className="my-8 rounded-xl border border-border bg-surface p-5">
-      <h2 id="suggest-heading" className="text-lg font-semibold">Suggest a correction or addition</h2>
+      <h2 id="suggest-heading" className="text-lg font-semibold">Suggest a recommendation</h2>
+      <p className="mt-1 text-sm text-text-muted">Point us to a book that an author or reviewer in this graph recommends, with a link where we can check.</p>
       <form onSubmit={submit} className="mt-3 space-y-3">
         <div>
-          <label htmlFor="rec-person-search" className="block text-sm font-medium mb-1">Person</label>
-          <input id="rec-person-search" type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search authors and reviewers" className={field} />
-          <select aria-label="Person" value={nodeId} onChange={(e) => setNodeId(e.target.value)} size={Math.min(5, Math.max(2, matches.length))} className={`${field} mt-2`}>
-            {matches.map((p) => (
-              <option key={p.id} value={p.id}>{p.name} ({p.type})</option>
+          <label htmlFor="rec-book-title" className="block text-sm font-medium mb-1">Book title</label>
+          <input id="rec-book-title" type="text" required value={bookTitle} onChange={(e) => setBookTitle(e.target.value)} maxLength={200} className={field} />
+        </div>
+        <div>
+          <label htmlFor="rec-author-name" className="block text-sm font-medium mb-1">Author</label>
+          <input id="rec-author-name" type="text" required value={authorName} onChange={(e) => setAuthorName(e.target.value)} maxLength={150} className={field} />
+        </div>
+        <div>
+          <label htmlFor="rec-recommended-by" className="block text-sm font-medium mb-1">Recommended by</label>
+          <input
+            id="rec-recommended-by"
+            type="text"
+            required
+            list="rec-anchor-names"
+            value={recommendedBy}
+            onChange={(e) => setRecommendedBy(e.target.value)}
+            maxLength={150}
+            placeholder="An author or reviewer already in the graph"
+            autoComplete="off"
+            className={field}
+          />
+          <datalist id="rec-anchor-names">
+            {anchors.map((name) => (
+              <option key={name} value={name} />
             ))}
-          </select>
+          </datalist>
         </div>
         <div>
-          <label htmlFor="rec-url" className="block text-sm font-medium mb-1">Link (optional, https://)</label>
-          <input id="rec-url" type="url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://" maxLength={2048} className={field} />
+          <label htmlFor="rec-url" className="block text-sm font-medium mb-1">Reference link (https://)</label>
+          <input id="rec-url" type="url" required value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://" maxLength={2048} className={field} />
         </div>
-        <div>
-          <label htmlFor="rec-note" className="block text-sm font-medium mb-1">Note (optional)</label>
-          <textarea id="rec-note" value={note} onChange={(e) => setNote(e.target.value)} maxLength={500} rows={3} className={field} />
-        </div>
-        {/* Honeypot: hidden from people, tempting to bots */}
+        {/* Honeypots: hidden from people, tempting to bots */}
         <div aria-hidden="true" style={{ position: 'absolute', left: '-10000px', width: 1, height: 1, overflow: 'hidden' }}>
           <label htmlFor="rec-website">Website</label>
           <input id="rec-website" type="text" name="website" tabIndex={-1} autoComplete="off" value={honeypot} onChange={(e) => setHoneypot(e.target.value)} />
+          <label htmlFor="rec-company">Company</label>
+          <input id="rec-company" type="text" name="company" tabIndex={-1} autoComplete="off" value={company} onChange={(e) => setCompany(e.target.value)} />
         </div>
         <Turnstile
           ref={turnstile}
@@ -106,7 +137,7 @@ export function SuggestionForm({ nodes, turnstileSiteKey, onClose }: Props) {
           onExpire={() => setToken('')}
         />
         {error && <p role="alert" className="text-sm text-red-500">{error}</p>}
-        <p className="text-xs text-text-muted">We store your suggestion and a hashed IP for spam control.</p>
+        <p className="text-xs text-text-muted">We store your suggestion and a hashed IP for spam control. Links are checked against the existing graph, never fetched blindly.</p>
         <button type="submit" disabled={state === 'sending'} className="rounded-lg bg-accent px-4 py-1.5 text-sm text-white hover:bg-accent/90 disabled:opacity-50">
           {state === 'sending' ? 'Sending…' : 'Send suggestion'}
         </button>

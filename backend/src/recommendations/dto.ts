@@ -1,19 +1,27 @@
-import { IsIn, IsOptional, IsString, MaxLength } from 'class-validator';
+import { IsIn, IsInt, IsNotEmpty, IsOptional, IsString, MaxLength, Min } from 'class-validator';
 
+/** Pointer-only: a book, who recommended it, and where to check. No free text. */
 export class CreateSuggestionDto {
   @IsString()
-  @MaxLength(100)
-  node_id: string;
+  @IsNotEmpty()
+  @MaxLength(200)
+  book_title: string;
 
-  @IsOptional()
   @IsString()
+  @IsNotEmpty()
+  @MaxLength(150)
+  author_name: string;
+
+  /** An existing reviewer or author in the graph. */
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(150)
+  recommended_by: string;
+
+  @IsString()
+  @IsNotEmpty()
   @MaxLength(2048)
-  suggested_url?: string;
-
-  @IsOptional()
-  @IsString()
-  @MaxLength(500)
-  note?: string;
+  reference_url: string;
 
   @IsOptional()
   @IsString()
@@ -32,9 +40,27 @@ export class CreateSuggestionDto {
   company?: string;
 }
 
-export const SUGGESTION_STATUSES = ['new', 'reviewed', 'applied', 'dismissed'] as const;
+export const SUGGESTION_STATUSES = ['pending', 'accepted', 'rejected', 'deferred'] as const;
+/** Statuses written before the pipeline existed; still listed and editable. */
+export const LEGACY_SUGGESTION_STATUSES = ['new', 'reviewed', 'applied', 'dismissed'] as const;
+export const ALL_SUGGESTION_STATUSES: readonly string[] = [...SUGGESTION_STATUSES, ...LEGACY_SUGGESTION_STATUSES];
 
 export class UpdateSuggestionDto {
-  @IsIn(SUGGESTION_STATUSES as unknown as string[])
-  status: (typeof SUGGESTION_STATUSES)[number];
+  @IsIn(ALL_SUGGESTION_STATUSES as string[])
+  status: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(300)
+  triage_reason?: string;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  applied_in_wave?: number;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  resulting_edge_id?: string;
 }

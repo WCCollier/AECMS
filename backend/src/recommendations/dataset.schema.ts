@@ -150,7 +150,64 @@ export function computeStats(d: Dataset): DatasetStats {
   return { nodes: d.nodes.length, edges: d.edges.length, authors: count('author'), reviewers: count('reviewer'), books: count('book') };
 }
 
-export interface DatasetDiff {
+export interface ReachabilityReport {
+  unreachable_node_ids: string[];
+  unreachable_count: number;
+  new_seed_ids: string[];
+  removed_seed_ids: string[];
+  warnings: string[];
+}
+
+const isAuthorship = (e: DatasetEdge) => e.edge_type === 'authorship' || e.relation === 'co-publishes';
+
+/**
+ * Seed-reachability invariant. BFS from `next.seeds`; authorship edges are walked both ways
+ * (a recommended book leads back to its author), every other edge only from -> to.
+ * Nodes the walk never reaches are orphans; seeds absent from the live dataset are new roots
+ * the owner must consciously accept.
+ */
+export function analyzeReachability(next: Dataset, current: Dataset | null): ReachabilityReport {
+  const out = new Map<string, string[]>();
+  const link = (a: string, b: string) => {
+    const l = out.get(a);
+    if (l) l.push(b);
+    else out.set(a, [b]);
+  };
+  for (const e of next.edges) {
+    link(e.from, e.to);
+    if (isAuthorship(e)) link(e.to, e.from);
+  }
+  const seen = new Set<string>();
+  const queue: string[] = [];
+  for (const s of next.seeds) {
+    if (!seen.has(s)) {
+      seen.add(s);
+      queue.push(s);
+    }
+  }
+  for (let i = 0; i < queue.length; i++) {
+    for (const n of out.get(queue[i]) ?? []) {
+      if (!seen.has(n)) {
+        seen.add(n);
+        queue.push(n);
+      }
+    }
+  }
+  const unreachable_node_ids = next.nodes.map((n) => n.id).filter((id) => !seen.has(id)).sort();
+  const curSeeds = new Set(current?.seeds ?? []);
+  const nextSeeds = new Set(next.seeds);
+  const new_seed_ids = current ? [...nextSeeds].filter((s) => !curSeeds.has(s)).sort() : [];
+  const removed_seed_ids = current ? [...curSeeds].filter((s) => !nextSeeds.has(s)).sort() : [];
+
+  const warnings: string[] = [];
+  if (new_seed_ids.length) warnings.push(`New seed(s) not in the live dataset: ${new_seed_ids.join(', ')}`);
+  if (unreachable_node_ids.length) {
+    warnings.push(`${unreachable_node_ids.length} node(s) are not reachable from any seed: ${unreachable_node_ids.join(', ')}`);
+  }
+  return { unreachable_node_ids, unreachable_count: unreachable_node_ids.length, new_seed_ids, removed_seed_ids, warnings };
+}
+
+export interface DatasetDiff extends ReachabilityReport {
   node_delta: number;
   edge_delta: number;
   nodes_added: number;
@@ -166,5 +223,6 @@ export function diffDatasets(next: Dataset, current: Dataset | null): DatasetDif
     edge_delta: next.edges.length - (current?.edges.length ?? 0),
     nodes_added: [...nxt].filter((id) => !cur.has(id)).length,
     nodes_removed: [...cur].filter((id) => !nxt.has(id)).length,
+    ...analyzeReachability(next, current),
   };
 }

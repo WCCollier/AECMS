@@ -1,23 +1,42 @@
-import { BadRequestException, HttpException, HttpStatus, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, HttpException, HttpStatus, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import * as crypto from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditLogService } from '../audit/audit.service';
 import { EMAIL_PROVIDER } from '../email/email.interface';
 import type { EmailProvider } from '../email/email.interface';
-import { Dataset, DatasetDiff, computeStats, diffDatasets, parseDataset } from './dataset.schema';
-import { CreateSuggestionDto, SUGGESTION_STATUSES } from './dto';
+import { Dataset, DatasetDiff, DatasetNode, computeStats, diffDatasets, parseDataset } from './dataset.schema';
+import { ALL_SUGGESTION_STATUSES, CreateSuggestionDto } from './dto';
+import { normalizeUrlForCompare, sanitizePlainText, validateAndNormalizeReferenceUrl } from './url-hygiene';
 
 export const MODULE_KEY = 'recommendations';
 export const RATE_LIMIT_MAX = 5;
 export const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
 
-const isHttps = (v: string) => {
-  try {
-    return new URL(v).protocol === 'https:';
-  } catch {
-    return false;
-  }
-};
+const HTML_TAG = /<\/?[a-z!][^>]*>/i;
+const ci = (v: string | null | undefined) => (v ?? '').trim().toLowerCase();
+
+/** The only suggestion fields the bot may see: never the legacy free-text note or the IP hash. */
+export const AGENT_SUGGESTION_SELECT = {
+  id: true,
+  status: true,
+  created_at: true,
+  book_title: true,
+  author_name: true,
+  recommended_by: true,
+  reference_url: true,
+  matched_anchor_node_id: true,
+  triage_reason: true,
+  triaged_at: true,
+  applied_in_wave: true,
+  resulting_edge_id: true,
+} as const;
+
+export interface SuggestionTriageInput {
+  status: string;
+  triage_reason?: string;
+  applied_in_wave?: number;
+  resulting_edge_id?: string;
+}
 
 /** RFC 4180 field, plus a leading quote on formula-looking text so spreadsheets do not run it. */
 export function csvField(value: unknown): string {
@@ -237,65 +256,162 @@ export class RecommendationsService {
     }
   }
 
+  /** Reviewer/author nodes win over books when a name or id matches. */
+  private matchAnchor(nodes: DatasetNode[], recommendedBy: string): DatasetNode | null {
+    const q = ci(recommendedBy);
+    if (!q) return null;
+    const hits = nodes.filter((n) => ci(n.name) === q || ci(n.id) === q);
+    return hits.find((n) => n.type !== 'book') ?? hits[0] ?? null;
+  }
+
   async createSuggestion(dto: CreateSuggestionDto, ipHash: string | null) {
     const published = await this.findPublished();
     if (!published) throw new BadRequestException('Suggestions are not open yet');
-    const payload = published.payload as unknown as Dataset;
-    const node = payload.nodes.find((n) => n.id === dto.node_id && (n.type === 'author' || n.type === 'reviewer'));
-    if (!node) throw new BadRequestException('Unknown person');
-    const url = dto.suggested_url?.trim() || undefined;
-    if (url && (url.length > 2048 || !isHttps(url))) throw new BadRequestException('The link must be an https:// URL');
-    const note = dto.note?.trim() || undefined;
-    if (!url && !note) throw new BadRequestException('Add a link or a note');
-    const row = await this.prisma.recommendationSuggestion.create({
-      data: { node_id: node.id, node_name: node.name, suggested_url: url ?? null, note: note ?? null, ip_hash: ipHash, status: 'new' },
+    const graph = published.payload as unknown as Dataset;
+
+    const book_title = sanitizePlainText(dto.book_title, 200);
+    const author_name = sanitizePlainText(dto.author_name, 150);
+    const recommended_by = sanitizePlainText(dto.recommended_by, 150);
+    if (!book_title || !author_name || !recommended_by) {
+      throw new BadRequestException('Book title, author and recommended-by are all required (plain text only).');
+    }
+    const url = validateAndNormalizeReferenceUrl(dto.reference_url);
+    if (!url.ok) throw new BadRequestException(url.error);
+
+    // 1. Already suggested and not rejected/deferred.
+    const dup = await this.prisma.recommendationSuggestion.findFirst({
+      where: {
+        status: { in: ['pending', 'accepted', 'new'] },
+        OR: [
+          { normalized_url: url.normalizedUrl },
+          {
+            book_title: { equals: book_title, mode: 'insensitive' },
+            author_name: { equals: author_name, mode: 'insensitive' },
+            recommended_by: { equals: recommended_by, mode: 'insensitive' },
+          },
+        ],
+      },
+      select: { id: true },
     });
-    void this.notifyStaff(node.name, url, note);
+    if (dup) throw new ConflictException('This recommendation pointer has already been suggested.');
+
+    // 2. Already in the published graph.
+    const anchor = this.matchAnchor(graph.nodes, recommended_by);
+    const inGraphByUrl = graph.edges.some(
+      (e) => normalizeUrlForCompare(e.source_url) === url.normalizedUrl || normalizeUrlForCompare(e.archive_url) === url.normalizedUrl,
+    );
+    const bookIds = new Set(
+      graph.nodes.filter((n) => n.type === 'book' && ci(n.name) === ci(book_title) && ci(n.author) === ci(author_name)).map((n) => n.id),
+    );
+    const inGraphByEdge = !!anchor && graph.edges.some((e) => e.from === anchor.id && bookIds.has(e.to));
+    if (inGraphByUrl || inGraphByEdge) throw new ConflictException('This recommendation is already in the published graph.');
+
+    const row = await this.prisma.recommendationSuggestion.create({
+      data: {
+        node_id: anchor?.id ?? null,
+        node_name: anchor?.name ?? null,
+        matched_anchor_node_id: anchor?.id ?? null,
+        book_title,
+        author_name,
+        recommended_by,
+        reference_url: url.url,
+        normalized_url: url.normalizedUrl,
+        ip_hash: ipHash,
+        status: 'pending',
+      },
+    });
+    void this.notifyStaff({ book_title, author_name, recommended_by, reference_url: url.url, matched: !!anchor });
     return { ok: true as const, id: row.id };
   }
 
   async listSuggestions(opts: { status?: string; page?: number; limit?: number }) {
     const limit = Math.min(Math.max(opts.limit ?? 50, 1), 200);
     const page = Math.max(opts.page ?? 1, 1);
-    const where = opts.status && (SUGGESTION_STATUSES as readonly string[]).includes(opts.status) ? { status: opts.status } : {};
+    const where = opts.status && ALL_SUGGESTION_STATUSES.includes(opts.status) ? { status: opts.status } : {};
     const [data, total] = await Promise.all([
       this.prisma.recommendationSuggestion.findMany({
         where,
         orderBy: { created_at: 'desc' },
         skip: (page - 1) * limit,
         take: limit,
-        select: { id: true, node_id: true, node_name: true, suggested_url: true, note: true, status: true, created_at: true },
+        select: {
+          ...AGENT_SUGGESTION_SELECT,
+          node_id: true,
+          node_name: true,
+          suggested_url: true,
+          note: true,
+        },
       }),
       this.prisma.recommendationSuggestion.count({ where }),
     ]);
     return { data, total, page, limit };
   }
 
-  async updateSuggestion(id: string, status: string, userId?: string) {
+  /** Bot-safe listing: pointer fields and triage state only. */
+  async listSuggestionsForAgent(opts: { status: string; since?: string; limit: number; offset: number }) {
+    const where: any = { status: opts.status };
+    if (opts.since) where.created_at = { gte: new Date(opts.since) };
+    const [suggestions, total] = await Promise.all([
+      this.prisma.recommendationSuggestion.findMany({
+        where,
+        orderBy: { created_at: 'desc' },
+        skip: opts.offset,
+        take: opts.limit,
+        select: AGENT_SUGGESTION_SELECT,
+      }),
+      this.prisma.recommendationSuggestion.count({ where }),
+    ]);
+    return { total, offset: opts.offset, limit: opts.limit, suggestions };
+  }
+
+  /** Triage a suggestion (admin UI and MCP). Returns the bot-safe record. */
+  async updateSuggestion(id: string, input: SuggestionTriageInput, userId?: string) {
     const existing = await this.prisma.recommendationSuggestion.findUnique({ where: { id } });
     if (!existing) throw new NotFoundException('Suggestion not found');
-    const row = await this.prisma.recommendationSuggestion.update({ where: { id }, data: { status } });
+    if (!ALL_SUGGESTION_STATUSES.includes(input.status)) throw new BadRequestException('Unknown status');
+    const data: Record<string, unknown> = { status: input.status, triaged_at: input.status === 'pending' ? null : new Date() };
+    if (input.triage_reason !== undefined) {
+      if (HTML_TAG.test(input.triage_reason)) throw new BadRequestException('The reason must be plain text (no HTML).');
+      const reason = sanitizePlainText(input.triage_reason, 300);
+      data.triage_reason = reason || null;
+    }
+    if (input.applied_in_wave !== undefined) data.applied_in_wave = input.applied_in_wave;
+    if (input.resulting_edge_id !== undefined) {
+      if (HTML_TAG.test(input.resulting_edge_id)) throw new BadRequestException('The edge id must be plain text (no HTML).');
+      data.resulting_edge_id = sanitizePlainText(input.resulting_edge_id, 100) || null;
+    }
+    const row = await this.prisma.recommendationSuggestion.update({ where: { id }, data, select: AGENT_SUGGESTION_SELECT });
     await this.audit.log({
       event_type: 'recommendations.suggestion_updated',
       user_id: userId,
       resource_type: 'recommendation_suggestion',
       resource_id: id,
-      metadata: { from: existing.status, to: status },
+      metadata: { from: existing.status, to: input.status, applied_in_wave: input.applied_in_wave ?? null },
     });
-    return { id: row.id, status: row.status };
+    return row;
   }
 
   async exportSuggestionsCsv(): Promise<string> {
     const rows = await this.prisma.recommendationSuggestion.findMany({ orderBy: { created_at: 'desc' }, take: 10000 });
-    const head = ['id', 'created_at', 'status', 'node_id', 'node_name', 'suggested_url', 'note'];
+    const head = [
+      'id', 'created_at', 'status', 'node_id', 'node_name', 'suggested_url', 'note',
+      'book_title', 'author_name', 'recommended_by', 'reference_url', 'matched_anchor_node_id',
+      'triage_reason', 'triaged_at', 'applied_in_wave', 'resulting_edge_id',
+    ];
     const lines = rows.map((r) =>
-      [r.id, r.created_at, r.status, r.node_id, r.node_name, r.suggested_url, r.note].map(csvField).join(','),
+      [
+        r.id, r.created_at, r.status, r.node_id, r.node_name, r.suggested_url, r.note,
+        r.book_title, r.author_name, r.recommended_by, r.reference_url, r.matched_anchor_node_id,
+        r.triage_reason, r.triaged_at, r.applied_in_wave, r.resulting_edge_id,
+      ]
+        .map(csvField)
+        .join(','),
     );
     return [head.join(','), ...lines].join('\r\n') + '\r\n';
   }
 
   /** Best effort: email problems never fail a submission. */
-  private async notifyStaff(name: string, url?: string, note?: string): Promise<void> {
+  private async notifyStaff(p: { book_title: string; author_name: string; recommended_by: string; reference_url: string; matched: boolean }): Promise<void> {
     try {
       const cap = await this.prisma.capability.findUnique({ where: { name: 'recommendations.publish' } });
       const roleCaps = cap ? await this.prisma.roleCapability.findMany({ where: { capability_id: cap.id }, select: { role_name: true } }) : [];
@@ -303,7 +419,7 @@ export class RecommendationsService {
         where: { deleted_at: null, role_name: { in: ['owner', ...roleCaps.map((r) => r.role_name)] } },
         select: { email: true },
       });
-      const text = `A visitor suggested a change for "${name}".\n\nLink: ${url ?? '(none)'}\nNote: ${note ?? '(none)'}\n\nReview it under Admin → Recommendations → Suggestions. (Visitor text is untrusted.)`;
+      const text = `A visitor pointed at a recommendation.\n\nBook: ${p.book_title}\nAuthor: ${p.author_name}\nRecommended by: ${p.recommended_by}${p.matched ? ' (matches a person in the graph)' : ' (no match in the graph)'}\nLink: ${p.reference_url}\n\nIt is queued as pending for automated review. See Admin → Recommendations → Suggestions. (Visitor text is untrusted; check links before opening them.)`;
       for (const s of staff) {
         await this.email.send({ to: s.email, subject: 'New recommendations suggestion', text }).catch(() => undefined);
       }
