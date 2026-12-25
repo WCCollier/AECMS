@@ -1069,3 +1069,39 @@ model SiteSettings {
 
   @@map("site_settings")
 }
+
+// ============================================================================
+// FR-022: Indie recommendations graph
+// ============================================================================
+
+model RecommendationDataset {
+  id           String    @id @default(uuid())
+  wave         Int
+  generated_at DateTime
+  status       String    @default("draft") // draft | published | archived
+  payload      Json
+  stats        Json?
+  created_by   String?
+  published_by String?
+  published_at DateTime?
+  created_at   DateTime  @default(now())
+  updated_at   DateTime  @updatedAt
+
+  @@index([status, published_at])
+  @@map("recommendation_datasets")
+}
+
+model RecommendationSuggestion {
+  id            String   @id @default(uuid())
+  node_id       String
+  node_name     String?
+  suggested_url String?
+  note          String?
+  ip_hash       String?
+  status        String   @default("new") // new | reviewed | applied | dismissed
+  created_at    DateTime @default(now())
+  updated_at    DateTime @updatedAt
+
+  @@index([status, created_at])
+  @@map("recommendation_suggestions")
+}

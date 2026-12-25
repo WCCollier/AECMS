@@ -25,3 +25,11 @@ describe('Users panel and two-factor management', () => {
     expect(canOpen('/admin/users', ['article.create'])).toBe(false);
   });
 });
+
+describe('Recommendations panel', () => {
+  it('opens only with recommendations.publish', () => {
+    expect(canOpen('/admin/recommendations', ['recommendations.publish'])).toBe(true);
+    expect(canOpen('/admin/recommendations', ['recommendations.submit'])).toBe(false);
+    expect(canOpen('/admin/recommendations', ['article.create'])).toBe(false);
+  });
+});
