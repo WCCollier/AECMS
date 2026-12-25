@@ -5,6 +5,7 @@ import { useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { Button, PasswordInput, Card, CardHeader, CardTitle, CardDescription, CardContent, CardFooter } from '@/components/ui';
 import { api } from '@/lib/api';
+import { PASSWORD_HINT, validatePassword } from '@/lib/passwordRules';
 
 export function ResetPasswordClient() {
   const searchParams = useSearchParams();
@@ -30,8 +31,9 @@ export function ResetPasswordClient() {
       return;
     }
 
-    if (newPassword.length < 8) {
-      setError('Password must be at least 8 characters.');
+    const passwordError = validatePassword(newPassword);
+    if (passwordError) {
+      setError(passwordError);
       return;
     }
 
@@ -121,7 +123,7 @@ export function ResetPasswordClient() {
                 autoComplete="new-password"
               />
 
-              <p className="text-xs text-foreground/50">Password must be at least 8 characters.</p>
+              <p className="text-xs text-foreground/50">{PASSWORD_HINT}</p>
             </CardContent>
 
             <CardFooter className="flex flex-col gap-4">
