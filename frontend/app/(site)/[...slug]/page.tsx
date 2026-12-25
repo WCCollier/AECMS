@@ -5,6 +5,7 @@ import { JsonLd } from '@/components/JsonLd';
 import { getSeoSettings, buildPageMetadata } from '@/lib/seoMeta';
 import { buildBreadcrumbSchema } from '@/lib/jsonld';
 import { isKnownNotFound, rememberNotFound } from '@/lib/notFoundCache';
+import { getModule } from '@/lib/modules';
 import type { Page } from '@/types';
 
 // Stays dynamic on purpose: the path/slug is unbounded, and full-route ISR would store one
@@ -44,7 +45,10 @@ export default async function DynamicPage({ params }: { params: Promise<{ slug: 
     notFound();
   }
 
-  const slugPath = (slug ?? []).join('/');
+  // Module-backed pages: the module renders the body; the page row still owns route, visibility and SEO.
+  const moduleKey = (page as any).module_key as string | null | undefined;
+  const pageModule = getModule(moduleKey);
+  if (moduleKey && !pageModule) notFound(); // a module this build does not ship: never render an empty body
 
   return (
     <>
@@ -52,7 +56,7 @@ export default async function DynamicPage({ params }: { params: Promise<{ slug: 
         { name: seo.site_name || 'Home', url: seo.canonical_domain },
         { name: (page as any).title },
       ])} />
-      <PageRenderer page={page} />
+      {pageModule ? <pageModule.Component page={page} /> : <PageRenderer page={page} />}
     </>
   );
 }

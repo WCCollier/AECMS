@@ -123,3 +123,27 @@ describe('recommendation tools', () => {
     expect(body.suggestions).toHaveLength(1);
   });
 });
+
+describe('update_page_draft and module-backed pages', () => {
+  const build = (page: any) => {
+    const update = jest.fn();
+    const server: any = buildBackstageServer(
+      { id: 'u', session_type: 'backstage', agent_token_id: 't', agent_caps: ['page.edit'] },
+      {
+        config: { get: () => 'http://x' },
+        audit: { log: jest.fn() },
+        caps: { can: jest.fn().mockResolvedValue(true), canAny: jest.fn().mockResolvedValue(true) },
+        pages: { findById: jest.fn().mockResolvedValue(page), update },
+      } as any,
+    );
+    return { server, update };
+  };
+
+  it('refuses a module-backed page and writes nothing', async () => {
+    const { server, update } = build({ id: 'p', status: 'draft', content: '{}', module_key: 'recommendations' });
+    const res = await server._registeredTools['update_page_draft'].handler({ id: '00000000-0000-4000-8000-000000000000', title: 'x' }, {});
+    expect(res.isError).toBe(true);
+    expect(res.content[0].text).toMatch(/managed by the "recommendations" module/);
+    expect(update).not.toHaveBeenCalled();
+  });
+});

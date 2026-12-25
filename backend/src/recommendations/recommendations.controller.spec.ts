@@ -1,4 +1,4 @@
-import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { RecommendationsController } from './recommendations.controller';
 import { PUBLIC_CACHE_KEY } from '../common/public-cache.interceptor';
 import { PublicSettingsController, SettingsController } from '../settings/settings.controller';
@@ -9,6 +9,8 @@ const caps = (ctrl: any, method: string): string[] => Reflect.getMetadata('capab
 function make() {
   const service: any = {
     getPublicGraph: jest.fn().mockResolvedValue({ published: false, dataset: null }),
+    assertBackingPageAccess: jest.fn().mockResolvedValue({ page: {}, cacheable: true }),
+    getBackingPage: jest.fn().mockResolvedValue({ id: 'p1', path: '/recommendations' }),
     enforceRateLimit: jest.fn(),
     createSuggestion: jest.fn().mockResolvedValue({ ok: true }),
     createDraft: jest.fn().mockResolvedValue({ id: 'd' }),
@@ -16,26 +18,27 @@ function make() {
     exportSuggestionsCsv: jest.fn().mockResolvedValue('a,b\r\n'),
   };
   const captcha: any = { verifyRequired: jest.fn().mockResolvedValue(undefined) };
-  return { ctrl: new RecommendationsController(service, captcha), service, captcha };
+  const capabilities: any = { canAny: jest.fn().mockResolvedValue(false) };
+  return { ctrl: new RecommendationsController(service, captcha, capabilities), service, captcha, capabilities };
 }
 
 describe('RecommendationsController', () => {
   it('caches the public graph for 60s', () => {
     expect(Reflect.getMetadata(PUBLIC_CACHE_KEY, RecommendationsController.prototype.graph)).toBe(60);
-    for (const m of ['list', 'upload', 'publish', 'remove', 'suggestions', 'exportCsv', 'updateSuggestion', 'suggest']) {
+    for (const m of ['pageInfo', 'list', 'upload', 'publish', 'remove', 'suggestions', 'exportCsv', 'updateSuggestion', 'suggest']) {
       expect(Reflect.getMetadata(PUBLIC_CACHE_KEY, (RecommendationsController.prototype as any)[m])).toBeUndefined();
     }
   });
 
   it('gates every admin route on recommendations.publish', () => {
-    for (const m of ['list', 'upload', 'publish', 'remove', 'suggestions', 'exportCsv', 'updateSuggestion']) {
+    for (const m of ['pageInfo', 'list', 'upload', 'publish', 'remove', 'suggestions', 'exportCsv', 'updateSuggestion']) {
       expect(caps(RecommendationsController, m)).toContain('recommendations.publish');
     }
     expect(caps(RecommendationsController, 'suggest')).not.toContain('recommendations.publish');
   });
 
   it('answers the empty state with a normal response', async () => {
-    expect(await make().ctrl.graph()).toEqual({ published: false, dataset: null });
+    expect(await make().ctrl.graph(undefined, { setHeader: jest.fn() })).toEqual({ published: false, dataset: null });
   });
 
   it('silently accepts honeypot submissions without storing', async () => {
@@ -82,6 +85,46 @@ describe('RecommendationsController', () => {
     const { ctrl, service } = make();
     await ctrl.publish('d', { user: { id: 'u1' } });
     expect(service.publish).toHaveBeenCalledWith('d', 'u1');
+  });
+});
+
+describe('RecommendationsController — backing page gate', () => {
+  it('refuses the graph and suggestions with 404 when the page gate says so', async () => {
+    const { ctrl, service, captcha } = make();
+    service.assertBackingPageAccess.mockRejectedValue(new NotFoundException());
+    await expect(ctrl.graph(undefined, { setHeader: jest.fn() })).rejects.toThrow(NotFoundException);
+    expect(service.getPublicGraph).not.toHaveBeenCalled();
+    await expect(ctrl.suggest({ node_id: 'a' } as any, { headers: {} })).rejects.toThrow(NotFoundException);
+    expect(captcha.verifyRequired).not.toHaveBeenCalled();
+    expect(service.createSuggestion).not.toHaveBeenCalled();
+  });
+
+  it('public + anonymous: shared-cacheable headers', async () => {
+    const { ctrl, service } = make();
+    const res = { setHeader: jest.fn() };
+    await ctrl.graph(undefined, res);
+    expect(service.assertBackingPageAccess).toHaveBeenCalledWith(undefined, false);
+    expect(res.setHeader).toHaveBeenCalledWith('Cache-Control', 'public, max-age=60, s-maxage=60');
+  });
+
+  it('non-cacheable (members/admin pages, or any signed-in caller): private, no-store, admin flag from page capabilities', async () => {
+    const { ctrl, service, capabilities } = make();
+    service.assertBackingPageAccess.mockResolvedValue({ page: {}, cacheable: false });
+    capabilities.canAny.mockResolvedValue(true);
+    const res = { setHeader: jest.fn() };
+    await ctrl.graph({ id: 'u1' }, res);
+    expect(service.assertBackingPageAccess).toHaveBeenCalledWith({ id: 'u1' }, true);
+    expect(res.setHeader).toHaveBeenCalledWith('Cache-Control', 'private, no-store');
+  });
+
+  it('suggest passes the request user through the gate', async () => {
+    const { ctrl, service } = make();
+    await ctrl.suggest({ node_id: 'a', note: 'x', captchaToken: 't' } as any, { headers: {}, user: { id: 'u1' } });
+    expect(service.assertBackingPageAccess).toHaveBeenCalledWith({ id: 'u1' }, false);
+  });
+
+  it('exposes the backing page to admins', async () => {
+    expect(await make().ctrl.pageInfo()).toEqual({ id: 'p1', path: '/recommendations' });
   });
 });
 

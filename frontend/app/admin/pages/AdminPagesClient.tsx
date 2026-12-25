@@ -8,6 +8,7 @@ import adminApi from '@/lib/adminApi';
 import { Button, Card, CardContent, Input } from '@/components/ui';
 import { Plus, Search, Edit, Trash2, LayoutTemplate, Eye, ExternalLink } from 'lucide-react';
 import { LAYOUT_LABELS } from '@/lib/pageContent';
+import { pagePaths } from '@/lib/publicContent';
 import type { Page, PaginatedResponse } from '@/types';
 
 export function AdminPagesClient() {
@@ -23,6 +24,11 @@ export function AdminPagesClient() {
     `/pages?${params.toString()}`,
     adminFetcher,
   );
+
+  // Every page (the table above is paginated), so nested pages can show their real URL path.
+  const { data: allData } = useSWR<PaginatedResponse<Page>>('/pages?limit=100', adminFetcher);
+  const paths = pagePaths(allData?.data ?? []);
+  const pathOf = (p: Page) => paths.get(p.id) ?? (p.parent_id ? `/…/${p.slug}` : `/${p.slug}`);
 
   const pages = data?.data ?? [];
   const totalPages = data?.meta?.total_pages ?? 0;
@@ -99,8 +105,18 @@ export function AdminPagesClient() {
                 <tbody className="divide-y divide-foreground/10">
                   {pages.map((p) => (
                     <tr key={p.id} className="hover:bg-foreground/5">
-                      <td className="px-6 py-4 font-medium">{p.title}</td>
-                      <td className="px-6 py-4 text-foreground/60 font-mono text-sm">/{p.slug}</td>
+                      <td className="px-6 py-4 font-medium">
+                        {p.title}
+                        {p.module_key && (
+                          <span
+                            className="ml-2 align-middle text-xs px-2 py-0.5 rounded-full bg-accent/15 text-accent font-medium"
+                            title={`Body rendered by the ${p.module_key} module`}
+                          >
+                            Module
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-6 py-4 text-foreground/60 font-mono text-sm">{pathOf(p)}</td>
                       <td className="px-6 py-4 text-foreground/60 text-sm">{getLayout(p)}</td>
                       <td className="px-6 py-4">
                         <span className={`text-xs px-2 py-1 rounded-full ${
@@ -116,7 +132,7 @@ export function AdminPagesClient() {
                         <div className="flex items-center justify-end gap-2">
                           {p.status === 'published' ? (
                             <a
-                              href={`/${p.slug}`}
+                              href={pathOf(p)}
                               target="_blank"
                               rel="noopener noreferrer"
                               title="Open live page"
@@ -140,7 +156,7 @@ export function AdminPagesClient() {
                           <Link href={`/admin/pages/${p.id}/edit`}>
                             <Button variant="ghost" size="sm"><Edit className="w-4 h-4" /></Button>
                           </Link>
-                          {p.admin_can_delete !== false && p.slug !== '_home_' && (
+                          {p.admin_can_delete !== false && p.slug !== '_home_' && !p.module_key && (
                             <Button
                               variant="ghost"
                               size="sm"

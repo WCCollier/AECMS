@@ -7,6 +7,7 @@ import type { EmailProvider } from '../email/email.interface';
 import { Dataset, DatasetDiff, computeStats, diffDatasets, parseDataset } from './dataset.schema';
 import { CreateSuggestionDto, SUGGESTION_STATUSES } from './dto';
 
+export const MODULE_KEY = 'recommendations';
 export const RATE_LIMIT_MAX = 5;
 export const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
 
@@ -35,6 +36,50 @@ export class RecommendationsService {
     private audit: AuditLogService,
     @Inject(EMAIL_PROVIDER) private email: EmailProvider,
   ) {}
+
+  // ── Backing CMS page (single-switch visibility gate) ─────────────────────
+
+  /** The CMS Page that mounts this module, with its full nested public path; null when none. */
+  async getBackingPage() {
+    const page = await this.prisma.page.findFirst({
+      where: { module_key: MODULE_KEY, deleted_at: null },
+      select: { id: true, slug: true, title: true, status: true, visibility: true, parent_id: true },
+    });
+    if (!page) return null;
+    const segments = [page.slug];
+    let parentId = page.parent_id;
+    for (let depth = 0; parentId && depth < 5; depth++) {
+      const parent = await this.prisma.page.findUnique({ where: { id: parentId }, select: { slug: true, parent_id: true } });
+      if (!parent) break;
+      segments.unshift(parent.slug);
+      parentId = parent.parent_id;
+    }
+    return {
+      id: page.id,
+      path: '/' + segments.join('/'),
+      slug: page.slug,
+      title: page.title,
+      status: page.status,
+      visibility: page.visibility,
+    };
+  }
+
+  /**
+   * The module is exactly as visible as its CMS page: unpublished or missing => 404;
+   * public => anyone; logged_in_only => any signed-in user; admin_only => page managers only.
+   * Denied callers get 404 (not 403) so a hidden module is indistinguishable from an absent one.
+   * `cacheable` is true only when the answer is identical for every anonymous caller.
+   */
+  async assertBackingPageAccess(user: { id?: string } | undefined | null, isAdmin: boolean) {
+    const page = await this.getBackingPage();
+    if (!page || page.status !== 'published') throw new NotFoundException('Not found');
+    const allowed =
+      page.visibility === 'public' ||
+      (page.visibility === 'logged_in_only' && !!user?.id) ||
+      (page.visibility === 'admin_only' && isAdmin);
+    if (!allowed) throw new NotFoundException('Not found');
+    return { page, cacheable: page.visibility === 'public' && !user?.id };
+  }
 
   // ── Public read ───────────────────────────────────────────────────────────
 

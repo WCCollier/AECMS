@@ -244,6 +244,30 @@ async function main() {
   }
   console.log(`[seed-minimal] ✓ ${defaultSettings.length} default settings upserted`);
 
+  // Module-backed page (FR-022): the recommendations module mounts through a normal CMS Page.
+  // Idempotent; never clobbers a page an owner already made at /recommendations.
+  if (await prisma.page.findFirst({ where: { module_key: 'recommendations', deleted_at: null } })) {
+    console.log('[seed-minimal] ✓ recommendations module page already present');
+  } else if (await prisma.page.findFirst({ where: { parent_id: null, slug: 'recommendations', deleted_at: null } })) {
+    console.warn('[seed-minimal] ! A root page with slug "recommendations" already exists; not mounting the recommendations module. Delete or rename it, then redeploy.');
+  } else {
+    await prisma.page.create({
+      data: {
+        slug: 'recommendations',
+        title: 'Indie SF/F Recommendations',
+        content: '{}',
+        status: 'published',
+        visibility: 'public',
+        show_in_nav: false,
+        module_key: 'recommendations',
+        meta_title: 'Indie SF/F Recommendations',
+        meta_description: 'Interactive 3D web of independent science fiction and fantasy book recommendations.',
+        published_at: new Date(),
+      },
+    });
+    console.log('[seed-minimal] ✓ Created recommendations module page');
+  }
+
   console.log('[seed-minimal] Done.');
 }
 

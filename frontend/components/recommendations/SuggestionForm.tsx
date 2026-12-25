@@ -7,10 +7,12 @@ import type { RecNode } from '@/lib/recommendations';
 interface Props {
   nodes: RecNode[];
   turnstileSiteKey: string | null;
+  /** When shown in a dialog: adds Cancel / Close buttons. */
+  onClose?: () => void;
 }
 
 /** Suggest a correction for a person in the graph. Rendered only when CAPTCHA is configured. */
-export function SuggestionForm({ nodes, turnstileSiteKey }: Props) {
+export function SuggestionForm({ nodes, turnstileSiteKey, onClose }: Props) {
   const people = useMemo(() => nodes.filter((n) => n.type === 'author' || n.type === 'reviewer').sort((a, b) => a.name.localeCompare(b.name)), [nodes]);
   const [query, setQuery] = useState('');
   const [nodeId, setNodeId] = useState('');
@@ -64,6 +66,7 @@ export function SuggestionForm({ nodes, turnstileSiteKey }: Props) {
       <section aria-labelledby="suggest-heading" className="my-8 rounded-xl border border-border bg-surface p-5">
         <h2 id="suggest-heading" className="text-lg font-semibold">Thank you</h2>
         <p className="text-sm text-text-muted">Your suggestion was received and will be reviewed.</p>
+        {onClose && <button type="button" onClick={onClose} className="mt-3 rounded-lg border border-border px-4 py-1.5 text-sm hover:border-accent hover:text-accent">Close</button>}
       </section>
     );
   }
@@ -107,6 +110,7 @@ export function SuggestionForm({ nodes, turnstileSiteKey }: Props) {
         <button type="submit" disabled={state === 'sending'} className="rounded-lg bg-accent px-4 py-1.5 text-sm text-white hover:bg-accent/90 disabled:opacity-50">
           {state === 'sending' ? 'Sending…' : 'Send suggestion'}
         </button>
+        {onClose && <button type="button" onClick={onClose} className="ml-2 rounded-lg border border-border px-4 py-1.5 text-sm hover:border-accent hover:text-accent">Cancel</button>}
       </form>
     </section>
   );

@@ -92,7 +92,7 @@ export function buildBackstageServer(principal: AgentPrincipal, d: BackstageTool
             canPages && (!k || k === 'page') ? d.pages.findAll(q, principal.id, f.page) : null,
             canProducts && (!k || k === 'product') ? d.products.findAll(q, principal.id, f.productAll, false, false, f.productOwn) : null,
           ]);
-          const row = (x: any) => ({ id: x.id, title: x.title, slug: x.slug, updated_at: x.updated_at });
+          const row = (x: any) => ({ id: x.id, title: x.title, slug: x.slug, updated_at: x.updated_at, ...(x.module_key ? { module_key: x.module_key } : {}) });
           return { articles: a?.data.map(row), pages: p?.data.map(row), products: pr?.data.map(row) };
         }),
     );
@@ -114,7 +114,7 @@ export function buildBackstageServer(principal: AgentPrincipal, d: BackstageTool
           }
           if (k === 'page') {
             const p: any = await d.pages.findById(id, principal.id, f.page);
-            return { id, title: p.title, status: p.status, notice: NOTICE, markdown: contentToText(p.content), editable_here: singleZone(p.content) !== null };
+            return { id, title: p.title, status: p.status, notice: NOTICE, markdown: contentToText(p.content), editable_here: !p.module_key && singleZone(p.content) !== null, ...(p.module_key ? { module_key: p.module_key } : {}) };
           }
           const pr: any = await d.products.findById(id, principal.id, f.productAll, f.productOwn);
           return { id, title: pr.title, status: pr.status, price: pr.price, product_type: pr.product_type, url: publicProductUrl(appUrl, pr.slug), notice: NOTICE, markdown: contentToText(pr.description) };
@@ -213,6 +213,9 @@ export function buildBackstageServer(principal: AgentPrincipal, d: BackstageTool
         run('update_page_draft', { id, length: markdown?.length }, async () => {
           await need('page.edit');
           const current: any = await d.pages.findById(id, principal.id, true);
+          if (current.module_key) {
+            throw new BadRequestException(`This page's content is managed by the "${current.module_key}" module and cannot be edited by tools. Change it in the module's own backstage panel.`);
+          }
           onlyDraft(current.status, 'page');
           let content: string | undefined;
           if (markdown) {

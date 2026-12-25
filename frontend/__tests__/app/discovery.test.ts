@@ -20,6 +20,7 @@ function fakeBackend(counts: { articles: number; products: number }) {
     { id: 'pg2', slug: 'bio', parent_id: 'pg1', visibility: 'public' },
     { id: 'pg3', slug: '_home_', visibility: 'public' },
     { id: 'pg4', slug: 'orphan', parent_id: 'not-listed', visibility: 'public' },
+    { id: 'pg5', slug: 'recs', parent_id: 'pg1', visibility: 'public', module_key: 'recommendations' },
   ];
   const paged = (rows: any[], url: URL) => {
     const page = Number(url.searchParams.get('page') ?? 1);
@@ -71,6 +72,13 @@ describe('sitemap.xml', () => {
     expect(urls).toContain(`${SITE}/about`);
     expect(urls).toContain(`${SITE}/about/bio`);
     expect(urls.some((u) => u.includes('_home_') || u.includes('orphan'))).toBe(false);
+  });
+
+  it('lists a module-backed page once, at its configured path, with no hard-coded /recommendations entry', async () => {
+    global.fetch = fakeBackend({ articles: 1, products: 1 }) as any;
+    const urls = (await sitemap()).map((e) => e.url);
+    expect(urls.filter((u) => u === `${SITE}/about/recs`)).toHaveLength(1);
+    expect(urls).not.toContain(`${SITE}/recommendations`);
   });
 });
 
