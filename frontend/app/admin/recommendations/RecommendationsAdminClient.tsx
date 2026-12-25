@@ -213,6 +213,44 @@ function Callouts() {
   );
 }
 
+const INTRO_KEY = 'recommendations.suggestion_intro';
+
+function SuggestionIntroEditor() {
+  const { data, mutate } = useSWR<Record<string, string>>('/settings-public/recommendations', fetcher);
+  const [edit, setEdit] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
+  const current = edit ?? data?.[INTRO_KEY] ?? CALLOUT_DEFAULTS[INTRO_KEY];
+
+  const save = async (text: string) => {
+    setSaving(true);
+    setMessage(null);
+    try {
+      await adminApi.patch('/settings/recommendations', { updates: { [INTRO_KEY]: text } });
+      setEdit(null);
+      await mutate();
+      setMessage({ kind: 'ok', text: text.trim() ? 'Saved.' : 'Reset to the default text.' });
+    } catch (e) {
+      setMessage({ kind: 'error', text: getErrorMessage(e) });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="max-w-2xl space-y-2 rounded-lg border border-border bg-surface p-3">
+      <label htmlFor="suggestion-intro" className="block text-sm font-medium">Suggestion dialog intro text</label>
+      <p className="text-xs text-text-muted">Shown directly below the dialog title on the public page. Plain text only, up to 1000 characters. Clear it to use the default.</p>
+      <textarea id="suggestion-intro" rows={4} maxLength={1000} value={current} onChange={(e) => setEdit(e.target.value)} className="w-full rounded-lg border border-border bg-background px-3 py-1.5 text-sm" />
+      {message && <p role={message.kind === 'error' ? 'alert' : 'status'} className={`text-sm ${message.kind === 'error' ? 'text-red-500' : 'text-green-600'}`}>{message.text}</p>}
+      <div className="flex gap-2">
+        <button type="button" className={primary} disabled={saving} onClick={() => save(current)}>Save intro text</button>
+        <button type="button" className={secondary} disabled={saving} onClick={() => save('')}>Reset to default</button>
+      </div>
+    </div>
+  );
+}
+
 interface SuggestionRow {
   id: string;
   status: string;
@@ -276,6 +314,7 @@ function Suggestions() {
 
   return (
     <div className="space-y-4">
+      <SuggestionIntroEditor />
       <div className="flex items-center gap-2">
         <select aria-label="Status filter" value={filter} onChange={(e) => setFilter(e.target.value)} className="rounded-lg border border-border bg-background px-3 py-1.5 text-sm">
           {STATUSES.map((s) => <option key={s} value={s}>{s}</option>)}
