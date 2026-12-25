@@ -9,6 +9,8 @@ const customJestConfig = {
   testEnvironment: 'jest-environment-jsdom',
   moduleNameMapper: {
     '^@/(.*)$': '<rootDir>/$1',
+    // d3 ships ESM by default; jest uses the UMD builds
+    '^(d3-(?:force|quadtree|dispatch|timer))$': '<rootDir>/node_modules/$1/dist/$1.js',
   },
   testPathIgnorePatterns: ['<rootDir>/node_modules/', '<rootDir>/.next/', '<rootDir>/e2e/'],
   collectCoverageFrom: [

@@ -1,0 +1,170 @@
+import { z } from 'zod';
+
+/** Largest accepted dataset, measured on its JSON text. */
+export const MAX_DATASET_BYTES = 2 * 1024 * 1024;
+
+const HTML_TAG = /<\/?[a-z!][^>]*>/i;
+
+/** Plain text only: anything that looks like an HTML tag is refused, never stripped silently. */
+const text = (max: number) =>
+  z.string().max(max).refine((v) => !HTML_TAG.test(v), 'HTML is not allowed; use plain text');
+const optText = (max = 1000) => text(max).optional();
+
+const httpsUrl = z
+  .string()
+  .max(2048)
+  .refine((v) => {
+    try {
+      return new URL(v).protocol === 'https:';
+    } catch {
+      return false;
+    }
+  }, 'Must be an https:// URL');
+
+/** An optional https URL where an empty string means "none". */
+const optUrl = z.preprocess((v) => (v === '' || v === null ? undefined : v), httpsUrl.optional());
+
+const NodeSchema = z.object({
+  id: z.string().regex(/^[a-z0-9-]+$/, 'Node ids use a-z, 0-9 and hyphens'),
+  type: z.enum(['reviewer', 'author', 'book']),
+  name: text(200).min(1),
+  author: optText(),
+  publisher: optText(),
+  genre: optText(),
+  tone: optText(),
+  cautions: optText(),
+  first_seen: optText(),
+  indie_status: z.enum(['indie', 'small-press', 'trad-exception', 'unknown']),
+  hop: z.number().int().min(0),
+  url: optUrl,
+  public_note: optText(300),
+});
+
+const EdgeSchema = z
+  .object({
+    id: text(100).min(1),
+    from: z.string(),
+    to: z.string(),
+    relation: z.enum(['reviewed-positively', 'recommends', 'blurbed', 'co-publishes']),
+    edge_type: z.enum(['full-review', 'explicit-recommendation', 'blurb', 'passing-mention', 'authorship']),
+    platform: optText(),
+    source_url: httpsUrl,
+    archive_url: optUrl,
+    source_status: z.enum(['live', 'archived', 'dead-no-archive', 'unverified']).optional(),
+    date_found: z.string(),
+    public_note: optText(300),
+  })
+  .refine((e) => e.relation !== 'co-publishes' || e.edge_type === 'authorship', {
+    path: ['edge_type'],
+    message: "A 'co-publishes' edge must have edge_type 'authorship'",
+  });
+
+const ShortlistSchema = z.object({
+  reader_type: text(200).min(1),
+  blurb: optText(300),
+  items: z.array(
+    z.object({
+      node_id: z.string(),
+      why: text(300),
+      quote: optText(500),
+      source_url: optUrl,
+    }),
+  ),
+});
+
+export const DatasetSchema = z
+  .object({
+    schema_version: z.literal(1),
+    generated_at: z.iso.datetime({ offset: true }),
+    wave: z.number().int().min(1),
+    seeds: z.array(z.string()),
+    nodes: z.array(NodeSchema).max(2000),
+    edges: z.array(EdgeSchema).max(5000),
+    shortlist: z.array(ShortlistSchema).default([]),
+  })
+  .superRefine((d, ctx) => {
+    const issue = (path: (string | number)[], message: string) => ctx.addIssue({ code: 'custom', path, message });
+    const ids = new Set<string>();
+    d.nodes.forEach((n, i) => {
+      if (ids.has(n.id)) issue(['nodes', i, 'id'], `Duplicate node id "${n.id}"`);
+      ids.add(n.id);
+    });
+    const edgeIds = new Set<string>();
+    d.edges.forEach((e, i) => {
+      if (edgeIds.has(e.id)) issue(['edges', i, 'id'], `Duplicate edge id "${e.id}"`);
+      edgeIds.add(e.id);
+      if (!ids.has(e.from)) issue(['edges', i, 'from'], `Unknown node "${e.from}"`);
+      if (!ids.has(e.to)) issue(['edges', i, 'to'], `Unknown node "${e.to}"`);
+    });
+    d.seeds.forEach((s, i) => {
+      if (!ids.has(s)) issue(['seeds', i], `Seed "${s}" is not a node`);
+    });
+    d.shortlist.forEach((g, gi) =>
+      g.items.forEach((it, ii) => {
+        if (!ids.has(it.node_id)) issue(['shortlist', gi, 'items', ii, 'node_id'], `Unknown node "${it.node_id}"`);
+      }),
+    );
+  });
+
+export type Dataset = z.infer<typeof DatasetSchema>;
+export type DatasetNode = z.infer<typeof NodeSchema>;
+export type DatasetEdge = z.infer<typeof EdgeSchema>;
+
+export type ParseResult = { ok: true; data: Dataset } | { ok: false; errors: string[] };
+
+/** Validates an object or a JSON string. Never throws. */
+export function parseDataset(input: unknown): ParseResult {
+  let raw = input;
+  if (typeof input === 'string') {
+    if (Buffer.byteLength(input) > MAX_DATASET_BYTES) return { ok: false, errors: ['Dataset is larger than 2 MB'] };
+    try {
+      raw = JSON.parse(input);
+    } catch {
+      return { ok: false, errors: ['Dataset is not valid JSON'] };
+    }
+  } else {
+    let size = 0;
+    try {
+      size = Buffer.byteLength(JSON.stringify(input) ?? '');
+    } catch {
+      return { ok: false, errors: ['Dataset is not valid JSON'] };
+    }
+    if (size > MAX_DATASET_BYTES) return { ok: false, errors: ['Dataset is larger than 2 MB'] };
+  }
+  const res = DatasetSchema.safeParse(raw);
+  if (res.success) return { ok: true, data: res.data };
+  const errors = res.error.issues.slice(0, 20).map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`);
+  return { ok: false, errors };
+}
+
+export interface DatasetStats {
+  nodes: number;
+  edges: number;
+  authors: number;
+  reviewers: number;
+  books: number;
+}
+
+export function computeStats(d: Dataset): DatasetStats {
+  const count = (t: string) => d.nodes.filter((n) => n.type === t).length;
+  return { nodes: d.nodes.length, edges: d.edges.length, authors: count('author'), reviewers: count('reviewer'), books: count('book') };
+}
+
+export interface DatasetDiff {
+  node_delta: number;
+  edge_delta: number;
+  nodes_added: number;
+  nodes_removed: number;
+}
+
+/** What a draft would change compared with the live dataset. */
+export function diffDatasets(next: Dataset, current: Dataset | null): DatasetDiff {
+  const cur = new Set((current?.nodes ?? []).map((n) => n.id));
+  const nxt = new Set(next.nodes.map((n) => n.id));
+  return {
+    node_delta: next.nodes.length - (current?.nodes.length ?? 0),
+    edge_delta: next.edges.length - (current?.edges.length ?? 0),
+    nodes_added: [...nxt].filter((id) => !cur.has(id)).length,
+    nodes_removed: [...cur].filter((id) => !nxt.has(id)).length,
+  };
+}

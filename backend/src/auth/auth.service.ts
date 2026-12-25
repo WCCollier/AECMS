@@ -21,7 +21,7 @@ import type { EmailProvider } from '../email/email.interface';
 import { ResendBroadcastService } from '../email/resend-broadcast.service';
 import { AuditLogService } from '../audit/audit.service';
 import { CAPABILITY_DEFINITIONS } from '../capabilities/capability-definitions';
-import { LocalKeyProvider } from '../settings/local-key.provider';
+import { CaptchaService } from './captcha.service';
 import { EncryptionService } from '../encryption/encryption.service';
 import { userHasBackstageAccess, usersWithBackstageAccess } from './backstage-access';
 
@@ -38,6 +38,7 @@ export class AuthService {
     private auditLog: AuditLogService,
     private encryption: EncryptionService,
     private resendBroadcast: ResendBroadcastService,
+    private captcha: CaptchaService,
   ) {}
 
   /**
@@ -46,15 +47,9 @@ export class AuthService {
   async register(registerDto: RegisterDto): Promise<{ message: string; userId: string }> {
     registerDto.email = registerDto.email.toLowerCase();
     // Verify CAPTCHA token if a secret key is configured (ISM DB-first, env fallback)
-    const turnstileSecret = await this.getTurnstileSecret();
-    if (turnstileSecret) {
-      if (!registerDto.captchaToken) {
-        throw new BadRequestException('CAPTCHA verification required');
-      }
-      const captchaOk = await this.verifyTurnstileToken(registerDto.captchaToken, turnstileSecret);
-      if (!captchaOk) {
-        throw new BadRequestException('CAPTCHA verification failed. Please try again.');
-      }
+    // (skipped entirely when no secret is configured)
+    if (await this.captcha.isConfigured()) {
+      await this.captcha.verifyRequired(registerDto.captchaToken);
     }
 
     // Check if user already exists
@@ -668,37 +663,6 @@ export class AuthService {
    */
   private generateVerificationToken(): string {
     return crypto.randomBytes(32).toString('hex');
-  }
-
-  private async getTurnstileSecret(): Promise<string | null> {
-    const row = await this.prisma.siteSettings.findUnique({
-      where: { key: 'security.turnstile_secret_key_enc' },
-    });
-    if (row?.value) {
-      const sek = this.configService.get<string>('SETTINGS_ENCRYPTION_KEY', '');
-      if (sek?.length === 64) {
-        try {
-          const kp = new LocalKeyProvider(sek);
-          return await kp.decrypt(row.value);
-        } catch { /* corrupted ciphertext — fall through */ }
-      }
-    }
-    return this.configService.get<string>('TURNSTILE_SECRET_KEY') ?? null;
-  }
-
-  private async verifyTurnstileToken(token: string, secretKey: string): Promise<boolean> {
-    try {
-      const res = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({ secret: secretKey, response: token }).toString(),
-      });
-      const data = await res.json() as { success: boolean };
-      return data.success === true;
-    } catch (e) {
-      console.error('[auth] Turnstile verification request failed:', e);
-      return false;
-    }
   }
 
   /**

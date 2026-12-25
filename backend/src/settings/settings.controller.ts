@@ -17,6 +17,7 @@ import { UpdateSettingsDto } from './dto/update-settings.dto';
 import { UpdateRegistrationDto } from './dto/update-registration.dto';
 import { TestEmailService } from './test-email.service';
 import { PublicCache } from '../common/public-cache.interceptor';
+import { CALLOUT_DEFAULTS, CALLOUT_KEYS, sanitizeCalloutUpdates } from '../recommendations/callout-settings';
 
 // Public read-only settings endpoint (no auth) — used by root layout for theme injection
 @ApiTags('settings-public')
@@ -77,6 +78,13 @@ export class PublicSettingsController {
   async getCaptcha() {
     const turnstile_site_key = await this.settingsService.getEffective('security.turnstile_site_key');
     return { turnstile_site_key: turnstile_site_key || null };
+  }
+
+  @Get('recommendations')
+  @ApiOperation({ summary: 'Get the /recommendations page callout copy and links (defaults when unset)' })
+  async getRecommendations() {
+    const values = await Promise.all(CALLOUT_KEYS.map((k) => this.settingsService.getEffective(k)));
+    return Object.fromEntries(CALLOUT_KEYS.map((k, i) => [k, values[i] || CALLOUT_DEFAULTS[k]]));
   }
 
   @Get('seo')
@@ -216,6 +224,16 @@ export class SettingsController {
     );
     await this.settingsService.set(allowed, req.user.id);
     return { message: 'SEO settings saved' };
+  }
+
+  // ── Recommendations page callouts ─────────────────────────────────────────
+
+  @Patch('recommendations')
+  @RequiresCapability('recommendations.publish')
+  @ApiOperation({ summary: 'Update the /recommendations callout copy and links' })
+  async updateRecommendations(@Body() dto: UpdateSettingsDto, @Request() req: any) {
+    await this.settingsService.set(sanitizeCalloutUpdates(dto.updates), req.user.id);
+    return { message: 'Recommendations settings saved' };
   }
 
   // ── Shop Config (business identity, shipping origin) ──────────────────────
