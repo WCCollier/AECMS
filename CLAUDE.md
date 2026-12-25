@@ -49,6 +49,8 @@ Specific rules:
 **FR-014**: ✅ DEPLOYED — Tag Editor: `/admin/tags` panel gated on new `tag.edit` capability (Owner + Admin); rename/re-slug tags with breaking-change warning, cascade-delete with confirmation, add tags, mass-assign via modal checklist. Docs: `docs/feature-requests/FR-014-tag-editor.md`
 **FR-015**: ✅ DEPLOYED — Collection Embed extensions: `preview` (100dvh pane + fade + CTA) and `full` (inline body) display modes; tag exclusion filter (`exclude_tags` / `exclude_tag_logic`) on GET /articles + GET /products; recursion guard via `depth` prop on `RichTextContent`. Docs: `docs/feature-requests/FR-015-collection-embed-display-modes-and-tag-exclusion.md`
 
+**FR-022**: 🧪 IN TESTING — Indie recommendations graph at `/recommendations`: datasets (draft → publish), callouts via `recommendations.*` ISM settings, visitor suggestions (fail-closed Turnstile), MCP `submit_recommendation_dataset`. Docs: `docs/feature-requests/FR-022-indie-recommendations-graph.md`
+
 **Phase 24**: ✅ DEPLOYED — Commerce infrastructure (Shop Config panel, sales tax, shipping, address book). Tax and shipping dark behind `tax.enabled`/`shipping.enabled` ISM flags; activate when TX Comptroller registration + Stripe Tax Dashboard setup complete. Plan: `docs/phases/PHASE_24_PLAN.md`. Report: `docs/phases/PHASE_24_COMPLETION_REPORT.md`
 **Phase 25**: ✅ DEPLOYED — Cloud SQL → Neon migration. Database now on Neon free tier; Cloud SQL deleted. Plan: `docs/phases/PHASE_25_PLAN.md`
 **Phase 26**: ✅ DEPLOYED — SEO toolkit: generateMetadata on all site routes, JSON-LD (Book/Article/Person/WebSite/BreadcrumbList), /sitemap.xml, /robots.txt, SEO settings tab, per-content SEO panels + snippet preview, book fields (ISBN/format/page count/publisher/Amazon+Goodreads URLs), Owner's Manual ch08. PRD: `docs/prd/15-seo-toolkit.md`. Plan: `docs/phases/PHASE_26_PLAN.md`
@@ -101,7 +103,7 @@ Backstage access is **capability-scoped, not role-hardcoded**:
 | `'backstage'` | Requires backstage login | `JwtAuthGuard → BackstageGuard → CapabilityGuard` |
 | `'customer'` | Available in customer-facing experience | `JwtAuthGuard → CapabilityGuard` (no BackstageGuard) |
 
-Current counts: **46 backstage** + **14 customer** = **60 total capabilities** (`backend/src/capabilities/capability-definitions.ts`; `scripts/seed-minimal.js` and `prisma/seed.ts` keep copies, and a test checks they match).
+Current counts: **48 backstage** + **14 customer** = **62 total capabilities** (`backend/src/capabilities/capability-definitions.ts`; `scripts/seed-minimal.js` and `prisma/seed.ts` keep copies, and a test checks they match).
 
 **Access rule (PRD 09 § How Capabilities Determine Access):** the scope label decides everything. Check capabilities with `CapabilitiesService.can(req.user, name)` (or `CapabilityGuard`), which refuses a backstage capability on a customer session; do not treat `session_type === 'backstage'` as permission for anything. Backstage panels are mapped to capabilities in `frontend/lib/adminPanels.ts`. Comment moderation (`comment.view.all`, `comment.moderate`, `comment.delete`, `comment.edit.any`) is customer-scoped (reviews are comments, so there is no separate review capability). `system.export_data` gates the orders CSV export; `registration.configure` gates the registration policy (default role, approval gate) on `/admin/registrations`. A test fails if a defined capability is referenced nowhere.
 

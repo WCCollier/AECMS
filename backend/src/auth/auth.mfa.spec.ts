@@ -42,7 +42,7 @@ function build() {
   const audit: any = { log: jest.fn().mockResolvedValue(undefined) };
   const enc: any = { encrypt: jest.fn().mockResolvedValue('enc'), decrypt: jest.fn().mockResolvedValue('SECRET') };
   const resend: any = {};
-  const service = new AuthService(prisma, jwt, config, email, audit, enc, resend);
+  const service = new AuthService(prisma, jwt, config, email, audit, enc, resend, { isConfigured: jest.fn().mockResolvedValue(false), verifyRequired: jest.fn() } as any);
   return { service, prisma, jwt, email, audit, enc };
 }
 

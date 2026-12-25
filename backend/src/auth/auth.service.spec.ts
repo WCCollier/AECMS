@@ -8,6 +8,7 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { AuthService } from './auth.service';
+import { CaptchaService } from './captcha.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditLogService } from '../audit/audit.service';
 import { EncryptionService } from '../encryption/encryption.service';
@@ -103,6 +104,7 @@ describe('AuthService', () => {
         { provide: EMAIL_PROVIDER, useValue: mockEmailProvider },
         { provide: AuditLogService, useValue: { log: jest.fn() } },
         { provide: EncryptionService, useValue: mockEncryptionService },
+        { provide: CaptchaService, useValue: { isConfigured: jest.fn().mockResolvedValue(false), verifyRequired: jest.fn() } },
         { provide: ResendBroadcastService, useValue: { syncNewContact: jest.fn().mockResolvedValue(undefined) } },
       ],
     }).compile();

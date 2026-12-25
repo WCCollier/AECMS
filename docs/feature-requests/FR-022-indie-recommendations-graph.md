@@ -1,0 +1,73 @@
+# FR-022: Indie Recommendations Graph
+
+**Status:** `in-testing` <!-- built on feat/recommendations-page; not deployed -->
+**Requested:** 2026-12-25
+**Deployed:** —
+**Size:** `large`
+
+---
+
+## Synopsis
+
+A public `/recommendations` page showing who recommends whom in indie SF/F: an interactive canvas graph, a crawlable catalogue where every recommendation links to its source (and archived copy), configurable support/Substack callouts, and a visitor suggestion form. The owner's bot submits datasets as drafts over MCP; only a person with `recommendations.publish` can make one live.
+
+---
+
+## Status History
+
+| Date | Status | Note |
+|------|--------|------|
+| 2026-12-25 | in-testing | Phases 1–6 built; unit tests and builds green; migration written, not applied |
+
+---
+
+## Design
+
+### Data format (dataset schema_version 1)
+Validated by `backend/src/recommendations/dataset.schema.ts` (zod). Shared by the admin upload and the MCP tool.
+
+- `nodes` (max 2000): `id` (`[a-z0-9-]+`, unique), `type` reviewer|author|book, `name`, `indie_status` (indie | small-press | trad-exception | unknown; `trad-excluded` is rejected), `hop`, optional `url` (https), `public_note` (≤300), etc.
+- `edges` (max 5000): `from`/`to` must be nodes; `relation` × `edge_type`; `co-publishes` requires `authorship`; `source_url` required https; `archive_url` optional https; `source_status` live | archived | dead-no-archive | unverified.
+- `seeds`, `shortlist` reference existing nodes. Plain text only: HTML-looking text is rejected. Payload ≤ 2 MB. The same wave number may be uploaded again.
+
+### Storage
+`recommendation_datasets` (status `draft` → `published` → `archived`; exactly one published) and `recommendation_suggestions` (`new | reviewed | applied | dismissed`, `ip_hash` only). Migration `20261225130000_add_recommendations` is additive (`CREATE ... IF NOT EXISTS`).
+
+### Capabilities (both backstage-scoped, Owner holds implicitly, not in default Admin)
+- `recommendations.submit`: submit dataset drafts, read suggestions. The only one an agent token may hold.
+- `recommendations.publish`: publish, delete drafts, callout settings, moderate suggestions, CSV export.
+
+### Endpoints
+| Endpoint | Access |
+|---|---|
+| `GET /recommendations/graph` (cached 60 s; `{published:false}` when empty) | public |
+| `POST /recommendations/suggestions` | public: honeypot → 5 per 15 min per hashed IP → fail-closed Turnstile → person must be an author/reviewer in the published graph |
+| `GET/POST /recommendations/admin/datasets`, `POST .../:id/publish`, `DELETE .../:id` | `recommendations.publish` |
+| `GET /recommendations/admin/suggestions`, `PATCH .../:id`, `GET .../export.csv` | `recommendations.publish` |
+| `GET /settings-public/recommendations`, `PATCH /settings/recommendations` | public / `recommendations.publish` |
+
+Callout copy lives in ISM keys `recommendations.{support_heading,support_body,support_stripe_url,support_substack_paid_url,substack_heading,substack_body,substack_url}`; empty reverts to the built-in default; URLs must be https.
+
+### MCP (`/mcp/backstage`)
+`submit_recommendation_dataset` (stores a draft, returns id/stats/diff vs. live) and `list_recommendation_suggestions` (read-only, wrapped with the untrusted-data notice). No publish tool exists.
+
+### CaptchaService
+Turnstile logic moved out of `AuthService` into `auth/captcha.service.ts`. Registration still skips CAPTCHA when unconfigured; `verifyRequired()` fails closed (503) and is used by the suggestion form.
+
+### Frontend
+`app/(site)/recommendations` (ISR 300 s): header, canvas graph (`d3-force` + `d3-quadtree`, seeded and deterministic, 180 ticks then frozen, pauses off-screen/hidden, DPR ≤ 2, reduced-motion draws one static frame), support/Substack callouts, shortlist + searchable catalogue (SSR), suggestion form (only when a Turnstile site key is set). Admin at `/admin/recommendations` (Datasets, Callouts, Suggestions).
+
+---
+
+## Completion Report
+
+Built: schema + migration, zod validation, service/controller, callout settings, MCP tools, CaptchaService extraction, public page, graph, admin panel.
+Notes for deploy: run the migration (additive); grant `recommendations.publish` to the roles that should publish; set a Turnstile secret + site key or the suggestion form stays hidden and the endpoint refuses (fail-closed).
+
+## Testing Guide
+
+1. Upload a dataset at `/admin/recommendations` (Datasets) → draft with diff; Publish → `/recommendations` shows it within ~5 min (ISR).
+2. Edit callouts; confirm defaults return when a field is cleared.
+3. With Turnstile configured, submit a suggestion; see it under Suggestions; export CSV.
+4. Via MCP, `submit_recommendation_dataset` with an invalid dataset returns validation errors; valid → draft only.
+5. Automated: `cd backend && npm test`, `cd frontend && npm test`.

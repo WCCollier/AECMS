@@ -16,6 +16,7 @@ import { RESERVED_ROUTE_SLUGS } from '../common/public-routes';
 const RESERVED_SLUGS = [
   ...RESERVED_ROUTE_SLUGS, // content segments (+ legacy aliases) — see common/public-routes.ts
   'cart', 'checkout', 'account',
+  'recommendations', // FR-022 public graph page
   'get', // FR-021 device links: /get/<token>
   'confirm-delivery', // FR-021 device-link verification: /confirm-delivery/<token>
   'order-confirmation', 'admin', 'auth', 'api',
