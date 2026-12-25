@@ -1,0 +1,369 @@
+/* Sing-Along module. Everything is scoped under .sa-root so it cannot leak into the site shell. */
+.sa-root {
+  --sa-parchment: #f6edd6;
+  --sa-parchment-deep: #efe0bc;
+  --sa-ink: #1c1713;
+  --sa-burgundy: #5c1c24;
+  --sa-burgundy-deep: #3f1218;
+  --sa-gold: #c9a24a;
+  --sa-crimson: #c1122f;
+  --sa-chord: #1d3f8a;
+  --sa-muted: #6d5c4d;
+  --sa-line: #d7c49a;
+  max-width: 980px;
+  margin: 0 auto;
+  padding: 0 0 8px;
+  color: var(--sa-ink);
+  font-family: 'Palatino Linotype', Palatino, 'Book Antiqua', Georgia, serif;
+  background: radial-gradient(circle at top, #fff8ea 0%, var(--sa-parchment) 42%, var(--sa-parchment-deep) 100%);
+  border-radius: 18px;
+  overflow: hidden;
+  box-shadow: 0 10px 30px rgba(70, 40, 20, 0.12);
+}
+.sa-root *,
+.sa-root *::before,
+.sa-root *::after {
+  box-sizing: border-box;
+}
+
+.sa-banner {
+  background: linear-gradient(180deg, var(--sa-burgundy) 0%, var(--sa-burgundy-deep) 100%);
+  color: #fff8ea;
+  text-align: center;
+  padding: 14px 16px 16px;
+  border-bottom: 3px solid var(--sa-gold);
+}
+.sa-eyebrow {
+  margin: 0 0 4px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  font-size: 0.72rem;
+  color: #f0d9a0;
+}
+.sa-banner h1 {
+  margin: 0;
+  font-size: clamp(1.3rem, 4.6vw, 2.1rem);
+  line-height: 1.15;
+  color: inherit;
+}
+.sa-subtitle {
+  margin: 4px 0 0;
+  font-style: italic;
+  color: #f3e2b8;
+}
+
+.sa-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: end;
+  padding: 12px 14px 4px;
+}
+.sa-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  flex: 1 1 100%;
+}
+.sa-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1 1 220px;
+  font-size: 0.85rem;
+  color: var(--sa-muted);
+}
+.sa-field select {
+  min-height: 44px;
+  border: 1px solid var(--sa-line);
+  border-radius: 12px;
+  background: #fffaf0;
+  color: var(--sa-ink);
+  padding: 0 12px;
+  font: inherit;
+}
+.sa-lang {
+  display: flex;
+  gap: 8px;
+  flex: 1 1 180px;
+}
+
+.sa-root button {
+  font: inherit;
+  cursor: pointer;
+}
+.sa-tags button,
+.sa-lang button,
+.sa-presets button {
+  min-height: 44px;
+  border-radius: 999px;
+  border: 1px solid var(--sa-line);
+  background: #fffaf0;
+  color: var(--sa-ink);
+  padding: 0 14px;
+}
+.sa-tags button {
+  min-height: 36px;
+  padding: 0 12px;
+  font-size: 0.9rem;
+}
+.sa-count {
+  margin-left: 4px;
+  font-size: 0.75rem;
+  opacity: 0.7;
+}
+.sa-tags button.active,
+.sa-lang button.active,
+.sa-presets button.active {
+  background: var(--sa-burgundy);
+  border-color: var(--sa-burgundy);
+  color: #fff8ea;
+}
+.sa-root button:focus-visible,
+.sa-root select:focus-visible,
+.sa-root input:focus-visible,
+.sa-root summary:focus-visible {
+  outline: 3px solid var(--sa-chord);
+  outline-offset: 2px;
+}
+
+.sa-stage {
+  display: flex;
+  flex-direction: column;
+  padding: 8px 10px 0;
+}
+.sa-viewport {
+  position: relative;
+  max-height: min(66vh, 720px);
+  min-height: 220px;
+  overflow: auto;
+  border-radius: 14px;
+  background: rgba(255, 250, 240, 0.85);
+  box-shadow: inset 0 0 0 1px rgba(140, 100, 50, 0.12);
+  -webkit-overflow-scrolling: touch;
+}
+.sa-score {
+  position: relative;
+  padding: 16px 4px 24px;
+}
+.sa-ball {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+  z-index: 3;
+  max-width: none;
+}
+.sa-loading {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--sa-muted);
+  margin: 0;
+}
+
+.sa-system {
+  position: relative;
+  margin: 0 0 8px;
+  max-width: 100%;
+  overflow: visible;
+}
+.sa-system svg {
+  display: block;
+  max-width: none;
+}
+.sa-chord,
+.sa-lyric,
+.sa-hyphen {
+  position: absolute;
+  transform: translateX(-50%);
+  pointer-events: none;
+  white-space: nowrap; /* a syllable or chord symbol never wraps */
+  line-height: 1;
+}
+.sa-chord {
+  color: var(--sa-chord);
+  font-weight: 700;
+  font-size: clamp(0.95rem, 3.4vw, 1.2rem);
+  font-family: Georgia, 'Times New Roman', serif;
+}
+.sa-chord.courtesy {
+  opacity: 0.55;
+  font-weight: 600;
+}
+.sa-lyric {
+  color: var(--sa-ink);
+  font-size: clamp(0.95rem, 3.5vw, 1.15rem);
+}
+.sa-lyric.italic {
+  font-style: italic;
+}
+.sa-lyric.active,
+.sa-hyphen.active {
+  color: var(--sa-crimson);
+  font-weight: 700;
+}
+.sa-hyphen {
+  color: var(--sa-ink);
+  font-size: 1rem;
+}
+
+.sa-hint {
+  margin: 8px 6px 0;
+  color: var(--sa-muted);
+  font-size: 0.9rem;
+  text-align: center;
+}
+
+.sa-transport {
+  margin: 8px 10px 0;
+  padding: 12px;
+  border-radius: 16px;
+  background: rgba(255, 250, 240, 0.72);
+  box-shadow: 0 6px 18px rgba(70, 40, 20, 0.1);
+}
+.sa-row {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+.sa-tempo {
+  margin-top: 10px;
+  flex-wrap: wrap;
+}
+.sa-play {
+  min-width: 84px;
+  min-height: 52px;
+  border: 0;
+  border-radius: 16px;
+  background: var(--sa-crimson);
+  color: white;
+  font-size: 1.1rem;
+  font-weight: 700;
+}
+.sa-play:disabled,
+.sa-reset:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.sa-reset {
+  min-height: 52px;
+  border-radius: 16px;
+  border: 1px solid var(--sa-line);
+  background: #fffaf0;
+  color: var(--sa-ink);
+  padding: 0 14px;
+}
+.sa-scrub {
+  flex: 1;
+  min-width: 0;
+}
+.sa-scrub input,
+.sa-tempo-slider input {
+  width: 100%;
+  accent-color: var(--sa-burgundy);
+  height: 28px;
+}
+.sa-times {
+  display: flex;
+  justify-content: space-between;
+  color: var(--sa-muted);
+  font-size: 0.85rem;
+  margin-top: 2px;
+}
+.sa-chord-now {
+  color: var(--sa-chord);
+  font-weight: 700;
+}
+.sa-presets {
+  display: flex;
+  gap: 8px;
+}
+.sa-tempo-slider {
+  flex: 1 1 180px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--sa-muted);
+  font-size: 0.85rem;
+}
+
+.sa-verses {
+  margin: 10px 14px 6px;
+  background: rgba(255, 250, 240, 0.7);
+  border-radius: 14px;
+  padding: 4px 14px 10px;
+}
+.sa-verses summary {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  font-weight: 700;
+}
+.sa-verses-body {
+  color: #3b3028;
+  font-size: 0.95rem;
+  line-height: 1.5;
+  /* Never break inside a word, and never at a hyphen: keep verse words whole. */
+  hyphens: manual;
+  overflow-wrap: normal;
+  word-break: keep-all;
+}
+.sa-verses-body h3,
+.sa-verses-body h4,
+.sa-verses-body h5 {
+  margin: 14px 0 4px;
+  font-weight: 700;
+}
+.sa-verses-body p,
+.sa-verses-body ul {
+  margin: 6px 0;
+}
+.sa-verses-body ul {
+  padding-left: 1.2rem;
+  list-style: disc;
+}
+.sa-verses-body a {
+  color: var(--sa-chord);
+  text-decoration: underline;
+  overflow-wrap: anywhere; /* long URLs are the one place a break is allowed */
+}
+.sa-table-wrap {
+  overflow-x: auto;
+}
+.sa-verses-body table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 6px 0;
+}
+.sa-verses-body th,
+.sa-verses-body td {
+  text-align: left;
+  vertical-align: top;
+  padding: 4px 10px 4px 0;
+  border-bottom: 1px solid rgba(140, 100, 50, 0.18);
+}
+.sa-verses-body th {
+  font-size: 0.85rem;
+  color: var(--sa-muted);
+}
+.sa-attrib {
+  white-space: pre-line;
+  color: #3b3028;
+  font-size: 0.95rem;
+}
+
+@media (max-width: 640px) {
+  .sa-root {
+    border-radius: 12px;
+  }
+  .sa-lyric,
+  .sa-chord {
+    font-size: 0.98rem;
+  }
+  .sa-row {
+    gap: 8px;
+  }
+}

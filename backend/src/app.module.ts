@@ -36,6 +36,7 @@ import { EncryptionModule } from './encryption/encryption.module';
 import { AddressesModule } from './addresses/addresses.module';
 import { AgentModule } from './agent/agent.module';
 import { RecommendationsModule } from './recommendations/recommendations.module';
+import { SingAlongModule } from './sing-along/sing-along.module';
 
 @Module({
   imports: [
@@ -94,6 +95,7 @@ import { RecommendationsModule } from './recommendations/recommendations.module'
     AddressesModule,
     AgentModule,
     RecommendationsModule,
+    SingAlongModule,
   ],
   controllers: [AppController],
   providers: [AppService, { provide: APP_INTERCEPTOR, useClass: PublicCacheInterceptor }],

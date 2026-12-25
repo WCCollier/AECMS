@@ -1,6 +1,7 @@
 import type { ReactElement } from 'react';
 import type { Page } from '@/types';
 import { RecommendationsModule } from '@/components/recommendations/RecommendationsModule';
+import { SingAlongModule } from '@/components/sing-along/SingAlongModule';
 
 /**
  * Code modules that can mount on a CMS page via `Page.module_key`.
@@ -13,6 +14,7 @@ export interface PageModule {
 
 export const MODULES: Record<string, PageModule> = {
   recommendations: { Component: RecommendationsModule },
+  'sing-along': { Component: SingAlongModule },
 };
 
 export function getModule(key: string | null | undefined): PageModule | null {

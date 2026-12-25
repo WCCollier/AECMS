@@ -2,6 +2,7 @@
 import { getModule, MODULES } from '@/lib/modules';
 
 jest.mock('@/components/recommendations/RecommendationsModule', () => ({ RecommendationsModule: function RecommendationsModuleMock() { return null; } }));
+jest.mock('@/components/sing-along/SingAlongModule', () => ({ SingAlongModule: function SingAlongModuleMock() { return null; } }));
 jest.mock('@/components/pages/PageRenderer', () => ({ PageRenderer: function PageRendererMock() { return null; } }));
 jest.mock('@/components/JsonLd', () => ({ JsonLd: function JsonLdMock() { return null; } }));
 jest.mock('@/lib/seoMeta', () => ({
@@ -12,6 +13,7 @@ jest.mock('next/navigation', () => ({ notFound: () => { throw new Error('NEXT_NO
 
 import DynamicPage, { generateMetadata } from '@/app/(site)/[...slug]/page';
 import { RecommendationsModule } from '@/components/recommendations/RecommendationsModule';
+import { SingAlongModule } from '@/components/sing-along/SingAlongModule';
 import { PageRenderer } from '@/components/pages/PageRenderer';
 
 const realFetch = global.fetch;
@@ -31,10 +33,11 @@ const segs = () => ['recs-' + ++n]; // unique path each time: the not-found memo
 describe('module registry', () => {
   it('maps recommendations to its server component and nothing else', () => {
     expect(getModule('recommendations')!.Component).toBe(RecommendationsModule);
+    expect(getModule('sing-along')!.Component).toBe(SingAlongModule);
     expect(getModule(null)).toBeNull();
     expect(getModule('nope')).toBeNull();
     expect(getModule('constructor')).toBeNull(); // no prototype lookups
-    expect(Object.keys(MODULES)).toEqual(['recommendations']);
+    expect(Object.keys(MODULES)).toEqual(['recommendations', 'sing-along']);
   });
 });
 
@@ -43,6 +46,13 @@ describe('catch-all route dispatch', () => {
     serve(page({ module_key: 'recommendations' }));
     const tree = flat(await DynamicPage({ params: Promise.resolve({ slug: segs() }) }));
     expect(tree.some((e) => e.type === RecommendationsModule)).toBe(true);
+    expect(tree.some((e) => e.type === PageRenderer)).toBe(false);
+  });
+
+  it('renders the sing-along module for its module-backed page', async () => {
+    serve(page({ module_key: 'sing-along' }));
+    const tree = flat(await DynamicPage({ params: Promise.resolve({ slug: segs() }) }));
+    expect(tree.some((e) => e.type === SingAlongModule)).toBe(true);
     expect(tree.some((e) => e.type === PageRenderer)).toBe(false);
   });
 
