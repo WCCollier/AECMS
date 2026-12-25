@@ -157,7 +157,7 @@ describe('recommendations callout settings', () => {
   it('serves defaults for every key when unset', async () => {
     const ctrl = new PublicSettingsController({ getEffective: jest.fn().mockResolvedValue('') } as any);
     const res = await ctrl.getRecommendations();
-    expect(Object.keys(res)).toHaveLength(7);
+    expect(Object.keys(res)).toHaveLength(8);
     expect(res).toEqual(CALLOUT_DEFAULTS);
   });
 
@@ -172,6 +172,28 @@ describe('recommendations callout settings', () => {
     const ctrl = new SettingsController(settings, {} as any);
     await ctrl.updateRecommendations({ updates: { 'recommendations.substack_heading': 'Hello', 'general.site_title': 'hax', 'payment.stripe_secret_key_enc': 'x' } }, { user: { id: 'u' } });
     expect(settings.set).toHaveBeenCalledWith({ 'recommendations.substack_heading': 'Hello' }, 'u');
+  });
+
+  it('resolves the suggestion intro default, custom value, and saves it via the gated endpoint', async () => {
+    const k = 'recommendations.suggestion_intro';
+    expect(CALLOUT_DEFAULTS[k]).toBe("Found a new or updated recommendation from someone already in this graph? We'll check it out! Tell us where to find that person's recommendation and we'll go read it and update the graph.");
+    const unset = new PublicSettingsController({ getEffective: jest.fn().mockResolvedValue('') } as any);
+    expect((await unset.getRecommendations())[k]).toBe(CALLOUT_DEFAULTS[k]);
+    const store: Record<string, string> = {};
+    const settings: any = { set: jest.fn(async (u: Record<string, string>) => Object.assign(store, u)), getEffective: jest.fn(async (key: string) => store[key] ?? '') };
+    await new SettingsController(settings, {} as any).updateRecommendations({ updates: { [k]: '  Custom intro  ' } }, { user: { id: 'u' } });
+    expect(store[k]).toBe('Custom intro');
+    expect((await new PublicSettingsController(settings).getRecommendations())[k]).toBe('Custom intro');
+    await new SettingsController(settings, {} as any).updateRecommendations({ updates: { [k]: '' } }, { user: { id: 'u' } });
+    expect((await new PublicSettingsController(settings).getRecommendations())[k]).toBe(CALLOUT_DEFAULTS[k]);
+  });
+
+  it('validates the suggestion intro: 1000 max, no HTML', () => {
+    const k = 'recommendations.suggestion_intro';
+    expect(sanitizeCalloutUpdates({ [k]: 'x'.repeat(1000) })[k]).toHaveLength(1000);
+    expect(() => sanitizeCalloutUpdates({ [k]: 'x'.repeat(1001) })).toThrow(BadRequestException);
+    expect(() => sanitizeCalloutUpdates({ [k]: 'hi <script>x</script>' })).toThrow(BadRequestException);
+    expect(sanitizeCalloutUpdates({ [k]: '   ' })).toEqual({ [k]: '' });
   });
 
   it('validates urls and plain text, allowing empty to revert', () => {
