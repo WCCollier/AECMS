@@ -23,6 +23,7 @@ import { AuditLogService } from '../audit/audit.service';
 import { CAPABILITY_DEFINITIONS } from '../capabilities/capability-definitions';
 import { LocalKeyProvider } from '../settings/local-key.provider';
 import { EncryptionService } from '../encryption/encryption.service';
+import { userHasBackstageAccess, usersWithBackstageAccess } from './backstage-access';
 
 @Injectable()
 export class AuthService {
@@ -220,20 +221,12 @@ export class AuthService {
     await this.assertApproved(user);
 
     // Owner always has backstage access; others must hold at least one backstage-scoped capability
-    const effectiveRole = user.role_name;
-    if (effectiveRole !== 'owner') {
-      const backstageCap = await this.prisma.capability.findFirst({
-        where: {
-          scope: 'backstage',
-          OR: [
-            { user_capabilities: { some: { user_id: user.id } } },
-            { role_capabilities: { some: { role_name: effectiveRole, enabled: true } } },
-          ],
-        },
-      });
-      if (!backstageCap) {
-        throw new ForbiddenException('Backstage access requires at least one backstage-scoped capability');
+    if (!(await this.hasBackstageAccess(user.id, user.role_name))) {
+      // An exemption is meaningless without backstage access — clear it lazily
+      if (user.mfa_exempt) {
+        await this.prisma.user.update({ where: { id: user.id }, data: { mfa_exempt: false } });
       }
+      throw new ForbiddenException('Backstage access requires at least one backstage-scoped capability');
     }
 
     await this.prisma.user.update({
@@ -241,36 +234,39 @@ export class AuthService {
       data: { last_login_at: new Date() },
     });
 
+    // Enrolled users are always challenged, exempt or not — exemption only means
+    // "may skip enrolling".
     if (user.totp_enabled) {
       const preAuthToken = await this.generatePreAuthToken(user.id);
       return { requiresTwoFactor: true, preAuthToken };
     }
 
-    // 2FA not yet set up — grant backstage access with 7-day tokens and flag setup required
-    const tokens = await this.generateTokens(user.id, user.email, user.role_name, '7d', 'backstage');
-    await this.storeRefreshToken(user.id, tokens.refreshToken, '7d', 'backstage');
+    const userInfo = {
+      id: user.id,
+      email: user.email,
+      firstName: await this.decryptName(user.first_name_enc),
+      lastName: await this.decryptName(user.last_name_enc),
+      role: user.role_name,
+      emailVerified: user.email_verified,
+    };
 
-    if (user.role_name === 'owner') {
-      this.syncOwnerCapabilities(user.id).catch((e) =>
-        console.error('[auth] syncOwnerCapabilities failed:', e?.message),
-      );
+    // Backstage access requires 2FA unless the Owner exempted this user. Not
+    // enrolled and not exempt: issue ONLY a short-lived setup token. It carries no
+    // session_type and no refresh row, and the JWT strategy rejects it everywhere
+    // except the 2FA enrollment endpoints.
+    if (!user.mfa_exempt) {
+      const setupToken = await this.generateSetupToken(user.id);
+      await this.auditLog.log({ event_type: 'auth.2fa_setup_required', user_id: user.id, metadata: { session_type: 'backstage' } });
+      return { requiresTwoFactor: false, twoFactorSetupRequired: true, setupToken, user: userInfo };
     }
 
-    await this.auditLog.log({ event_type: 'auth.login', user_id: user.id, metadata: { session_type: 'backstage', two_factor_setup_required: true } });
+    const tokens = await this.generateTokens(user.id, user.email, user.role_name, '7d', 'backstage');
+    const storedToken = await this.storeRefreshToken(user.id, tokens.refreshToken, '7d', 'backstage');
+    await this.revokeOtherBackstageSessions(user.id, storedToken.id);
 
-    return {
-      requiresTwoFactor: false,
-      twoFactorSetupRequired: true,
-      ...tokens,
-      user: {
-        id: user.id,
-        email: user.email,
-        firstName: await this.decryptName(user.first_name_enc),
-        lastName: await this.decryptName(user.last_name_enc),
-        role: user.role_name,
-        emailVerified: user.email_verified,
-      },
-    };
+    await this.auditLog.log({ event_type: 'auth.login', user_id: user.id, metadata: { session_type: 'backstage', mfa_exempt: true } });
+
+    return { requiresTwoFactor: false, ...tokens, user: userInfo };
   }
 
   /**
@@ -353,7 +349,7 @@ export class AuthService {
   /**
    * Verify setup code and permanently enable 2FA for the user
    */
-  async enableTwoFactor(userId: string, code: string): Promise<{ success: boolean }> {
+  async enableTwoFactor(userId: string, code: string): Promise<AuthResponse & { message: string }> {
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
     if (!user || !user.totp_secret_enc) throw new BadRequestException('2FA setup not initiated');
     if (user.totp_enabled) throw new BadRequestException('2FA is already enabled');
@@ -367,7 +363,46 @@ export class AuthService {
       data: { totp_enabled: true },
     });
 
-    return { success: true };
+    // Enrolling completes the backstage login: mint the full 7-day session now.
+    const tokens = await this.generateTokens(user.id, user.email, user.role_name, '7d', 'backstage');
+    const storedToken = await this.storeRefreshToken(user.id, tokens.refreshToken, '7d', 'backstage');
+    const revoked = await this.revokeOtherBackstageSessions(user.id, storedToken.id);
+
+    if (user.role_name === 'owner') {
+      this.syncOwnerCapabilities(user.id).catch((e) =>
+        console.error('[auth] syncOwnerCapabilities failed:', e?.message),
+      );
+    }
+
+    await this.auditLog.log({ event_type: 'auth.2fa_enabled', user_id: user.id, metadata: { session_type: 'backstage' } });
+    if (revoked > 0) {
+      await this.auditLog.log({ event_type: 'auth.sessions_revoked', user_id: user.id, metadata: { count: revoked, session_type: 'backstage' } });
+    }
+
+    return {
+      message: '2FA enabled successfully',
+      ...tokens,
+      user: {
+        id: user.id,
+        email: user.email,
+        firstName: await this.decryptName(user.first_name_enc),
+        lastName: await this.decryptName(user.last_name_enc),
+        role: user.role_name,
+        emailVerified: user.email_verified,
+      },
+    };
+  }
+
+  /**
+   * Issue a short-lived (15 min) token that may only be used to enroll in 2FA.
+   */
+  private async generateSetupToken(userId: string): Promise<string> {
+    const jwtSecret = this.configService.get<string>('jwt.secret');
+    if (!jwtSecret) throw new Error('JWT secret not configured');
+    return this.jwtService.signAsync(
+      { sub: userId, scope: 'setup_2fa' },
+      { secret: jwtSecret, expiresIn: '15m' },
+    );
   }
 
   /**
@@ -397,6 +432,11 @@ export class AuthService {
         secret: jwtSecret,
       });
 
+      // Scoped tokens (pre_2fa, setup_2fa) are never refresh tokens
+      if (payload.scope) {
+        throw new UnauthorizedException('Invalid refresh token');
+      }
+
       // Hash the token to find it in database
       const tokenHash = this.hashToken(refreshToken);
 
@@ -417,6 +457,20 @@ export class AuthService {
 
       if (!storedToken) {
         throw new UnauthorizedException('Invalid refresh token');
+      }
+
+      // Backstage sessions must still satisfy the MFA rule at every rotation
+      if (storedToken.session_type === 'backstage') {
+        const stillAllowed =
+          (storedToken.user.totp_enabled || storedToken.user.mfa_exempt) &&
+          (await this.hasBackstageAccess(storedToken.user.id, storedToken.user.role_name));
+        if (!stillAllowed) {
+          await this.prisma.refreshToken.update({
+            where: { id: storedToken.id },
+            data: { revoked_at: new Date() },
+          });
+          throw new UnauthorizedException('Backstage session no longer permitted');
+        }
       }
 
       // Revoke old refresh token
@@ -520,21 +574,12 @@ export class AuthService {
     return { has_address: false };
   }
 
-  async hasBackstageAccess(userId: string): Promise<boolean> {
-    const user = await this.prisma.user.findUnique({ where: { id: userId }, select: { role_name: true } });
-    if (!user) return false;
-    const effectiveRole = user.role_name;
-    if (effectiveRole === 'owner') return true;
-    const cap = await this.prisma.capability.findFirst({
-      where: {
-        scope: 'backstage',
-        OR: [
-          { user_capabilities: { some: { user_id: userId } } },
-          { role_capabilities: { some: { role_name: effectiveRole, enabled: true } } },
-        ],
-      },
-    });
-    return cap !== null;
+  /**
+   * The one backstage-access predicate (Owner, or any backstage-scoped capability
+   * via user or enabled role grants). Pass roleName when already loaded to skip a query.
+   */
+  async hasBackstageAccess(userId: string, roleName?: string): Promise<boolean> {
+    return userHasBackstageAccess(this.prisma, userId, roleName);
   }
 
   /**
@@ -1000,7 +1045,7 @@ export class AuthService {
 
   // ── User Management (Owner-only) ──────────────────────────────────────────
 
-  async listUsers(page: number, limit: number, search?: string) {
+  async listUsers(page: number, limit: number, search?: string, includeMfa = false) {
     const where: Record<string, unknown> = { deleted_at: null };
     if (search) {
       where.OR = [
@@ -1024,16 +1069,26 @@ export class AuthService {
           role_name: true,
           email_verified: true,
           created_at: true,
+          totp_enabled: true,
+          mfa_exempt: true,
         },
       }),
       this.prisma.user.count({ where }),
     ]);
 
-    const normalized = await Promise.all(users.map(async ({ role_name, first_name_enc, last_name_enc, ...rest }) => ({
+    // Two queries for the whole page, not one per user
+    const withAccess = includeMfa
+      ? await usersWithBackstageAccess(this.prisma, users)
+      : new Set<string>();
+
+    const normalized = await Promise.all(users.map(async ({ role_name, first_name_enc, last_name_enc, totp_enabled, mfa_exempt, ...rest }) => ({
       ...rest,
       first_name: await this.decryptName(first_name_enc),
       last_name: await this.decryptName(last_name_enc),
       role: role_name,
+      ...(includeMfa
+        ? { totp_enabled, mfa_exempt, has_backstage_access: withAccess.has(rest.id) }
+        : {}),
     })));
     return { data: normalized, total, page, limit, pages: Math.ceil(total / limit) };
   }
@@ -1056,11 +1111,24 @@ export class AuthService {
 
     const oldRole = target.role_name;
 
+    // Only an Owner can make or unmake an Owner
+    if (newRole === 'owner' || oldRole === 'owner') {
+      const actor = await this.prisma.user.findUnique({ where: { id: actorId }, select: { role_name: true } });
+      if (actor?.role_name !== 'owner') {
+        throw new ForbiddenException('Only an Owner can grant or remove the Owner role');
+      }
+    }
+
     await this.prisma.user.update({ where: { id: targetId }, data: { role_name: newRole } });
 
     // Owner logins copy every capability onto the user; remove them on demotion
     if (oldRole === 'owner' && newRole !== 'owner') {
       await this.prisma.userCapability.deleteMany({ where: { user_id: targetId } });
+    }
+
+    // An MFA exemption only makes sense while the user can reach backstage
+    if (target.mfa_exempt && !(await this.hasBackstageAccess(targetId, newRole))) {
+      await this.prisma.user.update({ where: { id: targetId }, data: { mfa_exempt: false } });
     }
 
     await this.auditLog.log({
@@ -1070,6 +1138,114 @@ export class AuthService {
     });
 
     return { message: `Role changed from ${oldRole} to ${newRole}` };
+  }
+
+  // ── Two-factor management ─────────────────────────────────────────────────
+
+  /**
+   * Exempt (or re-require) 2FA for a backstage user. Exemption only means "may
+   * skip enrolling" — an enrolled user is still challenged at every login.
+   */
+  async setMfaExempt(actorId: string, targetId: string, exempt: boolean): Promise<{ message: string; mfa_exempt: boolean }> {
+    if (actorId === targetId) {
+      throw new ForbiddenException('You cannot change your own two-factor requirement');
+    }
+    const target = await this.prisma.user.findFirst({ where: { id: targetId, deleted_at: null } });
+    if (!target) throw new NotFoundException('User not found');
+    if (target.role_name === 'owner') {
+      throw new ForbiddenException('The Owner always requires two-factor authentication');
+    }
+    if (!(await this.hasBackstageAccess(target.id, target.role_name))) {
+      throw new BadRequestException('This user has no backstage access, so two-factor does not apply');
+    }
+
+    const before = target.mfa_exempt;
+    await this.prisma.user.update({ where: { id: targetId }, data: { mfa_exempt: exempt } });
+
+    await this.auditLog.log({
+      event_type: 'user.mfa_exempt_changed',
+      user_id: actorId,
+      metadata: { target_id: targetId, target_email: target.email, before, after: exempt },
+    });
+
+    await this.notifyMfaChange(
+      target.email,
+      exempt
+        ? 'An administrator has exempted your account from two-factor authentication. You can sign in to backstage with your password only.'
+        : 'An administrator now requires two-factor authentication for your account. At your next backstage sign-in you will be asked to set up an authenticator app.',
+    );
+
+    return { message: exempt ? 'User exempted from two-factor' : 'Two-factor now required for user', mfa_exempt: exempt };
+  }
+
+  /**
+   * Reset a user's 2FA enrollment (lost device). Needs a fresh authenticator code
+   * from the acting user, and kills the target's backstage sessions and agent tokens.
+   */
+  async resetTwoFactor(actorId: string, targetId: string, totpCode: string): Promise<{ message: string }> {
+    if (actorId === targetId) {
+      throw new ForbiddenException('You cannot reset your own two-factor authentication');
+    }
+    await this.assertTotp(actorId, totpCode);
+
+    const target = await this.prisma.user.findFirst({ where: { id: targetId, deleted_at: null } });
+    if (!target) throw new NotFoundException('User not found');
+    if (target.role_name === 'owner') {
+      const actor = await this.prisma.user.findUnique({ where: { id: actorId }, select: { role_name: true } });
+      if (actor?.role_name !== 'owner') {
+        throw new ForbiddenException("Only an Owner can reset the Owner's two-factor authentication");
+      }
+    }
+
+    await this.prisma.user.update({
+      where: { id: targetId },
+      data: { totp_enabled: false, totp_secret_enc: null, totp_backup_codes: [] },
+    });
+    const now = new Date();
+    const [sessions, agentTokens] = await Promise.all([
+      this.prisma.refreshToken.updateMany({
+        where: { user_id: targetId, session_type: 'backstage', revoked_at: null },
+        data: { revoked_at: now },
+      }),
+      this.prisma.agentToken.updateMany({
+        where: { user_id: targetId, endpoint: 'backstage', revoked_at: null },
+        data: { revoked_at: now },
+      }),
+    ]);
+
+    await this.auditLog.log({
+      event_type: 'user.mfa_reset',
+      user_id: actorId,
+      metadata: {
+        target_id: targetId,
+        target_email: target.email,
+        sessions_revoked: sessions.count,
+        agent_tokens_revoked: agentTokens.count,
+      },
+    });
+
+    await this.notifyMfaChange(
+      target.email,
+      'An administrator has reset two-factor authentication on your account and signed you out of backstage. You will be asked to set up an authenticator app at your next backstage sign-in.',
+    );
+
+    return { message: 'Two-factor authentication reset' };
+  }
+
+  /** Best-effort notice to the affected user; email trouble never fails the request. */
+  private async notifyMfaChange(email: string, message: string): Promise<void> {
+    try {
+      const siteRow = await this.prisma.siteSettings.findUnique({ where: { key: 'general.site_title' } });
+      const siteName = siteRow?.value ?? 'AECMS';
+      await this.emailProvider.send({
+        to: email,
+        subject: `Two-factor authentication change — ${siteName}`,
+        text: `${message}\n\nIf you did not expect this, contact the site owner.`,
+        html: `<div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;"><h1 style="color: #333;">Two-factor authentication</h1><p>${message}</p><p style="color: #999; font-size: 12px;">If you did not expect this, contact the site owner.</p></div>`,
+      });
+    } catch (e: any) {
+      console.error('[auth] mfa change notification failed:', e?.message);
+    }
   }
 
   // ── Registration Approval ─────────────────────────────────────────────────

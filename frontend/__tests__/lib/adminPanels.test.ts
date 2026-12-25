@@ -17,3 +17,11 @@ describe('backstage panel access', () => {
     expect(canOpen('/admin/settings', ['system.appearance'])).toBe(false);
   });
 });
+
+describe('Users panel and two-factor management', () => {
+  it('opens for user.assign_role or user.manage_mfa, alone', () => {
+    expect(canOpen('/admin/users', ['user.assign_role'])).toBe(true);
+    expect(canOpen('/admin/users', ['user.manage_mfa'])).toBe(true);
+    expect(canOpen('/admin/users', ['article.create'])).toBe(false);
+  });
+});

@@ -70,10 +70,11 @@ export class CapabilitiesController {
   @ApiResponse({ status: 201, description: 'Capability assigned successfully' })
   @ApiResponse({ status: 403, description: 'Forbidden - backstage session + system.configure required' })
   async assignCapabilityToRole(
+    @CurrentUser() currentUser: any,
     @Param('role') role: string,
     @Body() dto: AssignCapabilityToRoleDto,
   ) {
-    return this.capabilitiesService.assignCapabilityToRole(role, dto.capability_id);
+    return this.capabilitiesService.assignCapabilityToRole(role, dto.capability_id, currentUser.id);
   }
 
   @Delete('roles/:role/:capabilityId')

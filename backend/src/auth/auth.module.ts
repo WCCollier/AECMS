@@ -6,6 +6,7 @@ import { AuthService } from './auth.service';
 import { AuthController } from './auth.controller';
 import { JwtStrategy } from './strategies/jwt.strategy';
 import { BackstageGuard } from './guards/backstage.guard';
+import { SetupTokenGuard } from './guards/setup-token.guard';
 import { PrismaModule } from '../prisma/prisma.module';
 
 @Module({
@@ -24,7 +25,7 @@ import { PrismaModule } from '../prisma/prisma.module';
     }),
   ],
   controllers: [AuthController],
-  providers: [AuthService, JwtStrategy, BackstageGuard],
-  exports: [AuthService, BackstageGuard],
+  providers: [AuthService, JwtStrategy, BackstageGuard, SetupTokenGuard],
+  exports: [AuthService, BackstageGuard, SetupTokenGuard],
 })
 export class AuthModule {}

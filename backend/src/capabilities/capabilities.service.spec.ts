@@ -5,6 +5,7 @@ import {
   NotFoundException,
   ConflictException,
   BadRequestException,
+  ForbiddenException,
 } from '@nestjs/common';
 
 describe('CapabilitiesService', () => {
@@ -36,8 +37,13 @@ describe('CapabilitiesService', () => {
     capability: {
       findMany: jest.fn(),
       findUnique: jest.fn(),
+      findFirst: jest.fn(),
     },
     user: {
+      findUnique: jest.fn(),
+      update: jest.fn(),
+    },
+    role: {
       findUnique: jest.fn(),
     },
     roleCapability: {
@@ -68,8 +74,9 @@ describe('CapabilitiesService', () => {
     service = module.get<CapabilitiesService>(CapabilitiesService);
     prisma = module.get<PrismaService>(PrismaService);
 
-    // Reset all mocks before each test
-    jest.clearAllMocks();
+    // Reset all mocks (and queued implementations) before each test
+    jest.resetAllMocks();
+    mockPrismaService.role.findUnique.mockResolvedValue({ name: 'admin', protection: 'none' });
   });
 
   describe('getAllCapabilities', () => {
@@ -310,6 +317,7 @@ describe('CapabilitiesService', () => {
       };
       mockPrismaService.capability.findUnique.mockResolvedValue(mockCapability);
       mockPrismaService.roleCapability.findFirst.mockResolvedValue(null);
+      mockPrismaService.user.findUnique.mockResolvedValue({ role_name: 'owner' });
       mockPrismaService.roleCapability.create.mockResolvedValue(
         roleCapability,
       );
@@ -317,10 +325,70 @@ describe('CapabilitiesService', () => {
       const result = await service.assignCapabilityToRole(
         'admin',
         mockCapability.id,
+        'owner-1',
       );
 
       expect(result).toEqual(roleCapability);
       expect(prisma.roleCapability.create).toHaveBeenCalled();
+    });
+
+    it('rejects roles with full protection', async () => {
+      mockPrismaService.role.findUnique.mockResolvedValue({ name: 'locked', protection: 'full' });
+      await expect(
+        service.assignCapabilityToRole('locked', mockCapability.id, 'owner-1'),
+      ).rejects.toThrow(ForbiddenException);
+      expect(prisma.roleCapability.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects an unknown role', async () => {
+      mockPrismaService.role.findUnique.mockResolvedValue(null);
+      await expect(
+        service.assignCapabilityToRole('nope', mockCapability.id, 'owner-1'),
+      ).rejects.toThrow(NotFoundException);
+    });
+
+    it('rejects backstage capabilities on a constrained role (Guest bypass)', async () => {
+      mockPrismaService.role.findUnique.mockResolvedValue({ name: 'guest', protection: 'constrained' });
+      mockPrismaService.capability.findUnique.mockResolvedValue({ ...mockCapability, scope: 'backstage' });
+      await expect(
+        service.assignCapabilityToRole('guest', mockCapability.id, 'owner-1'),
+      ).rejects.toThrow(BadRequestException);
+      expect(prisma.roleCapability.create).not.toHaveBeenCalled();
+    });
+
+    it('allows customer capabilities on a constrained role', async () => {
+      mockPrismaService.role.findUnique.mockResolvedValue({ name: 'guest', protection: 'constrained' });
+      mockPrismaService.capability.findUnique.mockResolvedValue({ ...mockCapability, scope: 'customer' });
+      mockPrismaService.roleCapability.findFirst.mockResolvedValue(null);
+      mockPrismaService.user.findUnique.mockResolvedValue({ role_name: 'owner' });
+      mockPrismaService.roleCapability.create.mockResolvedValue({ id: 'rc-2' });
+      await service.assignCapabilityToRole('guest', mockCapability.id, 'owner-1');
+      expect(prisma.roleCapability.create).toHaveBeenCalled();
+    });
+
+    it('lets a non-owner grant only what they hold', async () => {
+      mockPrismaService.capability.findUnique.mockResolvedValue({ ...mockCapability, scope: 'customer' });
+      mockPrismaService.roleCapability.findFirst.mockResolvedValue(null);
+      mockPrismaService.user.findUnique.mockResolvedValue({ role_name: 'admin' });
+      mockPrismaService.roleCapability.findMany.mockResolvedValue([]);
+      mockPrismaService.userCapability.findMany.mockResolvedValue([]);
+      mockPrismaService.capability.findMany.mockResolvedValue([{ name: 'article.create' }]);
+
+      await expect(
+        service.assignCapabilityToRole('admin', mockCapability.id, 'admin-1'),
+      ).rejects.toThrow(ForbiddenException);
+      expect(prisma.roleCapability.create).not.toHaveBeenCalled();
+
+      mockPrismaService.roleCapability.findMany.mockResolvedValue([{ capability_id: mockCapability.id }]);
+      mockPrismaService.roleCapability.create.mockResolvedValue({ id: 'rc-3' });
+      await service.assignCapabilityToRole('admin', mockCapability.id, 'admin-1');
+      expect(prisma.roleCapability.create).toHaveBeenCalled();
+    });
+
+    it('refuses to grant when the acting user is unknown', async () => {
+      mockPrismaService.capability.findUnique.mockResolvedValue(mockCapability);
+      mockPrismaService.roleCapability.findFirst.mockResolvedValue(null);
+      await expect(service.assignCapabilityToRole('admin', mockCapability.id)).rejects.toThrow(ForbiddenException);
     });
   });
 
@@ -402,7 +470,9 @@ describe('CapabilitiesService', () => {
         granted_by: 'granter-1',
         capability: mockCapability,
       };
-      mockPrismaService.user.findUnique.mockResolvedValue({ role_name: 'admin' });
+      mockPrismaService.user.findUnique.mockImplementation(async ({ where }: any) =>
+        where.id === 'granter-1' ? { role_name: 'owner' } : { role_name: 'admin' },
+      );
       mockPrismaService.capability.findUnique.mockResolvedValue(mockCapability);
       mockPrismaService.userCapability.findFirst.mockResolvedValue(null);
       mockPrismaService.userCapability.create.mockResolvedValue(
@@ -417,6 +487,26 @@ describe('CapabilitiesService', () => {
 
       expect(result).toEqual(userCapability);
       expect(prisma.userCapability.create).toHaveBeenCalled();
+    });
+
+    it('blocks self-grant', async () => {
+      await expect(
+        service.assignCapabilityToUser('granter-1', mockCapability.id, 'granter-1'),
+      ).rejects.toThrow(ForbiddenException);
+      expect(prisma.userCapability.create).not.toHaveBeenCalled();
+    });
+
+    it('blocks a non-owner granting a capability they do not hold', async () => {
+      mockPrismaService.user.findUnique.mockResolvedValue({ role_name: 'admin' });
+      mockPrismaService.capability.findUnique.mockResolvedValue(mockCapability);
+      mockPrismaService.userCapability.findFirst.mockResolvedValue(null);
+      mockPrismaService.roleCapability.findMany.mockResolvedValue([]);
+      mockPrismaService.userCapability.findMany.mockResolvedValue([]);
+      mockPrismaService.capability.findMany.mockResolvedValue([{ name: 'article.create' }]);
+      await expect(
+        service.assignCapabilityToUser(mockUser.id, mockCapability.id, 'granter-1'),
+      ).rejects.toThrow(/article\.create/);
+      expect(prisma.userCapability.create).not.toHaveBeenCalled();
     });
   });
 
@@ -443,6 +533,32 @@ describe('CapabilitiesService', () => {
       expect(prisma.userCapability.delete).toHaveBeenCalledWith({
         where: { id: userCapability.id },
       });
+      expect(prisma.user.update).not.toHaveBeenCalled();
+    });
+
+    it('clears mfa_exempt when removal leaves the user without backstage access', async () => {
+      mockPrismaService.userCapability.findFirst.mockResolvedValue({ id: 'uc-1' });
+      mockPrismaService.userCapability.delete.mockResolvedValue({});
+      mockPrismaService.user.findUnique.mockResolvedValue({ mfa_exempt: true, role_name: 'member' });
+      mockPrismaService.capability.findFirst.mockResolvedValue(null);
+
+      await service.removeCapabilityFromUser(mockUser.id, mockCapability.id);
+
+      expect(prisma.user.update).toHaveBeenCalledWith({
+        where: { id: mockUser.id },
+        data: { mfa_exempt: false },
+      });
+    });
+
+    it('keeps mfa_exempt when the user still has backstage access via their role', async () => {
+      mockPrismaService.userCapability.findFirst.mockResolvedValue({ id: 'uc-1' });
+      mockPrismaService.userCapability.delete.mockResolvedValue({});
+      mockPrismaService.user.findUnique.mockResolvedValue({ mfa_exempt: true, role_name: 'admin' });
+      mockPrismaService.capability.findFirst.mockResolvedValue({ id: 'bc' });
+
+      await service.removeCapabilityFromUser(mockUser.id, mockCapability.id);
+
+      expect(prisma.user.update).not.toHaveBeenCalled();
     });
   });
 });

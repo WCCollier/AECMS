@@ -32,6 +32,7 @@ import { ResetPasswordDto } from './dto/reset-password.dto';
 import { UpdateShippingAddressDto } from './dto/shipping-address.dto';
 import { UpdateProfileDto } from './dto/update-profile.dto';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
+import { SetupTokenGuard } from './guards/setup-token.guard';
 
 @ApiTags('auth')
 @Controller('auth')
@@ -112,7 +113,7 @@ export class AuthController {
   async me(@Request() req: any) {
     const [user, hasBackstageAccess] = await Promise.all([
       this.authService.validateUser(req.user.id),
-      this.authService.hasBackstageAccess(req.user.id),
+      this.authService.hasBackstageAccess(req.user.id, req.user.role),
     ]);
     return {
       id: user.id,
@@ -218,7 +219,7 @@ export class AuthController {
   }
 
   @Post('2fa/setup')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(SetupTokenGuard)
   @ApiBearerAuth()
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Generate TOTP secret for 2FA enrollment' })
@@ -228,11 +229,11 @@ export class AuthController {
   }
 
   @Post('2fa/enable')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(SetupTokenGuard)
   @ApiBearerAuth()
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Confirm TOTP code and enable 2FA' })
-  @ApiResponse({ status: 200, description: '2FA enabled successfully' })
+  @ApiResponse({ status: 200, description: '2FA enabled; full backstage tokens issued' })
   @ApiResponse({ status: 400, description: 'Invalid verification code' })
   async enableTwoFactor(@Request() req: any, @Body() dto: EnableTwoFactorDto) {
     return this.authService.enableTwoFactor(req.user.id, dto.code);

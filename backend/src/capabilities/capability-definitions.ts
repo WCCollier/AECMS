@@ -40,6 +40,7 @@ export const CAPABILITY_DEFINITIONS: CapabilityDefinition[] = [
   // Users
   { name: 'user.assign_role',    category: 'users',     scope: 'backstage', description: 'Assign user roles' },
   { name: 'user.assign_capability', category: 'users',  scope: 'backstage', description: 'Assign capabilities to users' },
+  { name: 'user.manage_mfa', category: 'users', scope: 'backstage', description: 'Manage two-factor authentication exemptions and resets for backstage users' },
   // Comments & Reviews
   { name: 'comment.view.all',    category: 'content',   scope: 'customer', description: 'View all comments' },
   { name: 'comment.moderate',    category: 'content',   scope: 'customer', description: 'Moderate comments' },
