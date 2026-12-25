@@ -16,7 +16,6 @@ import { RESERVED_ROUTE_SLUGS } from '../common/public-routes';
 const RESERVED_SLUGS = [
   ...RESERVED_ROUTE_SLUGS, // content segments (+ legacy aliases) — see common/public-routes.ts
   'cart', 'checkout', 'account',
-  'recommendations', // FR-022 public graph page
   'get', // FR-021 device links: /get/<token>
   'confirm-delivery', // FR-021 device-link verification: /confirm-delivery/<token>
   'order-confirmation', 'admin', 'auth', 'api',
@@ -376,6 +375,17 @@ export class PagesService {
     this.checkEditAccess(page, userId, isAdmin);
     this.checkPublishAccess(page.status, dto.status, canPublish);
 
+    // Module-backed pages: the module renders the body, so content and template are locked.
+    // Route (slug/parent), title, status, visibility, nav and SEO stay editable.
+    if (page.module_key) {
+      if (dto.content !== undefined && dto.content !== page.content) {
+        throw new BadRequestException(`This page's content is managed by the "${page.module_key}" module and cannot be edited here.`);
+      }
+      if (dto.template !== undefined && dto.template !== page.template) {
+        throw new BadRequestException(`This page's template is managed by the "${page.module_key}" module and cannot be changed.`);
+      }
+    }
+
     // Prevent the system homepage page from having its slug changed
     if (page.slug === '_home_' && dto.slug && dto.slug !== '_home_') {
       throw new ConflictException('The system homepage slug "_home_" cannot be changed.');
@@ -538,6 +548,11 @@ export class PagesService {
     // The _home_ page is a system fallback — it must not be deleted via API
     if (page.slug === '_home_') {
       throw new ForbiddenException('The system homepage page (_home_) cannot be deleted.');
+    }
+
+    // Module-backed pages are the mount point of a feature; unpublish them instead.
+    if (page.module_key) {
+      throw new BadRequestException(`This page is the mount point of the "${page.module_key}" module and cannot be deleted. Unpublish it instead.`);
     }
 
     // Check delete permissions

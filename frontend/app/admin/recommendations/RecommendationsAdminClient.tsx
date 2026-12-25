@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import Link from 'next/link';
 import useSWR from 'swr';
 import adminApi from '@/lib/adminApi';
 import { getErrorMessage } from '@/lib/api';
@@ -250,12 +251,58 @@ function Suggestions() {
   );
 }
 
+interface PageInfo {
+  id: string;
+  path: string;
+  slug: string;
+  title: string;
+  status: 'draft' | 'published' | 'archived';
+  visibility: 'public' | 'logged_in_only' | 'admin_only';
+}
+
+const VISIBILITY_LABEL: Record<PageInfo['visibility'], string> = {
+  public: 'public',
+  logged_in_only: 'signed-in members only',
+  admin_only: 'admins only',
+};
+
+/** Where the module is mounted. The CMS page is the single switch for route, visibility and SEO. */
+function PageBanner() {
+  const { data, error } = useSWR<PageInfo | null>('/recommendations/admin/page-info', fetcher);
+  if (data === undefined && !error) return null;
+  if (!data) {
+    return (
+      <p role="status" className="mb-4 rounded-lg border border-yellow-500/30 bg-yellow-500/10 px-3 py-2 text-sm">
+        No CMS page mounts the recommendations module, so visitors get a 404. Redeploy to run the seed, or ask the owner to restore it.
+      </p>
+    );
+  }
+  const live = data.status === 'published';
+  return (
+    <div role="status" className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-border bg-surface px-3 py-2 text-sm">
+      <span className="text-text-muted">Public page:</span>
+      {live ? (
+        <a href={data.path} target="_blank" rel="noopener noreferrer" className="font-mono text-accent hover:underline">{data.path}</a>
+      ) : (
+        <span className="font-mono">{data.path}</span>
+      )}
+      <span className={`rounded-full px-2 py-0.5 text-xs ${live ? 'bg-green-500/10 text-green-600' : 'bg-yellow-500/10 text-yellow-600'}`}>{data.status}</span>
+      <span className="text-xs text-text-muted">{VISIBILITY_LABEL[data.visibility]}</span>
+      {!live && <span className="text-xs text-text-muted">(visitors get a 404 until it is published)</span>}
+      <Link href={`/admin/pages/${data.id}/edit`} className="ml-auto text-accent hover:underline">
+        Route, visibility &amp; SEO →
+      </Link>
+    </div>
+  );
+}
+
 export function RecommendationsAdminClient() {
   const [tab, setTab] = useState<Tab>('datasets');
   const tabs: [Tab, string][] = [['datasets', 'Datasets'], ['callouts', 'Callouts'], ['suggestions', 'Suggestions']];
   return (
     <div className="p-6">
       <h1 className="mb-4 text-2xl font-bold">Recommendations</h1>
+      <PageBanner />
       <div role="tablist" className="mb-6 flex gap-2 border-b border-border">
         {tabs.map(([id, label]) => (
           <button

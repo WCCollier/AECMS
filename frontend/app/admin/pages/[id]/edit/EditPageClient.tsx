@@ -3,7 +3,7 @@
 import { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { ArrowLeft, Eye, LayoutTemplate, ArrowUpCircle } from 'lucide-react';
+import { ArrowLeft, Eye, LayoutTemplate, ArrowUpCircle, Puzzle } from 'lucide-react';
 import { Button, Input } from '@/components/ui';
 import adminApi from '@/lib/adminApi';
 import { useHasCap } from '@/lib/backstageCaps';
@@ -115,6 +115,7 @@ export function EditPageClient({ pageId }: EditPageClientProps) {
   const [fontImport, setFontImport] = useState<string | undefined>(undefined);
   const [fontVariables, setFontVariables] = useState<SectionsPageContent['fontVariables']>(undefined);
 
+  const [visibility, setVisibility] = useState<Page['visibility']>('public');
   const [showInNav, setShowInNav] = useState(true);
   const [parentId, setParentId] = useState<string | null>(null);
   const [metaTitle, setMetaTitle] = useState('');
@@ -162,6 +163,7 @@ export function EditPageClient({ pageId }: EditPageClientProps) {
       setSlug(p.slug);
       setStatus(p.status);
       setShowInNav((p as unknown as { show_in_nav?: boolean }).show_in_nav ?? true);
+      setVisibility(p.visibility ?? 'public');
       setParentId(p.parent_id ?? null);
       setMetaTitle((p as any).meta_title ?? '');
       setMetaDescription((p as any).meta_description ?? '');
@@ -187,6 +189,7 @@ export function EditPageClient({ pageId }: EditPageClientProps) {
         setSlug(p.slug);
         setStatus(p.status);
         setShowInNav((p as unknown as { show_in_nav?: boolean }).show_in_nav ?? true);
+        setVisibility(p.visibility ?? 'public');
         setParentId(p.parent_id ?? null);
         setMetaTitle((p as any).meta_title ?? '');
         setMetaDescription((p as any).meta_description ?? '');
@@ -221,6 +224,10 @@ export function EditPageClient({ pageId }: EditPageClientProps) {
     setDirty(true);
   };
 
+  // Module-backed pages: a code module renders the body, so only route/title/status/visibility/nav/SEO are editable.
+  const moduleKey = page?.module_key ?? null;
+  const isModule = !!moduleKey;
+
   const handleSave = async () => {
     if (!title.trim()) { setError('Title is required.'); return; }
     setSaving(true);
@@ -239,8 +246,9 @@ export function EditPageClient({ pageId }: EditPageClientProps) {
       const body: Record<string, unknown> = {
         title: title.trim(),
         slug,
-        content: JSON.stringify(pageContent),
+        ...(isModule ? {} : { content: JSON.stringify(pageContent) }),
         status,
+        visibility,
         show_in_nav: showInNav,
         parent_id: parentId,
         meta_title: metaTitle || undefined,
@@ -249,7 +257,7 @@ export function EditPageClient({ pageId }: EditPageClientProps) {
       };
 
       // layout column only relevant for legacy pages
-      if (contentMode === 'legacy') body.layout = layout;
+      if (contentMode === 'legacy' && !isModule) body.layout = layout;
 
       await adminApi.patch(`/pages/${pageId}`, body);
 
@@ -296,7 +304,7 @@ export function EditPageClient({ pageId }: EditPageClientProps) {
             <Eye className="w-4 h-4" />
             Preview
           </a>
-          {contentMode === 'legacy' && getZonesForLayout(layout).length > 1 && (
+          {!isModule && contentMode === 'legacy' && getZonesForLayout(layout).length > 1 && (
             <button
               type="button"
               onClick={() => setPreviewSmall(v => !v)}
@@ -382,6 +390,19 @@ export function EditPageClient({ pageId }: EditPageClientProps) {
               ))}
             </select>
           </div>
+          <div>
+            <label htmlFor="page_visibility" className="block text-sm font-medium mb-1">Visibility</label>
+            <select
+              id="page_visibility"
+              value={visibility}
+              onChange={(e) => { setVisibility(e.target.value as Page['visibility']); setDirty(true); }}
+              className="w-full text-sm px-3 py-1.5 border border-border rounded-lg bg-background"
+            >
+              <option value="public">Public</option>
+              <option value="logged_in_only">Signed-in members only</option>
+              <option value="admin_only">Admins only</option>
+            </select>
+          </div>
           <div className="flex items-center gap-2 pt-5">
             <input
               type="checkbox"
@@ -410,8 +431,27 @@ export function EditPageClient({ pageId }: EditPageClientProps) {
         </div>
       </div>
 
+      {isModule && (
+        <div className="mb-6 p-4 rounded-lg border border-accent/30 bg-accent/5" data-testid="module-callout">
+          <div className="flex items-center gap-2 mb-1">
+            <Puzzle className="w-4 h-4 text-accent" />
+            <span className="text-sm font-semibold">Module page</span>
+            <span className="text-xs px-2 py-0.5 rounded-full bg-accent/15 text-accent font-medium">{moduleKey}</span>
+          </div>
+          <p className="text-sm text-foreground/70">
+            This page&apos;s body is rendered by the <strong>{moduleKey}</strong> module, so there is no body editor here.
+            You can still change its title, URL, parent, visibility, navigation and SEO below. Visibility controls who can see the module, including its data.
+          </p>
+          {moduleKey === 'recommendations' && (
+            <Link href="/admin/recommendations" className="inline-block mt-2 text-sm text-accent hover:underline">
+              Manage recommendations data →
+            </Link>
+          )}
+        </div>
+      )}
+
       {/* Layout mode: legacy shows selector + upgrade option; sections shows badge */}
-      {contentMode === 'legacy' ? (
+      {isModule ? null : contentMode === 'legacy' ? (
         <div className="mb-6">
           <p className="text-sm font-medium mb-2">Layout</p>
           <div className="flex flex-wrap gap-2 mb-3">
@@ -461,7 +501,7 @@ export function EditPageClient({ pageId }: EditPageClientProps) {
       )}
 
       {/* Content editor */}
-      {contentMode === 'legacy' ? (
+      {isModule ? null : contentMode === 'legacy' ? (
         <PageZoneEditor
           key={zoneKey}
           layout={layout}

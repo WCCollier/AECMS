@@ -64,6 +64,13 @@ Turnstile logic moved out of `AuthService` into `auth/captcha.service.ts`. Regis
 Built: schema + migration, zod validation, service/controller, callout settings, MCP tools, CaptchaService extraction, public page, graph, admin panel.
 Notes for deploy: run the migration (additive); grant `recommendations.publish` to the roles that should publish; set a Turnstile secret + site key or the suggestion form stays hidden and the endpoint refuses (fail-closed).
 
+### v2: module-backed CMS page + 3D galaxy
+
+- `Page.module_key` (nullable, partial unique index; migration `20261225180000_add_page_module_key`, additive). A seeded page (`slug: recommendations`, `module_key: recommendations`) mounts the module through the catch-all route via `frontend/lib/modules.ts`; the old hard-coded `/recommendations` route and sitemap entry are gone, and `recommendations` is no longer a reserved slug. Seeding never clobbers an existing root page with that slug (it logs and skips).
+- The page is the single switch: route, nesting, status, visibility and SEO are edited in `/admin/pages/[id]/edit`; `GET /recommendations/graph` and `POST /recommendations/suggestions` return 404 unless the page is published and visible to the caller. Module pages cannot be deleted, and their content/template cannot be edited (API, editor or MCP `update_page_draft`).
+- UI: sticky drawer (118px / 380px / hidden) with a Canvas 2D galaxy (golden-angle disk, northern-hemisphere camera, one isotropic scale, 0.018 rad/s idle drift), info and legend pills, an always-visible chyron, and a tabbed catalogue.
+- Known limit: the site's auth is Bearer-only, so server rendering is anonymous. Signed-in-only and admin-only module pages are enforced by the API but the catch-all route cannot render them (same as any signed-in-only CMS page today).
+
 ## Testing Guide
 
 1. Upload a dataset at `/admin/recommendations` (Datasets) → draft with diff; Publish → `/recommendations` shows it within ~5 min (ISR).

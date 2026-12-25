@@ -45,20 +45,28 @@ describe('source links', () => {
   });
 });
 
-describe('support callouts', () => {
+describe('support callouts (chyron)', () => {
   const settings = { ...CALLOUT_DEFAULTS } as any;
 
-  it('renders the configured copy and links', () => {
+  it('renders the configured copy and links on a slim banner', () => {
     render(<SupportCallouts settings={{ ...settings, 'recommendations.support_heading': 'Back us', 'recommendations.substack_url': 'https://s.example.com' }} />);
-    expect(screen.getByRole('heading', { name: 'Back us' })).toBeInTheDocument();
+    expect(screen.getByText('Back us')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Give once' })).toHaveAttribute('href', CALLOUT_DEFAULTS['recommendations.support_stripe_url']);
     expect(screen.getByRole('link', { name: 'Paid Substack' })).toHaveAttribute('href', CALLOUT_DEFAULTS['recommendations.support_substack_paid_url']);
-    expect(screen.getByRole('link', { name: 'Follow on Substack' })).toHaveAttribute('href', 'https://s.example.com/');
+    expect(screen.getByRole('link', { name: CALLOUT_DEFAULTS['recommendations.substack_heading'] })).toHaveAttribute('href', 'https://s.example.com/');
+    expect(screen.queryByRole('button', { name: 'Suggest an update' })).toBeNull();
   });
 
   it('drops a link that is not https', () => {
     render(<SupportCallouts settings={{ ...settings, 'recommendations.support_stripe_url': 'javascript:alert(1)' }} />);
     expect(screen.queryByRole('link', { name: 'Give once' })).toBeNull();
+  });
+
+  it('offers a compact suggest button when suggestions are available', () => {
+    const onSuggest = jest.fn();
+    render(<SupportCallouts settings={settings} onSuggest={onSuggest} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Suggest an update' }));
+    expect(onSuggest).toHaveBeenCalled();
   });
 });
 
@@ -73,11 +81,21 @@ const edges: RecEdge[] = [
   { id: 'e2', from: 'rev', to: 'b2', relation: 'recommends', edge_type: 'passing-mention', source_url: SRC, source_status: 'dead-no-archive', date_found: '2026-01-01' },
 ];
 
+const shortlist = [{ reader_type: 'Grimdark fans', items: [{ node_id: 'b1', why: 'Brutal' }] }];
+
 describe('catalogue', () => {
-  it('lists books with their source links', () => {
-    render(<Catalogue nodes={nodes} edges={edges} shortlist={[{ reader_type: 'Grimdark fans', items: [{ node_id: 'b1', why: 'Brutal' }] }]} />);
+  it('opens on the shortlist when there is one, with source links on the card', () => {
+    render(<Catalogue nodes={nodes} edges={edges} shortlist={shortlist} />);
     expect(screen.getByRole('heading', { name: 'Grimdark fans' })).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /Archived source/ })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /Shortlist \(1\)/ })).toHaveAttribute('aria-selected', 'true');
+    // archived source: the archive link leads
+    expect(screen.getByRole('link', { name: /Archived source/ })).toHaveAttribute('href', ARC);
+  });
+
+  it('has no shortlist tab without a shortlist and opens on All Books', () => {
+    render(<Catalogue nodes={nodes} edges={edges} />);
+    expect(screen.queryByRole('tab', { name: /Shortlist/ })).toBeNull();
+    expect(screen.getByRole('tab', { name: /All Books \(2\)/ })).toHaveAttribute('aria-selected', 'true');
     expect(screen.getByText('Source unavailable')).toBeInTheDocument();
   });
 
@@ -92,16 +110,36 @@ describe('catalogue', () => {
     expect(screen.queryByText('Space Book')).toBeNull();
   });
 
-  it('reports hover and focus so the graph can highlight the node', () => {
-    const onHighlight = jest.fn();
-    render(<Catalogue nodes={nodes} edges={edges} onHighlight={onHighlight} />);
+  it('lists authors and reviewers on their own tab', () => {
+    render(<Catalogue nodes={nodes} edges={edges} />);
+    fireEvent.click(screen.getByRole('tab', { name: /Authors & Reviewers \(2\)/ }));
+    expect(screen.getByText('Reviewer A')).toBeInTheDocument();
+    expect(screen.getByText('Author B')).toBeInTheDocument();
+    expect(screen.queryByText('Sword Book')).toBeNull();
+  });
+
+  it('hover and focus light a card; click, tap and Enter pin it', () => {
+    const onHover = jest.fn();
+    const onToggleLock = jest.fn();
+    render(<Catalogue nodes={nodes} edges={edges} onHover={onHover} onToggleLock={onToggleLock} />);
     const item = document.getElementById('book-b1')!;
     fireEvent.mouseEnter(item);
-    expect(onHighlight).toHaveBeenLastCalledWith('b1');
+    expect(onHover).toHaveBeenLastCalledWith('b1');
     fireEvent.mouseLeave(item);
-    expect(onHighlight).toHaveBeenLastCalledWith(null);
+    expect(onHover).toHaveBeenLastCalledWith(null);
     fireEvent.focus(item);
-    expect(onHighlight).toHaveBeenLastCalledWith('b1');
+    expect(onHover).toHaveBeenLastCalledWith('b1');
+    fireEvent.click(item);
+    expect(onToggleLock).toHaveBeenLastCalledWith('b1');
+    fireEvent.keyDown(item, { key: 'Enter' });
+    expect(onToggleLock).toHaveBeenCalledTimes(2);
+  });
+
+  it('clicking a source link does not pin the card', () => {
+    const onToggleLock = jest.fn();
+    render(<Catalogue nodes={nodes} edges={edges} onToggleLock={onToggleLock} />);
+    fireEvent.click(screen.getByRole('link', { name: /Archived source/ }));
+    expect(onToggleLock).not.toHaveBeenCalled();
   });
 });
 
