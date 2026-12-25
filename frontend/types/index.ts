@@ -206,6 +206,8 @@ export interface Page {
   sort_order: number;
   show_in_nav: boolean;
   nav_order: number;
+  /** Set when a code module renders the body (e.g. 'recommendations'). */
+  module_key?: string | null;
   admin_can_edit: boolean;
   admin_can_delete: boolean;
   meta_title?: string | null;

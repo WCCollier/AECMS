@@ -3,7 +3,7 @@ import { PagesService } from './pages.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditLogService } from '../audit/audit.service';
 import { MediaSyncService } from '../media/media-sync.service';
-import { ConflictException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 
 describe('PagesService', () => {
   let service: PagesService;
@@ -122,6 +122,61 @@ describe('PagesService', () => {
       mockPrisma.page.findFirst.mockResolvedValue(page);
       const result = await service.findBySlug('about');
       expect(result.slug).toBe('about');
+    });
+  });
+
+  describe('module-backed pages', () => {
+    const modulePage = {
+      id: 'm-1', title: 'Recs', slug: 'recommendations', content: '{}',
+      status: 'published', visibility: 'public', template: 'full-width',
+      parent_id: null, nav_order: 0, show_in_nav: false, published_at: new Date(),
+      module_key: 'recommendations', children: [],
+      author_can_edit: true, author_can_delete: true,
+      admin_can_edit: true, admin_can_delete: true,
+      created_at: new Date(), updated_at: new Date(),
+    };
+
+    it('no longer reserves the "recommendations" slug (it is a normal CMS page now)', async () => {
+      mockPrisma.page.findFirst.mockResolvedValue(null);
+      mockPrisma.page.create.mockResolvedValue({ ...modulePage, module_key: null });
+      await expect(
+        service.create({ title: 'Recommendations', content: '{}', slug: 'recommendations' }, 'user-1', true),
+      ).resolves.toBeDefined();
+    });
+
+    it('refuses to delete a module-backed page', async () => {
+      mockPrisma.page.findUnique.mockResolvedValue(modulePage);
+      await expect(service.remove('m-1', 'u', true)).rejects.toThrow(BadRequestException);
+      expect(mockPrisma.page.delete).not.toHaveBeenCalled();
+    });
+
+    it('refuses to change content or template', async () => {
+      mockPrisma.page.findUnique.mockResolvedValue(modulePage);
+      await expect(service.update('m-1', { content: '{"x":1}' }, 'u', true, true)).rejects.toThrow(BadRequestException);
+      await expect(service.update('m-1', { template: 'sidebar' }, 'u', true, true)).rejects.toThrow(BadRequestException);
+      expect(mockPrisma.page.update).not.toHaveBeenCalled();
+    });
+
+    it('allows route, title, visibility, nav and SEO edits, and ignores module_key in the body', async () => {
+      mockPrisma.page.findUnique.mockResolvedValue(modulePage);
+      mockPrisma.page.findFirst.mockResolvedValue(null);
+      mockPrisma.page.update.mockResolvedValue({ ...modulePage, slug: 'indie-recs' });
+      mockPrisma.pageVersion.findFirst.mockResolvedValue(null);
+      const res = await service.update(
+        'm-1',
+        { slug: 'indie-recs', title: 'T', visibility: 'logged_in_only', show_in_nav: true, meta_title: 'x', content: '{}', module_key: 'hax' } as any,
+        'u', true, true,
+      );
+      const data = mockPrisma.page.update.mock.calls[0][0].data;
+      expect(data.slug).toBe('indie-recs');
+      expect(data).not.toHaveProperty('module_key');
+      expect(res.module_key).toBe('recommendations');
+    });
+
+    it('exposes module_key on responses', async () => {
+      mockPrisma.page.findFirst.mockResolvedValue(modulePage);
+      const res = await service.findByPath(['recommendations']);
+      expect(res.module_key).toBe('recommendations');
     });
   });
 });

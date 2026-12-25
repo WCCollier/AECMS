@@ -303,6 +303,9 @@ model Page {
   og_image_url        String?
   show_in_nav         Boolean     @default(true)
   nav_order           Int         @default(0)
+  // When set, the page body is rendered by a code module (e.g. 'recommendations'), not TipTap/sections.
+  // Each module mounts at most once (partial unique index in migration; Prisma can't express it).
+  module_key          String?
 
   // Granular permissions
   author_can_edit     Boolean     @default(true)

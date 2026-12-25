@@ -21,6 +21,7 @@ function make(published: any = null) {
       update: jest.fn(async ({ data }: any) => ({ id: 's1', ...data })),
       count: jest.fn().mockResolvedValue(0),
     },
+    page: { findFirst: jest.fn().mockResolvedValue(null), findUnique: jest.fn().mockResolvedValue(null) },
     capability: { findUnique: jest.fn().mockResolvedValue({ id: 'c' }) },
     roleCapability: { findMany: jest.fn().mockResolvedValue([]) },
     user: { findMany: jest.fn().mockResolvedValue([{ email: 'o@x.test' }]) },
@@ -165,5 +166,50 @@ describe('RecommendationsService', () => {
       expect(csvField('plain')).toBe('plain');
       expect(csvField('a,b')).toBe('"a,b"');
     });
+  });
+});
+
+describe('RecommendationsService — backing page gate', () => {
+  const page = (over: any = {}) => ({ id: 'pg', slug: 'recommendations', title: 'R', status: 'published', visibility: 'public', parent_id: null, ...over });
+  const setup = (p: any) => {
+    const m = make();
+    m.prisma.page.findFirst.mockResolvedValue(p);
+    return m.service;
+  };
+  const user = { id: 'u1' };
+
+  it('404 when there is no backing page or it is unpublished', async () => {
+    await expect(setup(null).assertBackingPageAccess(undefined, false)).rejects.toThrow(NotFoundException);
+    await expect(setup(page({ status: 'draft' })).assertBackingPageAccess(undefined, true)).rejects.toThrow(NotFoundException);
+    await expect(setup(page({ status: 'archived' })).assertBackingPageAccess(user, true)).rejects.toThrow(NotFoundException);
+  });
+
+  it('public: anyone, shared-cacheable only for anonymous callers', async () => {
+    const s = setup(page());
+    expect((await s.assertBackingPageAccess(undefined, false)).cacheable).toBe(true);
+    expect((await s.assertBackingPageAccess(user, false)).cacheable).toBe(false);
+  });
+
+  it('logged_in_only: 404 anonymous, allowed (never cacheable) when signed in', async () => {
+    const s = setup(page({ visibility: 'logged_in_only' }));
+    await expect(s.assertBackingPageAccess(undefined, false)).rejects.toThrow(NotFoundException);
+    expect((await s.assertBackingPageAccess(user, false)).cacheable).toBe(false);
+  });
+
+  it('admin_only: 404 for non-admins (signed in or not), allowed for admins (never cacheable)', async () => {
+    const s = setup(page({ visibility: 'admin_only' }));
+    await expect(s.assertBackingPageAccess(undefined, false)).rejects.toThrow(NotFoundException);
+    await expect(s.assertBackingPageAccess(user, false)).rejects.toThrow(NotFoundException);
+    expect((await s.assertBackingPageAccess(user, true)).cacheable).toBe(false);
+  });
+
+  it('resolves the full nested path for the admin banner', async () => {
+    const m = make();
+    m.prisma.page.findFirst.mockResolvedValue(page({ slug: 'recs', parent_id: 'b' }));
+    m.prisma.page.findUnique.mockImplementation(async ({ where }: any) =>
+      where.id === 'b' ? { slug: 'books', parent_id: 'a' } : where.id === 'a' ? { slug: 'library', parent_id: null } : null);
+    expect(await m.service.getBackingPage()).toMatchObject({ id: 'pg', path: '/library/books/recs', visibility: 'public' });
+    m.prisma.page.findFirst.mockResolvedValue(null);
+    expect(await m.service.getBackingPage()).toBeNull();
   });
 });
