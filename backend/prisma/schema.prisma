@@ -56,6 +56,7 @@ model User {
   password_reset_expires DateTime?
   totp_secret_enc       String?   // AES-256-GCM encrypted TOTP secret
   totp_enabled          Boolean   @default(false)
+  mfa_exempt            Boolean   @default(false) // Owner-granted: may use backstage without enrolling in 2FA
   totp_backup_codes     String[]  // Encrypted recovery codes
   last_login_at         DateTime?
   last_login_ip_hash    String?       // SHA-256 hash of login IP

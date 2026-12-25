@@ -2,7 +2,7 @@
 
 import { useState, useCallback, useEffect } from 'react';
 import Link from 'next/link';
-import { ArrowLeft, Search, ChevronLeft, ChevronRight, AlertTriangle, Trash2, Loader2 } from 'lucide-react';
+import { ArrowLeft, Search, ChevronLeft, ChevronRight, AlertTriangle, Trash2, Loader2, ShieldCheck } from 'lucide-react';
 import { Button, Input } from '@/components/ui';
 import adminApi from '@/lib/adminApi';
 
@@ -21,6 +21,10 @@ interface UserRow {
   role: string;
   email_verified: boolean;
   created_at: string;
+  // Present only when the viewer holds user.manage_mfa
+  totp_enabled?: boolean;
+  mfa_exempt?: boolean;
+  has_backstage_access?: boolean;
 }
 
 interface Page {
@@ -96,6 +100,21 @@ function ConfirmModal({ targetEmail, fromRole, toRole, roles, onConfirm, onCance
   );
 }
 
+function errorMessage(err: unknown, fallback: string): string {
+  const msg = (err as { response?: { data?: { message?: string | string[] } } })?.response?.data?.message ?? fallback;
+  return Array.isArray(msg) ? msg.join(', ') : msg;
+}
+
+function TwoFactorBadge({ user }: { user: UserRow }) {
+  if (user.totp_enabled) {
+    return <span className="inline-flex px-2 py-0.5 rounded text-xs font-medium bg-green-500/15 text-green-600 border border-green-500/30">Enrolled</span>;
+  }
+  if (user.mfa_exempt) {
+    return <span className="inline-flex px-2 py-0.5 rounded text-xs font-medium bg-foreground/5 text-foreground/60 border border-border">Exempt</span>;
+  }
+  return <span className="inline-flex px-2 py-0.5 rounded text-xs font-medium bg-amber-500/15 text-amber-600 border border-amber-500/30">Required — not set up</span>;
+}
+
 export function UsersClient() {
   const [page, setPage] = useState<Page | null>(null);
   const [currentPage, setCurrentPage] = useState(1);
@@ -118,6 +137,12 @@ export function UsersClient() {
   } | null>(null);
   const [deletePending, setDeletePending] = useState<UserRow | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [exemptPending, setExemptPending] = useState<UserRow | null>(null);
+  const [exempting, setExempting] = useState(false);
+  const [resetPending, setResetPending] = useState<UserRow | null>(null);
+  const [resetCode, setResetCode] = useState('');
+  const [resetting, setResetting] = useState(false);
+  const [resetError, setResetError] = useState<string | null>(null);
 
   // Resolve current user id + capabilities from sessionStorage / API
   useEffect(() => {
@@ -171,6 +196,7 @@ export function UsersClient() {
   // Reset to page 1 when search changes
   useEffect(() => { setCurrentPage(1); }, [debouncedSearch]);
 
+  const canManageMfa = userCaps.includes('user.manage_mfa');
   const canDelete = userCaps.includes('account.delete.any') || userCaps.includes('account.delete.limited');
 
   async function applyDelete(user: UserRow) {
@@ -194,6 +220,34 @@ export function UsersClient() {
     } catch (err: unknown) {
       const msg = (err as { response?: { data?: { message?: string } } })?.response?.data?.message ?? 'Role change failed.';
       alert(Array.isArray(msg) ? msg.join(', ') : msg);
+    }
+  }
+
+  async function setExempt(user: UserRow, exempt: boolean) {
+    setExempting(true);
+    try {
+      await adminApi.patch(`/users/${user.id}/mfa-exempt`, { exempt });
+      setExemptPending(null);
+      await load();
+    } catch (err: unknown) {
+      alert(errorMessage(err, 'Could not change the two-factor requirement.'));
+    } finally {
+      setExempting(false);
+    }
+  }
+
+  async function applyReset2fa(user: UserRow) {
+    setResetting(true);
+    setResetError(null);
+    try {
+      await adminApi.post(`/users/${user.id}/reset-2fa`, { totp_code: resetCode });
+      setResetPending(null);
+      setResetCode('');
+      await load();
+    } catch (err: unknown) {
+      setResetError(errorMessage(err, 'Could not reset two-factor.'));
+    } finally {
+      setResetting(false);
     }
   }
 
@@ -240,6 +294,7 @@ export function UsersClient() {
               <th className="text-left px-4 py-3 font-medium text-foreground/60">Email</th>
               <th className="text-left px-4 py-3 font-medium text-foreground/60">Name / Username</th>
               <th className="text-left px-4 py-3 font-medium text-foreground/60">Role</th>
+              {canManageMfa && <th className="text-left px-4 py-3 font-medium text-foreground/60">Two-factor</th>}
               <th className="text-left px-4 py-3 font-medium text-foreground/60">Joined</th>
               <th className="text-left px-4 py-3 font-medium text-foreground/60">Verified</th>
               {canDelete && <th className="px-4 py-3" />}
@@ -248,12 +303,12 @@ export function UsersClient() {
           <tbody>
             {loading && (
               <tr>
-                <td colSpan={5} className="px-4 py-12 text-center text-foreground/40">Loading…</td>
+                <td colSpan={5 + (canManageMfa ? 1 : 0) + (canDelete ? 1 : 0)} className="px-4 py-12 text-center text-foreground/40">Loading…</td>
               </tr>
             )}
             {!loading && page?.data.length === 0 && (
               <tr>
-                <td colSpan={5} className="px-4 py-12 text-center text-foreground/40">No users found.</td>
+                <td colSpan={5 + (canManageMfa ? 1 : 0) + (canDelete ? 1 : 0)} className="px-4 py-12 text-center text-foreground/40">No users found.</td>
               </tr>
             )}
             {!loading && page?.data.map((user) => {
@@ -288,6 +343,45 @@ export function UsersClient() {
                       </select>
                     )}
                   </td>
+                  {canManageMfa && (
+                    <td className="px-4 py-3">
+                      {user.has_backstage_access ? (
+                        <div className="flex flex-col gap-1.5 items-start">
+                          <TwoFactorBadge user={user} />
+                          <label
+                            className={`inline-flex items-center gap-1.5 text-xs ${isSelf || user.role === 'owner' ? 'text-foreground/40' : 'text-foreground/70'}`}
+                            title={
+                              isSelf ? 'You cannot change your own two-factor requirement'
+                              : user.role === 'owner' ? 'The Owner always requires two-factor'
+                              : undefined
+                            }
+                          >
+                            <input
+                              type="checkbox"
+                              checked={!user.mfa_exempt}
+                              disabled={isSelf || user.role === 'owner'}
+                              onChange={(e) => {
+                                if (e.target.checked) void setExempt(user, false);
+                                else setExemptPending(user);
+                              }}
+                            />
+                            Require two-factor sign-in
+                          </label>
+                          {user.totp_enabled && !isSelf && (
+                            <button
+                              type="button"
+                              onClick={() => { setResetPending(user); setResetCode(''); setResetError(null); }}
+                              className="text-xs text-red-600 hover:underline"
+                            >
+                              Reset 2FA
+                            </button>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="text-foreground/30">—</span>
+                      )}
+                    </td>
+                  )}
                   <td className="px-4 py-3 text-foreground/60">
                     {new Date(user.created_at).toLocaleDateString()}
                   </td>
@@ -367,6 +461,78 @@ export function UsersClient() {
               </Button>
             </div>
           </div>
+        </div>
+      )}
+
+      {exemptPending && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
+          <div className="bg-surface border border-border rounded-xl p-6 max-w-md w-full mx-4 shadow-xl">
+            <div className="flex items-start gap-3 mb-4">
+              <ShieldCheck className="w-5 h-5 text-amber-500 mt-0.5 shrink-0" />
+              <div>
+                <h3 className="font-semibold text-lg">Exempt from two-factor</h3>
+                <p className="text-sm text-foreground/60 mt-1">
+                  Exempt <strong>{exemptPending.email}</strong>? They will be able to sign in to backstage with a
+                  password only. This is recorded in the audit log.
+                </p>
+              </div>
+            </div>
+            <div className="flex gap-3 justify-end">
+              <Button variant="outline" onClick={() => setExemptPending(null)} disabled={exempting}>Cancel</Button>
+              <Button
+                onClick={() => setExempt(exemptPending, true)}
+                disabled={exempting}
+                className="bg-amber-500 hover:bg-amber-600 text-white"
+              >
+                {exempting && <Loader2 size={14} className="animate-spin mr-1.5" />}
+                Exempt
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {resetPending && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50">
+          <form
+            className="bg-surface border border-border rounded-xl p-6 max-w-md w-full mx-4 shadow-xl"
+            onSubmit={(e) => { e.preventDefault(); if (resetCode.length === 6) void applyReset2fa(resetPending); }}
+          >
+            <div className="flex items-start gap-3 mb-4">
+              <AlertTriangle className="w-5 h-5 text-red-500 mt-0.5 shrink-0" />
+              <div className="w-full">
+                <h3 className="font-semibold text-lg">Reset two-factor</h3>
+                <p className="text-sm text-foreground/60 mt-1">
+                  Reset 2FA for <strong>{resetPending.email}</strong>? This signs them out of backstage, revokes
+                  their backstage agent tokens, and makes them enroll a new authenticator at next sign-in.
+                </p>
+                <label className="block text-sm font-medium mt-4 mb-1.5" htmlFor="reset-2fa-code">
+                  Your 6-digit authenticator code
+                </label>
+                <Input
+                  id="reset-2fa-code"
+                  value={resetCode}
+                  onChange={(e) => setResetCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  placeholder="123456"
+                  autoFocus
+                />
+                {resetError && <p className="text-sm text-red-500 mt-2">{resetError}</p>}
+              </div>
+            </div>
+            <div className="flex gap-3 justify-end">
+              <Button type="button" variant="outline" onClick={() => { setResetPending(null); setResetCode(''); }} disabled={resetting}>Cancel</Button>
+              <Button
+                type="submit"
+                disabled={resetting || resetCode.length !== 6}
+                className="bg-red-600 hover:bg-red-700 text-white"
+              >
+                {resetting && <Loader2 size={14} className="animate-spin mr-1.5" />}
+                Reset 2FA
+              </Button>
+            </div>
+          </form>
         </div>
       )}
 

@@ -10,6 +10,7 @@ import {
   UseGuards,
   HttpCode,
   HttpStatus,
+  Request,
 } from '@nestjs/common';
 import { ApiTags, ApiBearerAuth } from '@nestjs/swagger';
 import { RolesService } from './roles.service';
@@ -56,8 +57,8 @@ export class RolesController {
   }
 
   @Put(':name/capabilities')
-  setCapabilities(@Param('name') name: string, @Body() dto: SetRoleCapabilitiesDto) {
-    return this.rolesService.setCapabilities(name, dto.capability_ids);
+  setCapabilities(@Request() req: any, @Param('name') name: string, @Body() dto: SetRoleCapabilitiesDto) {
+    return this.rolesService.setCapabilities(name, dto.capability_ids, req.user.id);
   }
 
   @Get(':name/members')

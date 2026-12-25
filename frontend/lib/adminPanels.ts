@@ -13,7 +13,7 @@ export const ADMIN_PANELS: Record<string, readonly string[]> = {
   '/admin/orders': ['order.view.all'],
   '/admin/shop-config': ['shop.configure'],
   '/admin/tax-report': ['shop.configure'],
-  '/admin/users': ['user.assign_role'],
+  '/admin/users': ['user.assign_role', 'user.manage_mfa'],
   '/admin/roles': ['role.manage'],
   '/admin/registrations': ['registration.approve', 'registration.configure'],
   '/admin/broadcasts': ['broadcast.send'],

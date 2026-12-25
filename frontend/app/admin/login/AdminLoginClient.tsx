@@ -50,6 +50,7 @@ export function AdminLoginClient() {
         requiresTwoFactor: boolean;
         twoFactorSetupRequired?: boolean;
         preAuthToken?: string;
+        setupToken?: string;
         accessToken?: string;
         refreshToken?: string;
         user?: { id: string; email: string; firstName?: string; lastName?: string; role: string };
@@ -64,19 +65,22 @@ export function AdminLoginClient() {
         return;
       }
 
-      // 2FA not yet set up — store to admin session (never touches customer tokens)
+      // 2FA required but not yet enrolled — the server issues only a short-lived
+      // setup token (no session). Hold it for this tab only; no admin tokens yet.
+      if (result.twoFactorSetupRequired && result.setupToken) {
+        sessionStorage.setItem('admin_setup_token', result.setupToken);
+        router.push('/admin/login/setup');
+        return;
+      }
+
+      // Full backstage session (exempt users who have not enrolled)
       if (result.accessToken && result.refreshToken) {
         setAdminAccessToken(result.accessToken);
         setAdminRefreshToken(result.refreshToken);
         if (result.user && typeof window !== 'undefined') {
           sessionStorage.setItem('admin_user', JSON.stringify(result.user));
         }
-
-        if (result.twoFactorSetupRequired) {
-          router.push('/admin/login/setup');
-        } else {
-          router.push('/admin');
-        }
+        router.push('/admin');
       }
     } catch (err) {
       setError(getErrorMessage(err));

@@ -16,6 +16,7 @@ import { CommentForm } from '@/components/comments/CommentForm';
 import { DigitalLibraryPanel } from '@/components/digital/DigitalLibraryPanel';
 import { AgentTokenManager } from '@/components/agent/AgentTokenManager';
 import { orderStatusClass } from '@/lib/orderStatus';
+import { PASSWORD_HINT, validatePassword } from '@/lib/passwordRules';
 
 const formatPrice = (p: number) =>
   new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(p);
@@ -112,6 +113,11 @@ export function AccountPageClient() {
     setPwSuccess('');
     if (pwForm.newPassword !== pwForm.confirm) {
       setPwError('New passwords do not match');
+      return;
+    }
+    const passwordError = validatePassword(pwForm.newPassword);
+    if (passwordError) {
+      setPwError(passwordError);
       return;
     }
     setPwLoading(true);
@@ -651,6 +657,7 @@ export function AccountPageClient() {
                 onChange={(e) => setPwForm((f) => ({ ...f, newPassword: e.target.value }))}
                 required
                 autoComplete="new-password"
+                hint={PASSWORD_HINT}
               />
               <PasswordInput
                 label="Confirm new password"

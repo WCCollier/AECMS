@@ -6,7 +6,7 @@ import {
   IsOptional,
   Matches,
 } from 'class-validator';
-
+import { IsValidPassword } from './password-rules';
 
 export class RegisterDto {
   @IsEmail()
@@ -20,13 +20,7 @@ export class RegisterDto {
   })
   username: string;
 
-  @IsString()
-  @MinLength(8)
-  @MaxLength(100)
-  @Matches(/((?=.*\d)|(?=.*\W+))(?![.\n])(?=.*[A-Z])(?=.*[a-z]).*$/, {
-    message:
-      'Password must contain at least one uppercase letter, one lowercase letter, and one number or special character',
-  })
+  @IsValidPassword()
   password: string;
 
   @IsString()

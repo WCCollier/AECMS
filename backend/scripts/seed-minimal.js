@@ -42,6 +42,7 @@ const capabilities = [
   // Users
   { name: 'user.assign_role',    category: 'users',     scope: 'backstage', description: 'Assign user roles' },
   { name: 'user.assign_capability', category: 'users',  scope: 'backstage', description: 'Assign capabilities' },
+  { name: 'user.manage_mfa', category: 'users', scope: 'backstage', description: 'Manage two-factor authentication exemptions and resets for backstage users' },
   // Comments & Reviews
   { name: 'comment.view.all',    category: 'content',   scope: 'customer', description: 'View all comments' },
   { name: 'comment.moderate',    category: 'content',   scope: 'customer', description: 'Moderate comments' },
@@ -212,6 +213,23 @@ async function main() {
     await assignCapsToRole('admin', [capName], new Set([capName]));
     await prisma.siteSettings.create({ data: { key: flag, value: 'done' } });
     console.log(`[seed-minimal] ✓ Granted ${capName} to admin (one time)`);
+  }
+
+  // One time: backstage sessions issued before MFA enforcement may belong to users
+  // who never enrolled. Revoke them so those users re-authenticate and hit the
+  // new enrollment gate (exempt users keep their sessions).
+  const MFA_REVOKE_FLAG = 'seed.mfa_revoke_unenrolled_backstage_v1';
+  if (!(await prisma.siteSettings.findUnique({ where: { key: MFA_REVOKE_FLAG } }))) {
+    const revoked = await prisma.refreshToken.updateMany({
+      where: {
+        session_type: 'backstage',
+        revoked_at: null,
+        user: { totp_enabled: false, mfa_exempt: false },
+      },
+      data: { revoked_at: new Date() },
+    });
+    await prisma.siteSettings.create({ data: { key: MFA_REVOKE_FLAG, value: 'done' } });
+    console.log(`[seed-minimal] ✓ Revoked ${revoked.count} MFA-less backstage session(s) (one time)`);
   }
 
   console.log('[seed-minimal] Seeding default site settings...');
