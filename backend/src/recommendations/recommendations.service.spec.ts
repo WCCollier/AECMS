@@ -1,4 +1,4 @@
-import { BadRequestException, HttpException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, HttpException, NotFoundException } from '@nestjs/common';
 import { RATE_LIMIT_MAX, RecommendationsService, csvField } from './recommendations.service';
 import { validDataset } from './fixtures';
 import { parseDataset } from './dataset.schema';
@@ -16,6 +16,7 @@ function make(published: any = null) {
     },
     recommendationSuggestion: {
       create: jest.fn(async ({ data }: any) => ({ id: 's1', ...data })),
+      findFirst: jest.fn().mockResolvedValue(null),
       findMany: jest.fn().mockResolvedValue([]),
       findUnique: jest.fn(),
       update: jest.fn(async ({ data }: any) => ({ id: 's1', ...data })),
@@ -93,28 +94,107 @@ describe('RecommendationsService', () => {
   });
 
   describe('suggestions', () => {
-    it('stores a valid suggestion with a hashed IP only', async () => {
+    const ptr = (over: any = {}) => ({
+      book_title: 'Brand New Book',
+      author_name: 'Some Author',
+      recommended_by: 'Reviewer A',
+      reference_url: 'https://blog.example.com/post?utm_source=x#top',
+      ...over,
+    });
+
+    it('stores a pointer-only suggestion as pending with a hashed IP and matched anchor', async () => {
       const { service, prisma, email } = make(publishedRow());
-      await service.createSuggestion({ node_id: 'rev-a', suggested_url: 'https://x.test/a', note: 'hi' }, 'hash');
-      expect(prisma.recommendationSuggestion.create.mock.calls[0][0].data).toMatchObject({ node_id: 'rev-a', node_name: 'Reviewer A', ip_hash: 'hash', status: 'new' });
+      await service.createSuggestion(ptr({ recommended_by: '  reviewer a ' }), 'hash');
+      const data = prisma.recommendationSuggestion.create.mock.calls[0][0].data;
+      expect(data).toMatchObject({
+        book_title: 'Brand New Book',
+        author_name: 'Some Author',
+        recommended_by: 'reviewer a',
+        reference_url: 'https://blog.example.com/post?utm_source=x#top',
+        normalized_url: 'https://blog.example.com/post',
+        matched_anchor_node_id: 'rev-a',
+        node_id: 'rev-a',
+        ip_hash: 'hash',
+        status: 'pending',
+      });
+      expect(data).not.toHaveProperty('note');
       await new Promise((r) => setImmediate(r));
       expect(email.send).toHaveBeenCalled();
     });
 
-    it('rejects when nothing is published, unknown or book nodes, and non-https links', async () => {
-      await expect(make().service.createSuggestion({ node_id: 'rev-a', note: 'x' }, null)).rejects.toThrow(BadRequestException);
+    it('matches the anchor by id too, and prefers a person over a book of the same name', async () => {
+      const { service, prisma } = make(publishedRow());
+      await service.createSuggestion(ptr({ recommended_by: 'AUTH-B' }), null);
+      expect(prisma.recommendationSuggestion.create.mock.calls[0][0].data.matched_anchor_node_id).toBe('auth-b');
+      const row: any = publishedRow();
+      row.payload.nodes.push({ id: 'book-twin', type: 'book', name: 'Author B', indie_status: 'indie', hop: 3 });
+      const m = make(row);
+      await m.service.createSuggestion(ptr({ recommended_by: 'Author B' }), null);
+      expect(m.prisma.recommendationSuggestion.create.mock.calls[0][0].data.matched_anchor_node_id).toBe('auth-b');
+    });
+
+    it('stores null anchor when recommended_by is not in the graph', async () => {
+      const { service, prisma } = make(publishedRow());
+      await service.createSuggestion(ptr({ recommended_by: 'Nobody Known' }), null);
+      expect(prisma.recommendationSuggestion.create.mock.calls[0][0].data).toMatchObject({ node_id: null, matched_anchor_node_id: null });
+    });
+
+    it('sanitizes text fields and rejects ones that become empty', async () => {
+      const { service, prisma } = make(publishedRow());
+      await service.createSuggestion(ptr({ book_title: '<b>Bold</b>  Title\u0000', author_name: ' A\n B ' }), null);
+      expect(prisma.recommendationSuggestion.create.mock.calls[0][0].data).toMatchObject({ book_title: 'Bold Title', author_name: 'A B' });
+      await expect(service.createSuggestion(ptr({ book_title: '<i></i>' }), null)).rejects.toThrow(BadRequestException);
+      await expect(service.createSuggestion(ptr({ recommended_by: '   ' }), null)).rejects.toThrow(BadRequestException);
+    });
+
+    it('rejects when nothing is published and on bad reference URLs', async () => {
+      await expect(make().service.createSuggestion(ptr(), null)).rejects.toThrow('not open');
+      const { service, prisma } = make(publishedRow());
+      for (const u of ['http://x.test/a', 'javascript:alert(1)', 'https://localhost/a', 'https://10.0.0.1/a', 'https://bit.ly/a', 'https://u:p@x.test/a', 'nope']) {
+        await expect(service.createSuggestion(ptr({ reference_url: u }), null)).rejects.toThrow(BadRequestException);
+      }
+      expect(prisma.recommendationSuggestion.create).not.toHaveBeenCalled();
+    });
+
+    it('refuses duplicates of open suggestions (url or title+author+recommender)', async () => {
+      const { service, prisma } = make(publishedRow());
+      prisma.recommendationSuggestion.findFirst.mockResolvedValue({ id: 'old' });
+      await expect(service.createSuggestion(ptr(), null)).rejects.toThrow(new ConflictException('This recommendation pointer has already been suggested.'));
+      const where = prisma.recommendationSuggestion.findFirst.mock.calls[0][0].where;
+      expect(where.status).toEqual({ in: ['pending', 'accepted', 'new'] });
+      expect(where.OR[0]).toEqual({ normalized_url: 'https://blog.example.com/post' });
+      expect(where.OR[1].book_title).toEqual({ equals: 'Brand New Book', mode: 'insensitive' });
+      expect(where.OR[1].author_name.mode).toBe('insensitive');
+      expect(where.OR[1].recommended_by.mode).toBe('insensitive');
+      expect(prisma.recommendationSuggestion.create).not.toHaveBeenCalled();
+    });
+
+    it('refuses a link already cited by a published edge (source or archive, normalized)', async () => {
+      const row: any = publishedRow();
+      row.payload.edges[0].archive_url = 'https://web.archive.org/web/1/rev.example/c';
+      const { service } = make(row);
+      const msg = 'This recommendation is already in the published graph.';
+      await expect(service.createSuggestion(ptr({ reference_url: 'https://REV.example/c/?utm_campaign=z#frag' }), null)).rejects.toThrow(msg);
+      await expect(service.createSuggestion(ptr({ reference_url: 'https://web.archive.org/web/1/rev.example/c' }), null)).rejects.toThrow(msg);
+    });
+
+    it('refuses a book the matched recommender already has an edge to', async () => {
       const { service } = make(publishedRow());
-      await expect(service.createSuggestion({ node_id: 'ghost', note: 'x' }, null)).rejects.toThrow('Unknown person');
-      await expect(service.createSuggestion({ node_id: 'book-c', note: 'x' }, null)).rejects.toThrow('Unknown person');
-      await expect(service.createSuggestion({ node_id: 'rev-a', suggested_url: 'http://x.test' }, null)).rejects.toThrow('https');
-      await expect(service.createSuggestion({ node_id: 'rev-a', suggested_url: 'javascript:alert(1)' }, null)).rejects.toThrow('https');
-      await expect(service.createSuggestion({ node_id: 'rev-a' }, null)).rejects.toThrow('link or a note');
+      await expect(
+        service.createSuggestion(ptr({ book_title: 'book c', author_name: 'author b', recommended_by: 'Reviewer A', reference_url: 'https://other.example/x' }), null),
+      ).rejects.toThrow(ConflictException);
+    });
+
+    it('allows the same book from a different recommender', async () => {
+      const { service, prisma } = make(publishedRow());
+      await service.createSuggestion(ptr({ book_title: 'Book C', author_name: 'Author B', recommended_by: 'Some Other Reviewer', reference_url: 'https://other.example/x' }), null);
+      expect(prisma.recommendationSuggestion.create).toHaveBeenCalled();
     });
 
     it('never fails a submission because of email problems', async () => {
       const { service, email } = make(publishedRow());
       email.send.mockRejectedValue(new Error('smtp down'));
-      await expect(service.createSuggestion({ node_id: 'rev-a', note: 'x' }, null)).resolves.toMatchObject({ ok: true });
+      await expect(service.createSuggestion(ptr(), null)).resolves.toMatchObject({ ok: true });
     });
 
     it('rate limits per hashed IP within the window', () => {
@@ -135,26 +215,64 @@ describe('RecommendationsService', () => {
       expect(RecommendationsService.hashIp('1.2.3.4')).toMatch(/^[0-9a-f]{64}$/);
     });
 
-    it('filters, paginates and updates status', async () => {
+    it('filters and paginates the admin list (legacy statuses still filter)', async () => {
       const { service, prisma } = make();
-      await service.listSuggestions({ status: 'new', limit: 9999 });
-      expect(prisma.recommendationSuggestion.findMany.mock.calls[0][0]).toMatchObject({ where: { status: 'new' }, take: 200 });
+      await service.listSuggestions({ status: 'pending', limit: 9999 });
+      expect(prisma.recommendationSuggestion.findMany.mock.calls[0][0]).toMatchObject({ where: { status: 'pending' }, take: 200 });
+      await service.listSuggestions({ status: 'dismissed' });
+      expect(prisma.recommendationSuggestion.findMany.mock.calls[1][0].where).toEqual({ status: 'dismissed' });
       await service.listSuggestions({ status: 'bogus' });
-      expect(prisma.recommendationSuggestion.findMany.mock.calls[1][0].where).toEqual({});
+      expect(prisma.recommendationSuggestion.findMany.mock.calls[2][0].where).toEqual({});
+    });
+
+    it('lists for the bot without note or ip_hash, with since/offset/limit', async () => {
+      const { service, prisma } = make();
+      prisma.recommendationSuggestion.count.mockResolvedValue(7);
+      const res = await service.listSuggestionsForAgent({ status: 'pending', since: '2026-12-01T00:00:00Z', limit: 10, offset: 20 });
+      const arg = prisma.recommendationSuggestion.findMany.mock.calls[0][0];
+      expect(arg).toMatchObject({ where: { status: 'pending', created_at: { gte: new Date('2026-12-01T00:00:00Z') } }, skip: 20, take: 10 });
+      expect(Object.keys(arg.select).sort()).toEqual(
+        ['applied_in_wave', 'author_name', 'book_title', 'created_at', 'id', 'matched_anchor_node_id', 'recommended_by', 'reference_url', 'resulting_edge_id', 'status', 'triage_reason', 'triaged_at'],
+      );
+      expect(arg.select).not.toHaveProperty('note');
+      expect(arg.select).not.toHaveProperty('ip_hash');
+      expect(res).toMatchObject({ total: 7, offset: 20, limit: 10 });
+    });
+
+    it('triages a suggestion: status, reason, timestamp, wave and edge; audited', async () => {
+      const { service, prisma, audit } = make();
       prisma.recommendationSuggestion.findUnique.mockResolvedValue(null);
-      await expect(service.updateSuggestion('s', 'applied')).rejects.toThrow(NotFoundException);
-      prisma.recommendationSuggestion.findUnique.mockResolvedValue({ id: 's', status: 'new' });
-      expect(await service.updateSuggestion('s', 'applied')).toEqual({ id: 's1', status: 'applied' });
+      await expect(service.updateSuggestion('s', { status: 'accepted' })).rejects.toThrow(NotFoundException);
+      prisma.recommendationSuggestion.findUnique.mockResolvedValue({ id: 's', status: 'pending' });
+      const row: any = await service.updateSuggestion('s', { status: 'accepted', triage_reason: '  Added <wave 3>  ', applied_in_wave: 3, resulting_edge_id: 'e-9' }, 'u1').catch((e) => e);
+      expect(row).toBeInstanceOf(BadRequestException); // HTML refused, not stripped
+      const ok: any = await service.updateSuggestion('s', { status: 'accepted', triage_reason: '  Added   in wave 3  ', applied_in_wave: 3, resulting_edge_id: 'e-9' }, 'u1');
+      const data = prisma.recommendationSuggestion.update.mock.calls[0][0].data;
+      expect(data).toMatchObject({ status: 'accepted', triage_reason: 'Added in wave 3', applied_in_wave: 3, resulting_edge_id: 'e-9' });
+      expect(data.triaged_at).toBeInstanceOf(Date);
+      expect(ok.status).toBe('accepted');
+      expect(prisma.recommendationSuggestion.update.mock.calls[0][0].select).not.toHaveProperty('ip_hash');
+      expect(audit.log).toHaveBeenCalledWith(expect.objectContaining({ event_type: 'recommendations.suggestion_updated', user_id: 'u1' }));
+    });
+
+    it('leaves untouched triage fields alone, clears triaged_at on pending, rejects unknown status', async () => {
+      const { service, prisma } = make();
+      prisma.recommendationSuggestion.findUnique.mockResolvedValue({ id: 's', status: 'rejected' });
+      await service.updateSuggestion('s', { status: 'pending' });
+      const data = prisma.recommendationSuggestion.update.mock.calls[0][0].data;
+      expect(data).toEqual({ status: 'pending', triaged_at: null });
+      await expect(service.updateSuggestion('s', { status: 'bogus' })).rejects.toThrow(BadRequestException);
     });
 
     it('exports RFC 4180 CSV without IP hashes', async () => {
       const { service, prisma } = make();
       prisma.recommendationSuggestion.findMany.mockResolvedValue([
-        { id: 's1', created_at: new Date('2026-01-01T00:00:00Z'), status: 'new', node_id: 'a', node_name: 'A, "Q"', suggested_url: null, note: 'line1\nline2', ip_hash: 'secret' },
+        { id: 's1', created_at: new Date('2026-01-01T00:00:00Z'), status: 'new', node_id: 'a', node_name: 'A, "Q"', suggested_url: null, note: 'line1\nline2', ip_hash: 'secret', book_title: 'T', reference_url: 'https://x.test/a' },
         { id: 's2', created_at: new Date('2026-01-02T00:00:00Z'), status: 'new', node_id: 'a', node_name: 'A', suggested_url: null, note: '=HYPERLINK("x")', ip_hash: 'secret' },
       ]);
       const csv = await service.exportSuggestionsCsv();
-      expect(csv.split('\r\n')[0]).toBe('id,created_at,status,node_id,node_name,suggested_url,note');
+      expect(csv.split('\r\n')[0]).toBe('id,created_at,status,node_id,node_name,suggested_url,note,book_title,author_name,recommended_by,reference_url,matched_anchor_node_id,triage_reason,triaged_at,applied_in_wave,resulting_edge_id');
+      expect(csv).toContain('https://x.test/a');
       expect(csv).toContain('"A, ""Q"""');
       expect(csv).toContain('"line1\nline2"');
       expect(csv).toContain(`"'=HYPERLINK(""x"")"`);

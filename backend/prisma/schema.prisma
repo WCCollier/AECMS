@@ -1095,16 +1095,28 @@ model RecommendationDataset {
 }
 
 model RecommendationSuggestion {
-  id            String   @id @default(uuid())
-  node_id       String
-  node_name     String?
-  suggested_url String?
-  note          String?
-  ip_hash       String?
-  status        String   @default("new") // new | reviewed | applied | dismissed
-  created_at    DateTime @default(now())
-  updated_at    DateTime @updatedAt
+  id                     String    @id @default(uuid())
+  node_id                String?
+  node_name              String?
+  suggested_url          String?
+  note                   String?
+  ip_hash                String?
+  // pending | accepted | rejected | deferred (legacy rows: new | reviewed | applied | dismissed)
+  status                 String    @default("pending")
+  book_title             String?
+  author_name            String?
+  recommended_by         String?
+  reference_url          String?
+  normalized_url         String?
+  matched_anchor_node_id String?
+  triage_reason          String?
+  triaged_at             DateTime?
+  applied_in_wave        Int?
+  resulting_edge_id      String?
+  created_at             DateTime  @default(now())
+  updated_at             DateTime  @updatedAt
 
   @@index([status, created_at])
+  @@index([normalized_url])
   @@map("recommendation_suggestions")
 }
