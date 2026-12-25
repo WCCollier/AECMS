@@ -12,10 +12,18 @@ jest.mock('@/lib/adminApi', () => ({
 
 const draft = { id: 'd1', wave: 3, status: 'draft', generated_at: '2026-01-01', published_at: null, created_at: '2026-01-02T00:00:00Z', stats: { nodes: 10, edges: 20 }, diff_vs_published: { node_delta: 2, edge_delta: -1, nodes_added: 3, nodes_removed: 1 } };
 
-function setup() {
+const sug = (over: any = {}) => ({
+  id: 's1', status: 'pending', created_at: '2026-01-01T00:00:00Z',
+  book_title: 'Brand New Book', author_name: 'Some Author', recommended_by: 'Reviewer A',
+  reference_url: 'https://blog.example.com/post', matched_anchor_node_id: 'rev-a',
+  triage_reason: null, triaged_at: null, applied_in_wave: null, resulting_edge_id: null, ...over,
+});
+let suggestions: any[] = [];
+
+function setup(draftOverride: any = draft) {
   mockGet.mockImplementation(async (url: string) => {
-    if (url.includes('/admin/datasets')) return { data: [draft] };
-    if (url.includes('/admin/suggestions')) return { data: { data: [{ id: 's1', node_id: 'a', node_name: 'Author A', suggested_url: null, note: 'hello', status: 'new', created_at: '2026-01-01T00:00:00Z' }], total: 1 } };
+    if (url.includes('/admin/datasets')) return { data: [draftOverride] };
+    if (url.includes('/admin/suggestions')) return { data: { data: suggestions, total: suggestions.length } };
     return { data: {} };
   });
   mockPost.mockResolvedValue({ data: {} });
@@ -24,7 +32,10 @@ function setup() {
 }
 
 describe('RecommendationsAdminClient', () => {
-  beforeEach(() => jest.clearAllMocks());
+  beforeEach(() => {
+    jest.clearAllMocks();
+    suggestions = [sug()];
+  });
 
   it('lists drafts with their diff and publishes after confirmation', async () => {
     jest.spyOn(window, 'confirm').mockReturnValue(true);
@@ -62,11 +73,98 @@ describe('RecommendationsAdminClient', () => {
     expect(body.updates['recommendations.support_heading']).toBe('Back us');
   });
 
-  it('updates a suggestion status', async () => {
+  it('shows no reachability warning for a clean draft', async () => {
+    setup({ ...draft, diff_vs_published: { ...draft.diff_vs_published, new_seed_ids: [], unreachable_node_ids: [], unreachable_count: 0, warnings: [] } });
+    await screen.findByText(/\+2 nodes, -1 edges/);
+    expect(screen.queryByText('Check before publishing')).toBeNull();
+  });
+
+  it('warns about new seeds and unreachable nodes before publishing', async () => {
+    setup({
+      ...draft,
+      diff_vs_published: { ...draft.diff_vs_published, new_seed_ids: ['seed-new'], unreachable_node_ids: ['orphan-1', 'orphan-2'], unreachable_count: 2, removed_seed_ids: [], warnings: ['x'] },
+    });
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Check before publishing');
+    expect(alert).toHaveTextContent('seed-new');
+    expect(alert).toHaveTextContent('2 nodes not reachable from any seed');
+    expect(alert).toHaveTextContent('orphan-1, orphan-2');
+    expect(screen.getByRole('button', { name: 'Publish' })).toBeInTheDocument();
+  });
+
+  it('warns on new seeds alone', async () => {
+    setup({ ...draft, diff_vs_published: { ...draft.diff_vs_published, new_seed_ids: ['s-x'], unreachable_node_ids: [], unreachable_count: 0 } });
+    expect(await screen.findByRole('alert')).toHaveTextContent('s-x');
+  });
+
+  it('shows pointer suggestions with anchor badge, link and defaults to pending', async () => {
+    suggestions = [sug({ triage_reason: 'Looks good', triaged_at: '2026-01-03T00:00:00Z', applied_in_wave: 4, resulting_edge_id: 'e-77', status: 'accepted' }), sug({ id: 's2', matched_anchor_node_id: null, book_title: 'Other' })];
     setup();
     fireEvent.click(screen.getByRole('tab', { name: 'Suggestions' }));
-    fireEvent.change(await screen.findByLabelText('Status for Author A'), { target: { value: 'applied' } });
-    await waitFor(() => expect(mockPatch).toHaveBeenCalledWith('/recommendations/admin/suggestions/s1', { status: 'applied' }));
+    expect(await screen.findByText('Brand New Book')).toBeInTheDocument();
+    expect(mockGet).toHaveBeenCalledWith('/recommendations/admin/suggestions?status=pending');
+    expect(screen.getByText('anchor: rev-a')).toBeInTheDocument();
+    expect(screen.getByText('no anchor match')).toBeInTheDocument();
+    const link = screen.getAllByRole('link', { name: 'https://blog.example.com/post' })[0];
+    expect(link).toHaveAttribute('href', 'https://blog.example.com/post');
+    expect(link.getAttribute('rel')).toContain('noopener');
+    expect(screen.getByText('Looks good')).toBeInTheDocument();
+    expect(screen.getByText(/wave 4/)).toBeInTheDocument();
+    expect(screen.getByText('e-77')).toBeInTheDocument();
+  });
+
+  it('does not make a non-https reference a link', async () => {
+    suggestions = [sug({ reference_url: 'javascript:alert(1)' })];
+    setup();
+    fireEvent.click(screen.getByRole('tab', { name: 'Suggestions' }));
+    await screen.findByText('Brand New Book');
+    expect(screen.queryByRole('link', { name: /javascript/ })).toBeNull();
+  });
+
+  it('filters by status including all', async () => {
+    setup();
+    fireEvent.click(screen.getByRole('tab', { name: 'Suggestions' }));
+    const filter = await screen.findByLabelText('Status filter');
+    expect(Array.from((filter as HTMLSelectElement).options).map((o) => o.value)).toEqual(['pending', 'accepted', 'rejected', 'deferred', 'all']);
+    fireEvent.change(filter, { target: { value: 'rejected' } });
+    await waitFor(() => expect(mockGet).toHaveBeenCalledWith('/recommendations/admin/suggestions?status=rejected'));
+    fireEvent.change(filter, { target: { value: 'all' } });
+    await waitFor(() => expect(mockGet).toHaveBeenCalledWith('/recommendations/admin/suggestions'));
+  });
+
+  it('triages with a reason', async () => {
+    jest.spyOn(window, 'prompt').mockReturnValue('  Already covered  ');
+    setup();
+    fireEvent.click(screen.getByRole('tab', { name: 'Suggestions' }));
+    fireEvent.change(await screen.findByLabelText('Status for Brand New Book'), { target: { value: 'rejected' } });
+    await waitFor(() => expect(mockPatch).toHaveBeenCalledWith('/recommendations/admin/suggestions/s1', { status: 'rejected', triage_reason: 'Already covered' }));
     expect(screen.getByRole('button', { name: 'Export CSV' })).toBeInTheDocument();
+  });
+
+  it('does nothing when the reason prompt is cancelled', async () => {
+    jest.spyOn(window, 'prompt').mockReturnValue(null);
+    setup();
+    fireEvent.click(screen.getByRole('tab', { name: 'Suggestions' }));
+    fireEvent.change(await screen.findByLabelText('Status for Brand New Book'), { target: { value: 'deferred' } });
+    expect(mockPatch).not.toHaveBeenCalled();
+  });
+
+  it('puts a suggestion back to pending without a prompt', async () => {
+    const prompt = jest.spyOn(window, 'prompt');
+    suggestions = [sug({ status: 'deferred' })];
+    setup();
+    fireEvent.click(screen.getByRole('tab', { name: 'Suggestions' }));
+    fireEvent.change(await screen.findByLabelText('Status for Brand New Book'), { target: { value: 'pending' } });
+    await waitFor(() => expect(mockPatch).toHaveBeenCalledWith('/recommendations/admin/suggestions/s1', { status: 'pending' }));
+    expect(prompt).not.toHaveBeenCalled();
+  });
+
+  it('still renders legacy rows and their own status', async () => {
+    suggestions = [{ id: 'old', status: 'applied', created_at: '2025-01-01T00:00:00Z', node_id: 'a', node_name: 'Author A', suggested_url: 'https://old.example/x', note: 'old note', book_title: null, author_name: null, recommended_by: null, reference_url: null, matched_anchor_node_id: null, triage_reason: null, triaged_at: null, applied_in_wave: null, resulting_edge_id: null }];
+    setup();
+    fireEvent.click(screen.getByRole('tab', { name: 'Suggestions' }));
+    expect(await screen.findByText('Author A')).toBeInTheDocument();
+    expect(screen.getByText('old note')).toBeInTheDocument();
+    expect((screen.getByLabelText('Status for Author A') as HTMLSelectElement).value).toBe('applied');
   });
 });

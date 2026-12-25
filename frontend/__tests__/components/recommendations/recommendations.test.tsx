@@ -144,42 +144,93 @@ describe('catalogue', () => {
 });
 
 describe('suggestion form', () => {
+  const fill = (over: Record<string, string> = {}) => {
+    const v = { title: 'New Book', author: 'Some Author', by: 'Reviewer A', url: 'https://blog.example.com/post', ...over };
+    fireEvent.change(screen.getByLabelText('Book title'), { target: { value: v.title } });
+    fireEvent.change(screen.getByLabelText('Author'), { target: { value: v.author } });
+    fireEvent.change(screen.getByLabelText('Recommended by'), { target: { value: v.by } });
+    fireEvent.change(screen.getByLabelText(/Reference link/), { target: { value: v.url } });
+  };
+  const send = () => {
+    fireEvent.click(screen.getByText('turnstile'));
+    fireEvent.click(screen.getByRole('button', { name: 'Send suggestion' }));
+  };
+
   it('is hidden without a Turnstile site key', () => {
     const { container } = render(<SuggestionForm nodes={nodes} turnstileSiteKey={null} />);
     expect(container).toBeEmptyDOMElement();
   });
 
-  it('shows people (not books), the privacy notice and a hidden honeypot', () => {
+  it('offers graph people (not books) as a datalist, keeps free typing, shows privacy notice and hidden honeypots', () => {
     render(<SuggestionForm nodes={nodes} turnstileSiteKey="site" />);
-    expect(screen.getByRole('option', { name: /Reviewer A/ })).toBeInTheDocument();
-    expect(screen.getByRole('option', { name: /Author B/ })).toBeInTheDocument();
-    expect(screen.queryByRole('option', { name: /Sword Book/ })).toBeNull();
-    expect(screen.getByText('We store your suggestion and a hashed IP for spam control.')).toBeInTheDocument();
+    const options = Array.from(document.querySelectorAll('#rec-anchor-names option')).map((o) => (o as HTMLOptionElement).value);
+    expect(options).toEqual(['Author B', 'Reviewer A']);
+    const input = screen.getByLabelText('Recommended by');
+    expect(input).toHaveAttribute('list', 'rec-anchor-names');
+    expect(input).toHaveAttribute('maxlength', '150');
+    expect(screen.getByLabelText('Book title')).toHaveAttribute('maxlength', '200');
+    expect(screen.getByLabelText('Author')).toHaveAttribute('maxlength', '150');
+    expect(screen.getByLabelText(/Reference link/)).toHaveAttribute('maxlength', '2048');
+    expect(screen.queryByLabelText(/Note/)).toBeNull();
+    expect(screen.getByText(/We store your suggestion and a hashed IP for spam control/)).toBeInTheDocument();
     expect(document.getElementById('rec-website')!.closest('[aria-hidden="true"]')).not.toBeNull();
+    expect(document.getElementById('rec-company')!.closest('[aria-hidden="true"]')).not.toBeNull();
   });
 
-  it('submits with the captcha token', async () => {
+  it('submits the four pointer fields with the captcha token and explains the review queue', async () => {
     const fetchMock = jest.fn().mockResolvedValue({ ok: true, json: async () => ({}) });
     global.fetch = fetchMock as any;
     render(<SuggestionForm nodes={nodes} turnstileSiteKey="site" />);
-    fireEvent.change(screen.getByRole('listbox', { name: 'Person' }), { target: { value: 'rev' } });
-    fireEvent.change(screen.getByLabelText(/Note/), { target: { value: 'Missing a review' } });
-    fireEvent.click(screen.getByText('turnstile'));
-    fireEvent.click(screen.getByRole('button', { name: 'Send suggestion' }));
+    fill({ by: 'Someone not in the graph' });
+    send();
     expect(await screen.findByText('Thank you')).toBeInTheDocument();
+    expect(screen.getByText(/queued for automated review against the existing graph/)).toBeInTheDocument();
     const body = JSON.parse(fetchMock.mock.calls[0][1].body);
-    expect(body).toMatchObject({ node_id: 'rev', note: 'Missing a review', captchaToken: 'tok', website: '' });
+    expect(body).toEqual({
+      book_title: 'New Book',
+      author_name: 'Some Author',
+      recommended_by: 'Someone not in the graph',
+      reference_url: 'https://blog.example.com/post',
+      captchaToken: 'tok',
+      website: '',
+      company: '',
+    });
+    expect(body).not.toHaveProperty('note');
   });
 
   it('refuses a non-https link before sending', () => {
     const fetchMock = jest.fn();
     global.fetch = fetchMock as any;
     render(<SuggestionForm nodes={nodes} turnstileSiteKey="site" />);
-    fireEvent.change(screen.getByRole('listbox', { name: 'Person' }), { target: { value: 'rev' } });
-    fireEvent.change(screen.getByLabelText(/Link/), { target: { value: 'http://x.test' } });
-    fireEvent.click(screen.getByText('turnstile'));
-    fireEvent.click(screen.getByRole('button', { name: 'Send suggestion' }));
+    fill({ url: 'http://x.test' });
+    send();
     expect(screen.getByRole('alert')).toHaveTextContent('https://');
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('requires every field before sending', () => {
+    const fetchMock = jest.fn();
+    global.fetch = fetchMock as any;
+    render(<SuggestionForm nodes={nodes} turnstileSiteKey="site" />);
+    fill({ title: '   ' });
+    send();
+    expect(screen.getByRole('alert')).toHaveTextContent('book title, author');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [400, { message: 'URL shorteners are not accepted. Please paste the full link.' }, 'URL shorteners are not accepted'],
+    [409, { message: 'This recommendation pointer has already been suggested.' }, 'already been suggested'],
+    [429, { message: 'Too many suggestions. Please try again later.' }, 'Too many suggestions'],
+    [409, {}, 'already been suggested or is already in the graph'],
+    [429, {}, 'Too many suggestions from your connection'],
+    [400, { message: ['reference_url must be shorter'] }, 'reference_url must be shorter'],
+  ])('shows an inline error for %s', async (status, body, expected) => {
+    global.fetch = jest.fn().mockResolvedValue({ ok: false, status, json: async () => body }) as any;
+    render(<SuggestionForm nodes={nodes} turnstileSiteKey="site" />);
+    fill();
+    send();
+    expect(await screen.findByRole('alert')).toHaveTextContent(expected);
+    expect(screen.queryByText('Thank you')).toBeNull();
   });
 });

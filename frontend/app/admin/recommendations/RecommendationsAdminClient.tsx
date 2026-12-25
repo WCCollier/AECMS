@@ -19,7 +19,44 @@ interface DatasetRow {
   published_at: string | null;
   created_at: string;
   stats: { nodes: number; edges: number } | null;
-  diff_vs_published: { node_delta: number; edge_delta: number; nodes_added: number; nodes_removed: number } | null;
+  diff_vs_published: {
+    node_delta: number;
+    edge_delta: number;
+    nodes_added: number;
+    nodes_removed: number;
+    unreachable_node_ids?: string[];
+    unreachable_count?: number;
+    new_seed_ids?: string[];
+    removed_seed_ids?: string[];
+    warnings?: string[];
+  } | null;
+}
+
+/** Prominent pre-publish warning: new seeds or nodes no seed can reach. */
+function ReachabilityWarning({ diff }: { diff: NonNullable<DatasetRow['diff_vs_published']> }) {
+  const newSeeds = diff.new_seed_ids ?? [];
+  const unreachable = diff.unreachable_node_ids ?? [];
+  const unreachableCount = diff.unreachable_count ?? unreachable.length;
+  if (newSeeds.length === 0 && unreachableCount === 0) return null;
+  const orphans = unreachableCount > 0;
+  return (
+    <div
+      role="alert"
+      className={`mt-2 rounded-lg border px-3 py-2 text-left text-xs ${orphans ? 'border-red-500/40 bg-red-500/10 text-red-700' : 'border-amber-500/40 bg-amber-500/10 text-amber-700'}`}
+    >
+      <p className="font-semibold">Check before publishing</p>
+      {newSeeds.length > 0 && (
+        <p>
+          New seed{newSeeds.length === 1 ? '' : 's'} not in the live graph: <span className="font-mono">{newSeeds.join(', ')}</span>
+        </p>
+      )}
+      {orphans && (
+        <p>
+          {unreachableCount} node{unreachableCount === 1 ? '' : 's'} not reachable from any seed: <span className="font-mono">{unreachable.join(', ')}</span>
+        </p>
+      )}
+    </div>
+  );
 }
 
 const signed = (n: number) => (n > 0 ? `+${n}` : String(n));
@@ -96,6 +133,7 @@ function Datasets() {
                   {d.diff_vs_published
                     ? `${signed(d.diff_vs_published.node_delta)} nodes, ${signed(d.diff_vs_published.edge_delta)} edges (${d.diff_vs_published.nodes_added} added, ${d.diff_vs_published.nodes_removed} removed)`
                     : '—'}
+                  {d.status === 'draft' && d.diff_vs_published && <ReachabilityWarning diff={d.diff_vs_published} />}
                 </td>
                 <td className="p-2">{new Date(d.created_at).toLocaleDateString()}</td>
                 <td className="p-2 text-right space-x-2 whitespace-nowrap">
@@ -177,26 +215,44 @@ function Callouts() {
 
 interface SuggestionRow {
   id: string;
-  node_id: string;
-  node_name: string | null;
-  suggested_url: string | null;
-  note: string | null;
   status: string;
   created_at: string;
+  book_title: string | null;
+  author_name: string | null;
+  recommended_by: string | null;
+  reference_url: string | null;
+  matched_anchor_node_id: string | null;
+  triage_reason: string | null;
+  triaged_at: string | null;
+  applied_in_wave: number | null;
+  resulting_edge_id: string | null;
+  // Legacy (pre-pipeline) rows
+  node_id?: string | null;
+  node_name?: string | null;
+  suggested_url?: string | null;
+  note?: string | null;
 }
 
-const STATUSES = ['new', 'reviewed', 'applied', 'dismissed'];
+const STATUSES = ['pending', 'accepted', 'rejected', 'deferred'];
+
+const safeHref = (u: string | null | undefined) => (u && /^https:\/\//i.test(u) ? u : null);
 
 function Suggestions() {
-  const [filter, setFilter] = useState('');
-  const key = `/recommendations/admin/suggestions${filter ? `?status=${filter}` : ''}`;
+  const [filter, setFilter] = useState('pending');
+  const key = `/recommendations/admin/suggestions${filter && filter !== 'all' ? `?status=${filter}` : ''}`;
   const { data, mutate } = useSWR<{ data: SuggestionRow[]; total: number }>(key, fetcher);
   const [error, setError] = useState<string | null>(null);
 
-  const setStatus = async (id: string, status: string) => {
+  const setStatus = async (s: SuggestionRow, status: string) => {
+    let triage_reason: string | undefined;
+    if (status !== 'pending') {
+      const input = window.prompt('Reason for the audit trail (optional, plain text, max 300 characters):', s.triage_reason ?? '');
+      if (input === null) return;
+      triage_reason = input.trim() || undefined;
+    }
     setError(null);
     try {
-      await adminApi.patch(`/recommendations/admin/suggestions/${id}`, { status });
+      await adminApi.patch(`/recommendations/admin/suggestions/${s.id}`, triage_reason ? { status, triage_reason } : { status });
       await mutate();
     } catch (e) {
       setError(getErrorMessage(e));
@@ -222,29 +278,61 @@ function Suggestions() {
     <div className="space-y-4">
       <div className="flex items-center gap-2">
         <select aria-label="Status filter" value={filter} onChange={(e) => setFilter(e.target.value)} className="rounded-lg border border-border bg-background px-3 py-1.5 text-sm">
-          <option value="">All</option>
           {STATUSES.map((s) => <option key={s} value={s}>{s}</option>)}
+          <option value="all">all</option>
         </select>
         <button type="button" className={secondary} onClick={exportCsv}>Export CSV</button>
       </div>
       {error && <p role="alert" className="text-sm text-red-500">{error}</p>}
       <p className="text-xs text-text-muted">Visitor text is untrusted. Check links before opening them.</p>
       <ul className="space-y-3">
-        {(data?.data ?? []).map((s) => (
-          <li key={s.id} className="rounded-lg border border-border bg-surface p-3 text-sm">
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <p className="font-medium">{s.node_name ?? s.node_id}</p>
-                {s.suggested_url && <p className="break-all text-text-muted">{s.suggested_url}</p>}
-                {s.note && <p className="whitespace-pre-wrap">{s.note}</p>}
-                <p className="text-xs text-text-muted">{new Date(s.created_at).toLocaleString()}</p>
+        {(data?.data ?? []).map((s) => {
+          const title = s.book_title ?? s.node_name ?? s.node_id ?? '(untitled)';
+          const href = safeHref(s.reference_url ?? s.suggested_url);
+          // Legacy rows (new/reviewed/applied/dismissed) keep rendering their own status.
+          const options = STATUSES.includes(s.status) ? STATUSES : [...STATUSES, s.status];
+          return (
+            <li key={s.id} className="rounded-lg border border-border bg-surface p-3 text-sm">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0 space-y-0.5">
+                  <p className="font-medium">
+                    {title}
+                    {s.author_name && <span className="font-normal text-text-muted"> by {s.author_name}</span>}
+                  </p>
+                  {s.recommended_by && (
+                    <p>
+                      <span className="text-text-muted">Recommended by </span>
+                      {s.recommended_by}
+                      {s.matched_anchor_node_id ? (
+                        <span className="ml-2 rounded-full bg-green-500/10 px-2 py-0.5 text-xs text-green-600" title={s.matched_anchor_node_id}>anchor: {s.matched_anchor_node_id}</span>
+                      ) : (
+                        <span className="ml-2 rounded-full bg-yellow-500/10 px-2 py-0.5 text-xs text-yellow-600">no anchor match</span>
+                      )}
+                    </p>
+                  )}
+                  {href ? (
+                    <p className="break-all"><a href={href} target="_blank" rel="noopener noreferrer nofollow ugc" className="text-accent hover:underline">{href}</a></p>
+                  ) : (
+                    (s.reference_url ?? s.suggested_url) && <p className="break-all text-text-muted">{s.reference_url ?? s.suggested_url}</p>
+                  )}
+                  {s.note && <p className="whitespace-pre-wrap">{s.note}</p>}
+                  {s.triage_reason && <p><span className="text-text-muted">Reason: </span>{s.triage_reason}</p>}
+                  {(s.triaged_at || s.applied_in_wave != null || s.resulting_edge_id) && (
+                    <p className="text-xs text-text-muted">
+                      {s.triaged_at && <>Triaged {new Date(s.triaged_at).toLocaleString()}</>}
+                      {s.applied_in_wave != null && <> · wave {s.applied_in_wave}</>}
+                      {s.resulting_edge_id && <> · edge <span className="font-mono">{s.resulting_edge_id}</span></>}
+                    </p>
+                  )}
+                  <p className="text-xs text-text-muted">{new Date(s.created_at).toLocaleString()}</p>
+                </div>
+                <select aria-label={`Status for ${title}`} value={s.status} onChange={(e) => setStatus(s, e.target.value)} className="rounded-lg border border-border bg-background px-2 py-1 text-sm">
+                  {options.map((st) => <option key={st} value={st}>{st}</option>)}
+                </select>
               </div>
-              <select aria-label={`Status for ${s.node_name ?? s.node_id}`} value={s.status} onChange={(e) => setStatus(s.id, e.target.value)} className="rounded-lg border border-border bg-background px-2 py-1 text-sm">
-                {STATUSES.map((st) => <option key={st} value={st}>{st}</option>)}
-              </select>
-            </div>
-          </li>
-        ))}
+            </li>
+          );
+        })}
         {data && data.data.length === 0 && <li className="text-sm text-text-muted">No suggestions.</li>}
       </ul>
     </div>

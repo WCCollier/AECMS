@@ -43,7 +43,7 @@ export class RecommendationsController {
   @Post('suggestions')
   @UseGuards(OptionalJwtAuthGuard)
   @HttpCode(201)
-  @ApiOperation({ summary: 'Suggest a correction or addition (CAPTCHA, rate limited)' })
+  @ApiOperation({ summary: 'Suggest a recommendation pointer: book, author, recommended-by, reference link (CAPTCHA, rate limited)' })
   async suggest(@Body() dto: CreateSuggestionDto, @Request() req: any) {
     await this.gate(req.user);
     if (dto.website?.trim() || dto.company?.trim()) return { ok: true }; // honeypot: look successful, store nothing
@@ -121,6 +121,6 @@ export class RecommendationsController {
   @UseGuards(JwtAuthGuard, BackstageGuard, CapabilityGuard)
   @RequiresCapability('recommendations.publish')
   updateSuggestion(@Param('id') id: string, @Body() dto: UpdateSuggestionDto, @Request() req: any) {
-    return this.service.updateSuggestion(id, dto.status, req.user.id);
+    return this.service.updateSuggestion(id, dto, req.user.id);
   }
 }

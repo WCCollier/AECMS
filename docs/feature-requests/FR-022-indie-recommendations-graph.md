@@ -71,6 +71,14 @@ Notes for deploy: run the migration (additive); grant `recommendations.publish` 
 - UI: sticky drawer (118px / 380px / hidden) with a Canvas 2D galaxy (golden-angle disk, northern-hemisphere camera, one isotropic scale, 0.018 rad/s idle drift), info and legend pills, an always-visible chyron, and a tabbed catalogue.
 - Known limit: the site's auth is Bearer-only, so server rendering is anonymous. Signed-in-only and admin-only module pages are enforced by the API but the catch-all route cannot render them (same as any signed-in-only CMS page today).
 
+### v3: pointer-only suggestion pipeline + seed reachability
+
+- Suggestions are now pointers only: `book_title`, `author_name`, `recommended_by`, `reference_url` (no free text). Migration `20261225190000_upgrade_recommendation_suggestions` is additive (`node_id` nullable, `status` default `pending`, new nullable triage columns, index on `normalized_url`); legacy rows (`new | reviewed | applied | dismissed`, `note`) still list and edit.
+- `url-hygiene.ts`: https only, no credentials, no private/loopback/link-local/CGNAT/reserved IPv4, no IPv6 literals at all, no `.local`/`.internal`/dotless hosts, no URL shorteners; normalized URL (no tracking params/fragment, sorted query) is the dedupe key. URLs are never fetched server-side.
+- Dedupe: 409 against open (`pending | accepted | new`) suggestions by normalized URL or (title, author, recommended_by), and against the published graph (edge `source_url`/`archive_url`, or an existing edge from the matched anchor to the same book). `recommended_by` is matched server-side to a reviewer/author node (`matched_anchor_node_id`).
+- MCP: `list_recommendation_suggestions` (status `pending|accepted|rejected|deferred`, `since`, `limit`, `offset`; never `note` or `ip_hash`) and `update_recommendation_suggestion` (status, plain-text reason ≤300, optional `applied_in_wave`, `resulting_edge_id`; audited).
+- `analyzeReachability` on every dataset diff: BFS from `seeds`, authorship edges both ways, all others outward only. Returns `unreachable_node_ids`, `unreachable_count`, `new_seed_ids`, `removed_seed_ids`, `warnings`; the Datasets tab shows a warning on drafts with new seeds or orphans.
+
 ## Testing Guide
 
 1. Upload a dataset at `/admin/recommendations` (Datasets) → draft with diff; Publish → `/recommendations` shows it within ~5 min (ISR).
