@@ -8,7 +8,12 @@ export const CALLOUT_DEFAULTS: Record<string, string> = {
   'recommendations.substack_heading': 'Follow on Substack',
   'recommendations.substack_body': 'Get new indie SF/F reviews, wave updates, and dispatches in your inbox.',
   'recommendations.substack_url': 'https://wccollier1.substack.com',
+  'recommendations.suggestion_intro':
+    "Found a new or updated recommendation from someone already in this graph? We'll check it out! Tell us where to find that person's recommendation and we'll go read it and update the graph.",
 };
+
+/** Per-key length caps (default 500). */
+const MAX_LENGTH: Record<string, number> = { 'recommendations.suggestion_intro': 1000 };
 
 export const CALLOUT_KEYS = Object.keys(CALLOUT_DEFAULTS);
 const URL_KEYS = new Set(CALLOUT_KEYS.filter((k) => k.endsWith('_url')));
@@ -35,7 +40,8 @@ export function sanitizeCalloutUpdates(updates: Record<string, unknown> | undefi
     if (value && URL_KEYS.has(key)) {
       if (value.length > 2048 || !isHttps(value)) throw new BadRequestException(`${key} must be an https:// URL`);
     } else if (value) {
-      if (value.length > 500) throw new BadRequestException(`${key} is too long (500 characters max)`);
+      const max = MAX_LENGTH[key] ?? 500;
+      if (value.length > max) throw new BadRequestException(`${key} is too long (${max} characters max)`);
       if (HTML_TAG.test(value)) throw new BadRequestException(`${key} must be plain text`);
     }
     out[key] = value;

@@ -123,7 +123,7 @@ export function RecommendationsExplorer({ title, payload, callouts, turnstileSit
       {suggestOpen && (
         <div className="fixed inset-0 z-[60] flex items-start justify-center overflow-y-auto bg-black/60 p-4" onClick={() => setSuggestOpen(false)}>
           <div role="dialog" aria-modal="true" aria-label="Suggest an update" className="mt-16 w-full max-w-lg [&>section]:my-0" onClick={(e) => e.stopPropagation()}>
-            <SuggestionForm nodes={payload.nodes} turnstileSiteKey={turnstileSiteKey} onClose={() => setSuggestOpen(false)} />
+            <SuggestionForm nodes={payload.nodes} intro={callouts['recommendations.suggestion_intro']} turnstileSiteKey={turnstileSiteKey} onClose={() => setSuggestOpen(false)} />
           </div>
         </div>
       )}

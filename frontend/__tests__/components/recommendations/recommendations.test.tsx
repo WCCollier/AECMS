@@ -144,12 +144,35 @@ describe('catalogue', () => {
 });
 
 describe('suggestion form', () => {
+  it('shows the default intro directly below the title and the new labels', () => {
+    render(<SuggestionForm nodes={nodes} turnstileSiteKey="site" />);
+    const h = screen.getByRole('heading', { name: 'Suggest a recommendation' });
+    expect(h.nextElementSibling).toHaveTextContent(CALLOUT_DEFAULTS['recommendations.suggestion_intro']);
+    expect(CALLOUT_DEFAULTS['recommendations.suggestion_intro']).toBe("Found a new or updated recommendation from someone already in this graph? We'll check it out! Tell us where to find that person's recommendation and we'll go read it and update the graph.");
+    expect(screen.getByLabelText("Recommended book's title")).toBeInTheDocument();
+    expect(screen.getByLabelText("Recommended book's author")).toBeInTheDocument();
+    expect(screen.getByLabelText('Being recommended by')).toBeInTheDocument();
+    const url = screen.getByLabelText(/Where to find the recommendation/);
+    expect(url).toHaveAttribute('id', 'rec-url');
+    const label = document.querySelector('label[for="rec-url"]')!;
+    expect(label.querySelector('em')).toHaveTextContent('recommendation');
+    expect(label).toHaveTextContent('Where to find the recommendation (not the book itself!) - (https://)');
+  });
+
+  it('shows custom intro as plain text and falls back when blank', () => {
+    const { unmount } = render(<SuggestionForm nodes={nodes} turnstileSiteKey="site" intro="Custom <b>words</b>" />);
+    expect(screen.getByRole('heading', { name: 'Suggest a recommendation' }).nextElementSibling).toHaveTextContent('Custom <b>words</b>');
+    unmount();
+    render(<SuggestionForm nodes={nodes} turnstileSiteKey="site" intro="   " />);
+    expect(screen.getByText(/Found a new or updated recommendation/)).toBeInTheDocument();
+  });
+
   const fill = (over: Record<string, string> = {}) => {
     const v = { title: 'New Book', author: 'Some Author', by: 'Reviewer A', url: 'https://blog.example.com/post', ...over };
-    fireEvent.change(screen.getByLabelText('Book title'), { target: { value: v.title } });
-    fireEvent.change(screen.getByLabelText('Author'), { target: { value: v.author } });
-    fireEvent.change(screen.getByLabelText('Recommended by'), { target: { value: v.by } });
-    fireEvent.change(screen.getByLabelText(/Reference link/), { target: { value: v.url } });
+    fireEvent.change(screen.getByLabelText("Recommended book's title"), { target: { value: v.title } });
+    fireEvent.change(screen.getByLabelText("Recommended book's author"), { target: { value: v.author } });
+    fireEvent.change(screen.getByLabelText('Being recommended by'), { target: { value: v.by } });
+    fireEvent.change(screen.getByLabelText(/Where to find the recommendation/), { target: { value: v.url } });
   };
   const send = () => {
     fireEvent.click(screen.getByText('turnstile'));
@@ -165,12 +188,12 @@ describe('suggestion form', () => {
     render(<SuggestionForm nodes={nodes} turnstileSiteKey="site" />);
     const options = Array.from(document.querySelectorAll('#rec-anchor-names option')).map((o) => (o as HTMLOptionElement).value);
     expect(options).toEqual(['Author B', 'Reviewer A']);
-    const input = screen.getByLabelText('Recommended by');
+    const input = screen.getByLabelText('Being recommended by');
     expect(input).toHaveAttribute('list', 'rec-anchor-names');
     expect(input).toHaveAttribute('maxlength', '150');
-    expect(screen.getByLabelText('Book title')).toHaveAttribute('maxlength', '200');
-    expect(screen.getByLabelText('Author')).toHaveAttribute('maxlength', '150');
-    expect(screen.getByLabelText(/Reference link/)).toHaveAttribute('maxlength', '2048');
+    expect(screen.getByLabelText("Recommended book's title")).toHaveAttribute('maxlength', '200');
+    expect(screen.getByLabelText("Recommended book's author")).toHaveAttribute('maxlength', '150');
+    expect(screen.getByLabelText(/Where to find the recommendation/)).toHaveAttribute('maxlength', '2048');
     expect(screen.queryByLabelText(/Note/)).toBeNull();
     expect(screen.getByText(/We store your suggestion and a hashed IP for spam control/)).toBeInTheDocument();
     expect(document.getElementById('rec-website')!.closest('[aria-hidden="true"]')).not.toBeNull();
@@ -214,7 +237,7 @@ describe('suggestion form', () => {
     render(<SuggestionForm nodes={nodes} turnstileSiteKey="site" />);
     fill({ title: '   ' });
     send();
-    expect(screen.getByRole('alert')).toHaveTextContent('book title, author');
+    expect(screen.getByRole('alert')).toHaveTextContent("book's title, its author");
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
