@@ -12,7 +12,7 @@ import {
   UseGuards,
   Request,
 } from '@nestjs/common';
-import { IsString, IsNotEmpty, MinLength } from 'class-validator';
+import { IsString, IsNotEmpty, MinLength, IsBoolean } from 'class-validator';
 import {
   ApiTags,
   ApiOperation,
@@ -33,6 +33,17 @@ class RejectRegistrationDto {
   reason!: string;
 }
 
+class SetMfaExemptDto {
+  @IsBoolean()
+  exempt!: boolean;
+}
+
+class ResetTwoFactorDto {
+  @IsString()
+  @IsNotEmpty()
+  totp_code!: string;
+}
+
 @ApiTags('users')
 @Controller('users')
 @UseGuards(JwtAuthGuard, BackstageGuard, CapabilityGuard)
@@ -45,17 +56,37 @@ export class UsersController {
   ) {}
 
   @Get()
-  @ApiOperation({ summary: 'List all users (Owner only)' })
-  listUsers(
+  @RequiresCapability('user.assign_role', 'user.manage_mfa')
+  @ApiOperation({ summary: 'List all users (user.assign_role or user.manage_mfa; MFA fields need user.manage_mfa)' })
+  async listUsers(
+    @Request() req: any,
     @Query('page') page?: string,
     @Query('limit') limit?: string,
     @Query('search') search?: string,
   ) {
+    const includeMfa = await this.capabilitiesService.can(req.user, 'user.manage_mfa');
     return this.authService.listUsers(
       Math.max(1, parseInt(page ?? '1', 10) || 1),
       Math.min(100, parseInt(limit ?? '20', 10) || 20),
       search,
+      includeMfa,
     );
+  }
+
+  @Patch(':id/mfa-exempt')
+  @HttpCode(HttpStatus.OK)
+  @RequiresCapability('user.manage_mfa')
+  @ApiOperation({ summary: 'Exempt a backstage user from enrolling in two-factor (or require it again)' })
+  setMfaExempt(@Request() req: any, @Param('id') id: string, @Body() dto: SetMfaExemptDto) {
+    return this.authService.setMfaExempt(req.user.id, id, dto.exempt);
+  }
+
+  @Post(':id/reset-2fa')
+  @HttpCode(HttpStatus.OK)
+  @RequiresCapability('user.manage_mfa')
+  @ApiOperation({ summary: "Reset a user's two-factor enrollment (needs the acting user's authenticator code)" })
+  resetTwoFactor(@Request() req: any, @Param('id') id: string, @Body() dto: ResetTwoFactorDto) {
+    return this.authService.resetTwoFactor(req.user.id, id, dto.totp_code);
   }
 
   @Patch(':id/role')

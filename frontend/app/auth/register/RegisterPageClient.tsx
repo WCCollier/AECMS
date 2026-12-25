@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { Turnstile, type TurnstileInstance } from '@marsidev/react-turnstile';
 import { useAuth } from '@/contexts/AuthContext';
+import { PASSWORD_HINT, validatePassword } from '@/lib/passwordRules';
 import { Button, Input, PasswordInput, Card, CardHeader, CardTitle, CardDescription, CardContent, CardFooter } from '@/components/ui';
 
 export function RegisterPageClient() {
@@ -58,8 +59,9 @@ export function RegisterPageClient() {
       return;
     }
 
-    if (formData.password.length < 8) {
-      setError('Password must be at least 8 characters');
+    const passwordError = validatePassword(formData.password);
+    if (passwordError) {
+      setError(passwordError);
       setIsLoading(false);
       return;
     }
@@ -162,7 +164,7 @@ export function RegisterPageClient() {
               onChange={handleChange}
               required
               autoComplete="new-password"
-              hint="At least 8 characters"
+              hint={PASSWORD_HINT}
             />
 
             <PasswordInput

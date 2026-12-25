@@ -24,10 +24,23 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
   }
 
   async validate(payload: TokenPayload) {
+    // Scoped tokens (pre_2fa, setup_2fa) are single-purpose and never authenticate routes
+    if (payload.scope) {
+      throw new UnauthorizedException();
+    }
+
     const user = await this.authService.validateUser(payload.sub);
 
     if (!user) {
       throw new UnauthorizedException();
+    }
+
+    // A backstage session needs 2FA (enrolled users short-circuit) or an Owner
+    // exemption, and the user must still have backstage access.
+    if (payload.session_type === 'backstage' && !user.totp_enabled) {
+      if (!user.mfa_exempt || !(await this.authService.hasBackstageAccess(user.id, user.role_name))) {
+        throw new UnauthorizedException();
+      }
     }
 
     return {

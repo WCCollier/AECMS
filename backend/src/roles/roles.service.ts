@@ -8,6 +8,7 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 import { CreateRoleDto } from './dto/create-role.dto';
 import { UpdateRoleDto } from './dto/update-role.dto';
+import { assertActorHoldsCapabilities } from '../capabilities/grant-guard';
 
 // Only structurally invariant roles — owner (immutable singleton) and guest (virtual/constrained).
 // 'admin' and 'member' are canonical seeds but are freely deletable; the default registration
@@ -108,7 +109,7 @@ export class RolesService {
     });
   }
 
-  async setCapabilities(name: string, capabilityIds: string[]) {
+  async setCapabilities(name: string, capabilityIds: string[], actorId?: string) {
     const role = await this.findOne(name);
     if (role.protection === 'full') {
       throw new ForbiddenException(`Cannot edit capabilities of role '${name}'`);
@@ -136,6 +137,18 @@ export class RolesService {
         throw new BadRequestException('One or more capability IDs not found');
       }
     }
+
+    // You can grant only what you hold: check capabilities this change newly adds
+    const current = await this.prisma.roleCapability.findMany({
+      where: { role_name: name },
+      select: { capability_id: true },
+    });
+    const currentIds = new Set(current.map((rc) => rc.capability_id));
+    await assertActorHoldsCapabilities(
+      this.prisma,
+      actorId,
+      capabilityIds.filter((id) => !currentIds.has(id)),
+    );
 
     // Replace: delete existing, create new
     await this.prisma.roleCapability.deleteMany({ where: { role_name: name } });

@@ -2,9 +2,19 @@
 
 import { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
-import adminApi from '@/lib/adminApi';
-import { getErrorMessage } from '@/lib/api';
+import axios from 'axios';
+import { getErrorMessage, setAdminAccessToken, setAdminRefreshToken } from '@/lib/api';
 import QRCode from 'react-qr-code';
+
+// Enrollment runs before (or alongside) a backstage session, so it carries its own
+// bearer token explicitly rather than going through adminApi's interceptors.
+const enrollApi = axios.create({ baseURL: '/api-proxy', headers: { 'Content-Type': 'application/json' } });
+
+/** Setup token from the login step, else the signed-in backstage token (exempt users enrolling voluntarily). */
+function getEnrollmentToken(): string | null {
+  if (typeof window === 'undefined') return null;
+  return sessionStorage.getItem('admin_setup_token') ?? localStorage.getItem('admin_access_token');
+}
 
 export function SetupTwoFactorClient() {
   const router = useRouter();
@@ -16,16 +26,25 @@ export function SetupTwoFactorClient() {
   const inputRefs = useRef<(HTMLInputElement | null)[]>([]);
 
   useEffect(() => {
-    const adminToken = typeof window !== 'undefined'
-      ? localStorage.getItem('admin_access_token')
-      : null;
-    if (!adminToken) {
+    const token = getEnrollmentToken();
+    if (!token) {
       router.replace('/admin/login');
       return;
     }
-    adminApi.post<{ secret: string; otpauthUrl: string }>('/auth/2fa/setup')
+    enrollApi.post<{ secret: string; otpauthUrl: string }>('/auth/2fa/setup', undefined, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
       .then(r => { setSetupData(r.data); setIsFetching(false); })
-      .catch(err => { setError(getErrorMessage(err)); setIsFetching(false); });
+      .catch(err => {
+        if (err?.response?.status === 401) {
+          // Setup token expired (15 min) or no longer valid — start over
+          sessionStorage.removeItem('admin_setup_token');
+          router.replace('/admin/login?error=session_expired');
+          return;
+        }
+        setError(getErrorMessage(err));
+        setIsFetching(false);
+      });
   }, [router]);
 
   const handleChange = (index: number, value: string) => {
@@ -57,9 +76,31 @@ export function SetupTwoFactorClient() {
     setError(null);
 
     try {
-      await adminApi.post('/auth/2fa/enable', { code });
+      const token = getEnrollmentToken();
+      if (!token) {
+        router.replace('/admin/login');
+        return;
+      }
+      const res = await enrollApi.post<{
+        accessToken: string;
+        refreshToken: string;
+        user?: unknown;
+      }>('/auth/2fa/enable', { code }, { headers: { Authorization: `Bearer ${token}` } });
+
+      // Enrolling completes the login: the server returns the full backstage session
+      sessionStorage.removeItem('admin_setup_token');
+      setAdminAccessToken(res.data.accessToken);
+      setAdminRefreshToken(res.data.refreshToken);
+      if (res.data.user) {
+        sessionStorage.setItem('admin_user', JSON.stringify(res.data.user));
+      }
       router.push('/admin');
     } catch (err) {
+      if ((err as { response?: { status?: number } })?.response?.status === 401) {
+        sessionStorage.removeItem('admin_setup_token');
+        router.replace('/admin/login?error=session_expired');
+        return;
+      }
       setError(getErrorMessage(err));
       setDigits(['', '', '', '', '', '']);
       setIsSubmitting(false);

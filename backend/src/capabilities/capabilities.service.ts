@@ -3,9 +3,12 @@ import {
   NotFoundException,
   ConflictException,
   BadRequestException,
+  ForbiddenException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { requiresBackstage } from './capability-definitions';
+import { userHasBackstageAccess } from '../auth/backstage-access';
+import { assertActorHoldsCapabilities } from './grant-guard';
 import { Capability, RoleCapability, UserCapability } from '@prisma/client';
 
 /** Who is acting, and through which login. `req.user` satisfies this. */
@@ -19,6 +22,11 @@ export interface Principal {
 @Injectable()
 export class CapabilitiesService {
   constructor(private readonly prisma: PrismaService) {}
+
+  /** Owner, or holds at least one backstage-scoped capability (see auth/backstage-access). */
+  hasBackstageAccess(userId: string, roleName?: string): Promise<boolean> {
+    return userHasBackstageAccess(this.prisma, userId, roleName);
+  }
 
   /**
    * Get all capabilities
@@ -197,11 +205,20 @@ export class CapabilitiesService {
   /**
    * Assign a capability to a role
    */
-  async assignCapabilityToRole(role: string, capabilityId: string): Promise<RoleCapability> {
+  async assignCapabilityToRole(role: string, capabilityId: string, actorId?: string): Promise<RoleCapability> {
     const roleStr = role;
     // Owner cannot have capabilities assigned (they always have all)
     if (roleStr === 'owner') {
       throw new BadRequestException('Owner role always has all capabilities');
+    }
+
+    // Same protection rules as RolesService.setCapabilities
+    const roleRow = await this.prisma.role.findUnique({ where: { name: roleStr } });
+    if (!roleRow) {
+      throw new NotFoundException(`Role '${roleStr}' not found`);
+    }
+    if (roleRow.protection === 'full') {
+      throw new ForbiddenException(`Cannot edit capabilities of role '${roleStr}'`);
     }
 
     // Verify capability exists
@@ -211,6 +228,12 @@ export class CapabilitiesService {
 
     if (!capability) {
       throw new NotFoundException('Capability not found');
+    }
+
+    if (roleRow.protection === 'constrained' && capability.scope === 'backstage') {
+      throw new BadRequestException(
+        `Role '${roleStr}' only allows customer-scoped capabilities. '${capability.name}' is backstage-scoped.`,
+      );
     }
 
     // Check if already assigned
@@ -224,6 +247,8 @@ export class CapabilitiesService {
     if (existing) {
       throw new ConflictException('Capability already assigned to this role');
     }
+
+    await assertActorHoldsCapabilities(this.prisma, actorId, [capabilityId]);
 
     return this.prisma.roleCapability.create({
       data: {
@@ -268,6 +293,10 @@ export class CapabilitiesService {
     capabilityId: string,
     grantedBy: string,
   ): Promise<UserCapability> {
+    if (grantedBy === userId) {
+      throw new ForbiddenException('You cannot grant capabilities to yourself');
+    }
+
     // Verify user exists
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
@@ -304,6 +333,8 @@ export class CapabilitiesService {
       throw new ConflictException('Capability already assigned to this user');
     }
 
+    await assertActorHoldsCapabilities(this.prisma, grantedBy, [capabilityId]);
+
     return this.prisma.userCapability.create({
       data: {
         user_id: userId,
@@ -332,5 +363,14 @@ export class CapabilitiesService {
     await this.prisma.userCapability.delete({
       where: { id: userCapability.id },
     });
+
+    // An MFA exemption only makes sense while the user can reach backstage
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { mfa_exempt: true, role_name: true },
+    });
+    if (user?.mfa_exempt && !(await this.hasBackstageAccess(userId, user.role_name))) {
+      await this.prisma.user.update({ where: { id: userId }, data: { mfa_exempt: false } });
+    }
   }
 }
