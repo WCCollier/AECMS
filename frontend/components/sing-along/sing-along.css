@@ -127,16 +127,36 @@
   outline-offset: 2px;
 }
 
+/* The player (banner + toolbar + score + transport) is exactly one screen under the sticky site
+   header (h-16 + 1px border = 65px, --sa-header-h) so the title and the controls are visible together.
+   Only the score scrolls; "More verses" sits below and is reached by normal page scroll.
+   The floor keeps the score readable on short screens, where the page scrolls instead. */
+.sa-root {
+  --sa-header-h: 65px;
+  --sa-gap: 12px;
+}
+.sa-player {
+  display: flex;
+  flex-direction: column;
+  height: max(calc(100vh - var(--sa-header-h) - var(--sa-gap)), 540px);
+  height: max(calc(100dvh - var(--sa-header-h) - var(--sa-gap)), 540px);
+}
+.sa-player > * {
+  flex-shrink: 0;
+}
 .sa-stage {
   display: flex;
   flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 160px;
   padding: 8px 10px 0;
 }
 .sa-viewport {
   position: relative;
-  max-height: min(66vh, 720px);
-  min-height: 220px;
+  flex: 1 1 auto;
+  min-height: 0; /* lets the score shrink to the space left between toolbar and transport */
   overflow: auto;
+  overscroll-behavior: contain;
   border-radius: 14px;
   background: rgba(255, 250, 240, 0.85);
   box-shadow: inset 0 0 0 1px rgba(140, 100, 50, 0.12);
@@ -353,6 +373,29 @@
   white-space: pre-line;
   color: #3b3028;
   font-size: 0.95rem;
+}
+
+@media (max-height: 800px) {
+  .sa-eyebrow {
+    display: none;
+  }
+  .sa-hint {
+    margin-top: 4px;
+    font-size: 0.8rem;
+  }
+  .sa-banner {
+    padding: 8px 16px 10px;
+  }
+  .sa-toolbar {
+    padding-top: 8px;
+  }
+  .sa-transport {
+    padding: 8px 12px;
+    margin-bottom: 8px;
+  }
+  .sa-tempo {
+    margin-top: 6px;
+  }
 }
 
 @media (max-width: 640px) {

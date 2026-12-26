@@ -168,3 +168,12 @@ describe('SingAlongPlayer', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not load this song.');
   });
 });
+
+describe('viewport layout', () => {
+  it('wraps banner, toolbar, score and transport in one .sa-player; verses sit outside it', () => {
+    const css = require('fs').readFileSync(require('path').join(__dirname, '../../../components/sing-along/sing-along.css'), 'utf8');
+    expect(css).toMatch(/\.sa-player\s*{[^}]*calc\(100dvh - var\(--sa-header-h\)/);
+    expect(css).not.toMatch(/66vh/);
+    expect(css).toMatch(/\.sa-viewport\s*{[^}]*min-height:\s*0/);
+  });
+});
