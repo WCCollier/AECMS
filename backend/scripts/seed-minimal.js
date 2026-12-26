@@ -9,6 +9,8 @@
 const { PrismaClient } = require('@prisma/client');
 const { PrismaPg } = require('@prisma/adapter-pg');
 const { Pool } = require('pg');
+const path = require('path');
+const { seedSingAlong } = require(path.join(__dirname, '..', 'prisma', 'seeds', 'sing-along'));
 
 const pool = new Pool({ connectionString: process.env.DATABASE_URL });
 const adapter = new PrismaPg(pool);
@@ -80,6 +82,8 @@ const capabilities = [
   { name: 'broadcast.config', category: 'communication', scope: 'backstage', description: 'Configure default subscription preferences for new sign-ups' },
   { name: 'recommendations.submit',  category: 'content', scope: 'backstage', description: 'Submit recommendation graph dataset drafts and read visitor suggestions' },
   { name: 'recommendations.publish', category: 'content', scope: 'backstage', description: 'Publish recommendation graph datasets, manage callout settings, and moderate suggestions' },
+  { name: 'sing_along.submit',  category: 'content', scope: 'backstage', description: 'Submit and manage sing-along song drafts via Backstage MCP' },
+  { name: 'sing_along.publish', category: 'content', scope: 'backstage', description: 'Publish, unpublish, and manage sing-along songs in admin' },
   // Customer-facing capabilities
   { name: 'comment.article',     category: 'content',   scope: 'customer',  description: 'Post a comment on an article' },
   { name: 'review.article',      category: 'content',   scope: 'customer',  description: 'Post a rated review on an article' },
@@ -267,6 +271,8 @@ async function main() {
     });
     console.log('[seed-minimal] ✓ Created recommendations module page');
   }
+
+  await seedSingAlong(prisma, (m) => console.log('[seed-minimal] ' + m), (m) => console.warn('[seed-minimal] ! ' + m));
 
   console.log('[seed-minimal] Done.');
 }

@@ -113,6 +113,8 @@ async function main() {
     { name: 'broadcast.config', category: 'communication', scope: 'backstage', description: 'Configure default subscription preferences for new sign-ups' },
     { name: 'recommendations.submit',  category: 'content', scope: 'backstage', description: 'Submit recommendation graph dataset drafts and read visitor suggestions' },
     { name: 'recommendations.publish', category: 'content', scope: 'backstage', description: 'Publish recommendation graph datasets, manage callout settings, and moderate suggestions' },
+    { name: 'sing_along.submit',  category: 'content', scope: 'backstage', description: 'Submit and manage sing-along song drafts via Backstage MCP' },
+    { name: 'sing_along.publish', category: 'content', scope: 'backstage', description: 'Publish, unpublish, and manage sing-along songs in admin' },
     { name: 'comment.article',     category: 'content',   scope: 'customer',  description: 'Post a comment on an article' },
     { name: 'review.article',      category: 'content',   scope: 'customer',  description: 'Post a rated review on an article' },
     { name: 'comment.product',     category: 'ecommerce', scope: 'customer',  description: 'Post a comment on a product' },
@@ -351,6 +353,9 @@ async function main() {
     });
     console.log('✓ Created recommendations module page');
   }
+
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  await require('./seeds/sing-along').seedSingAlong(prisma);
 
   console.log('\n=== Database seeding completed ===');
   if (profile !== 'minimal') {

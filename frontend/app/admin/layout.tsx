@@ -27,6 +27,7 @@ import {
   Receipt,
   Bot,
   Network,
+  Music,
 } from 'lucide-react';
 import { getAdminAccessToken, clearAdminSession } from '@/lib/api';
 import adminApi from '@/lib/adminApi';
@@ -48,6 +49,7 @@ const navItems: { href: string; label: string; icon: React.ElementType }[] = [
   { href: '/admin/articles', label: 'Articles', icon: FileText },
   { href: '/admin/tags', label: 'Tags', icon: Tag },
   { href: '/admin/recommendations', label: 'Recommendations', icon: Network },
+  { href: '/admin/sing-along', label: 'Sing-Along', icon: Music },
   { href: '/admin/pages', label: 'Pages', icon: LayoutTemplate },
   { href: '/admin/mul-converter', label: 'Mul Converter', icon: Wand2 },
   { href: '/admin/media', label: 'Media', icon: Images },

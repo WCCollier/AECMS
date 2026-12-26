@@ -337,6 +337,7 @@ model Tag {
 
   articles ArticleTag[]
   products ProductTag[]
+  sing_along_songs SingAlongSongTag[]
 
   @@index([slug])
   @@map("tags")
@@ -1119,4 +1120,47 @@ model RecommendationSuggestion {
   @@index([status, created_at])
   @@index([normalized_url])
   @@map("recommendation_suggestions")
+}
+
+// ============================================================================
+// Sing-Along module page (module_key = 'sing-along')
+// ids are TEXT (Prisma String) like every other table, so the join to tags.id (TEXT) is a valid FK.
+// ============================================================================
+
+model SingAlongSong {
+  id             String    @id @default(uuid())
+  slug           String    @unique @db.VarChar(160)
+  title          String    @db.VarChar(255)
+  subtitle       String?   @db.VarChar(255)
+  attribution    String?   @db.Text
+  key_signature  String?   @db.VarChar(64)
+  time_signature String?   @db.VarChar(32)
+  default_bpm    Int       @default(100)
+  status         String    @default("draft") @db.VarChar(32) // draft | published
+  display_order  Int       @default(0)
+  schema_version Int       @default(1)
+  timing_data    Json
+  lyrics_tracks  Json
+  created_at     DateTime  @default(now())
+  updated_at     DateTime  @updatedAt
+  deleted_at     DateTime?
+
+  tags SingAlongSongTag[]
+
+  @@index([status])
+  @@index([display_order])
+  @@index([deleted_at])
+  @@map("sing_along_songs")
+}
+
+model SingAlongSongTag {
+  song_id String
+  tag_id  String
+
+  song SingAlongSong @relation(fields: [song_id], references: [id], onDelete: Cascade)
+  tag  Tag           @relation(fields: [tag_id], references: [id], onDelete: Cascade)
+
+  @@id([song_id, tag_id])
+  @@index([tag_id])
+  @@map("sing_along_song_tags")
 }
