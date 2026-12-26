@@ -83,16 +83,32 @@ function PageNavItem({ page, ancestors = [], navLink, onClose }: {
         )}
       </div>
       {hasChildren && open && (
-        <div className="absolute top-full left-0 mt-1 w-48 bg-surface border border-border rounded-lg shadow-lg py-1 z-50">
+        <div className="absolute top-full left-0 mt-1 w-56 bg-surface border border-border rounded-lg shadow-lg py-1 z-50">
           {page.children!.map((child) => (
-            <Link
-              key={child.id}
-              href={buildPagePath(child, [...ancestors, page])}
-              className="block px-3 py-2 text-sm text-foreground/70 hover:text-accent hover:bg-surface-raised transition-colors"
-              onClick={onClose}
-            >
-              {child.title}
-            </Link>
+            <div key={child.id}>
+              <Link
+                href={buildPagePath(child, [...ancestors, page])}
+                className="block px-3 py-2 text-sm text-foreground/70 hover:text-accent hover:bg-surface-raised transition-colors"
+                onClick={onClose}
+              >
+                {child.title}
+              </Link>
+              {child.children && child.children.length > 0 && (
+                <ul aria-label={`${child.title} pages`} className="pb-1">
+                  {child.children.map((grandchild) => (
+                    <li key={grandchild.id}>
+                      <Link
+                        href={buildPagePath(grandchild, [...ancestors, page, child])}
+                        className="block pl-7 pr-3 py-1.5 text-xs text-foreground/55 hover:text-accent hover:bg-surface-raised transition-colors"
+                        onClick={onClose}
+                      >
+                        {grandchild.title}
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
           ))}
         </div>
       )}
@@ -339,14 +355,25 @@ export function Header({ siteTitle }: { siteTitle: string }) {
                         {page.title}
                       </Link>
                       {page.children?.map((child) => (
-                        <Link
-                          key={child.id}
-                          href={buildPagePath(child, [page])}
-                          className={`block ml-4 mt-2 ${navLink}`}
-                          onClick={() => setMobileMenuOpen(false)}
-                        >
-                          {child.title}
-                        </Link>
+                        <div key={child.id}>
+                          <Link
+                            href={buildPagePath(child, [page])}
+                            className={`block ml-4 mt-2 ${navLink}`}
+                            onClick={() => setMobileMenuOpen(false)}
+                          >
+                            {child.title}
+                          </Link>
+                          {child.children?.map((grandchild) => (
+                            <Link
+                              key={grandchild.id}
+                              href={buildPagePath(grandchild, [page, child])}
+                              className={`block ml-8 mt-2 ${navLink}`}
+                              onClick={() => setMobileMenuOpen(false)}
+                            >
+                              {grandchild.title}
+                            </Link>
+                          ))}
+                        </div>
                       ))}
                     </div>
                   ))}
