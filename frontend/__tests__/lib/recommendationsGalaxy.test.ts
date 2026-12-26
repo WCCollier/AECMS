@@ -1,6 +1,6 @@
 import {
   CAM_DIST, IDLE_YAW_RAD_PER_SEC, NODE_COLORS, PITCH_DEFAULT, PITCH_MAX, PITCH_MIN,
-  buildGalaxyLayout, clampPitch, makeView, maxDiskRadius, project, shortestAngleDiff, yawToFront,
+  buildGalaxyLayout, clampPitch, makeView, maxDiskRadius, pickNode, project, shortestAngleDiff, yawToFront,
 } from '@/lib/recommendationsGalaxy';
 import type { RecEdge, RecNode } from '@/lib/recommendations';
 
@@ -106,5 +106,67 @@ describe('camera and projection', () => {
 
   it('turns the short way round', () => {
     expect(shortestAngleDiff(0.1, 2 * Math.PI - 0.1)).toBeCloseTo(-0.2, 6);
+  });
+});
+
+describe('pickNode', () => {
+  // Nodes laid out on a line at y = 0; x listed below. pr = 3 everywhere, so the tight radius is 12 px.
+  const mkPick = (xs: number[], o: { active?: number; nb?: number[]; z?: number[]; pointerType?: string; at: number; y?: number }) =>
+    pickNode({
+      x: o.at,
+      y: o.y ?? 0,
+      sx: xs,
+      sy: xs.map(() => 0),
+      sz: o.z ?? xs.map(() => 0),
+      pr: xs.map(() => 3),
+      active: o.active ?? -1,
+      nb: xs.map((_, i) => (i === o.active || (o.nb ?? []).includes(i) ? 1 : 0)),
+      pointerType: o.pointerType,
+    });
+
+  it('keeps the tight radius when nothing is selected', () => {
+    expect(mkPick([100], { at: 111 })).toBe(0);
+    expect(mkPick([100], { at: 113 })).toBe(-1); // beyond max(12, pr + 8)
+    expect(mkPick([100, 108], { at: 106 })).toBe(1); // nearest wins
+    expect(mkPick([100], { at: 111, pointerType: 'touch' })).toBe(0);
+    expect(mkPick([100], { at: 115, pointerType: 'touch' })).toBe(-1);
+  });
+
+  it('picks a highlighted neighbour beyond the old radius, wider for touch than for mouse', () => {
+    const o = { active: 0, nb: [1] };
+    expect(mkPick([0, 100], { ...o, at: 117, pointerType: 'mouse' })).toBe(1);
+    expect(mkPick([0, 100], { ...o, at: 119, pointerType: 'mouse' })).toBe(-1);
+    expect(mkPick([0, 100], { ...o, at: 126, pointerType: 'touch' })).toBe(1);
+    expect(mkPick([0, 100], { ...o, at: 129, pointerType: 'touch' })).toBe(-1);
+    expect(mkPick([0, 100], { ...o, at: 120, pointerType: 'pen' })).toBe(1);
+  });
+
+  it('prefers a highlighted neighbour over a closer dimmed star', () => {
+    // neighbour 20 px away, dimmed star 4 px away; touch widened radius covers the neighbour only
+    expect(mkPick([0, 100, 116], { active: 0, nb: [1], at: 120, pointerType: 'touch' })).toBe(1);
+  });
+
+  it('resolves overlapping neighbours by normalised distance, then depth', () => {
+    expect(mkPick([0, 100, 110], { active: 0, nb: [1, 2], at: 107, pointerType: 'touch' })).toBe(2);
+    expect(mkPick([0, 100, 110], { active: 0, nb: [1, 2], at: 105, pointerType: 'touch', z: [0, 0, 0] })).toBe(1);
+    // exact tie at 105: nearer to the viewer (larger z) wins
+    expect(mkPick([0, 100, 110], { active: 0, nb: [1, 2], at: 105, pointerType: 'touch', z: [0, 0.2, 0.9] })).toBe(2);
+    expect(mkPick([0, 100, 110], { active: 0, nb: [1, 2], at: 105, pointerType: 'touch', z: [0, 0.9, 0.2] })).toBe(1);
+  });
+
+  it('keeps the tight radius on the selected node, which beats a nearby neighbour', () => {
+    expect(mkPick([100, 125], { active: 0, nb: [1], at: 105 })).toBe(0);
+    // outside the selected node's tight radius, a neighbour's widened radius wins
+    expect(mkPick([100, 125], { active: 0, nb: [1], at: 114, pointerType: 'touch' })).toBe(1);
+    expect(mkPick([100], { active: 0, at: 125, pointerType: 'touch' })).toBe(-1); // no widening for the selected node
+  });
+
+  it('selects a dimmed star that is cleanly hit when no neighbour is in the widened range', () => {
+    expect(mkPick([0, 300, 500], { active: 0, nb: [1], at: 505, pointerType: 'touch' })).toBe(2);
+  });
+
+  it('returns -1 for empty space, selection or not', () => {
+    expect(mkPick([0, 100], { at: 500 })).toBe(-1);
+    expect(mkPick([0, 100], { active: 0, nb: [1], at: 500, pointerType: 'touch' })).toBe(-1);
   });
 });

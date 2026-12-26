@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CalloutSettings, RecPayload } from '@/lib/recommendations';
 import GalaxyCanvas, { type ReadoutInfo } from './GalaxyCanvas';
 import { Catalogue } from './Catalogue';
@@ -32,6 +32,9 @@ export function RecommendationsExplorer({ title, payload, callouts, turnstileSit
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [lockedId, setLockedId] = useState<string | null>(null);
   const [suggestOpen, setSuggestOpen] = useState(false);
+  const [reveal, setReveal] = useState<{ id: string; seq: number } | null>(null);
+  const [drawerPx, setDrawerPx] = useState(0);
+  const drawerRef = useRef<HTMLDivElement>(null);
 
   const activeId = hoveredId ?? lockedId;
   const canSuggest = !!turnstileSiteKey && payload.nodes.some((n) => n.type !== 'book');
@@ -53,10 +56,24 @@ export function RecommendationsExplorer({ title, payload, callouts, turnstileSit
   }, [activeId, nodeById, degree, lockedId]);
 
   // A click selects/pins and replaces any catalogue-card hover; empty space clears the pin.
-  const onCanvasClick = useCallback((id: string | null) => {
-    setHoveredId(null);
-    setLockedId((prev) => (id ? (prev === id ? null : id) : null));
-  }, []);
+  const requestReveal = useCallback((id: string) => setReveal((r) => ({ id, seq: (r?.seq ?? 0) + 1 })), []);
+  const onCanvasClick = useCallback(
+    (id: string | null) => {
+      setHoveredId(null);
+      setLockedId((prev) => (id ? (prev === id ? null : id) : null));
+      if (id && id !== lockedId) requestReveal(id); // unpinning the pinned node needs no reveal
+    },
+    [lockedId, requestReveal],
+  );
+  // A connection chosen in an expanded card: pin it (never toggle), drop any stuck hover, show its card.
+  const selectNode = useCallback(
+    (id: string) => {
+      setHoveredId(null);
+      setLockedId(id);
+      requestReveal(id);
+    },
+    [requestReveal],
+  );
   const toggleLock = useCallback((id: string) => setLockedId((prev) => (prev === id ? null : id)), []);
 
   useEffect(() => {
@@ -68,10 +85,23 @@ export function RecommendationsExplorer({ title, payload, callouts, turnstileSit
 
   const collapsed = drawerMode === 'collapsed';
 
+  // Measure the sticky drawer so revealed cards can clear it (plus the site header) via scroll-margin-top.
+  useEffect(() => {
+    const el = drawerRef.current;
+    if (!el) return;
+    const measure = () => setDrawerPx(Math.round(el.getBoundingClientRect().height));
+    measure();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+    ro?.observe(el);
+    return () => ro?.disconnect();
+  }, []);
+
+  const pinnedNode = lockedId ? nodeById.get(lockedId) : undefined;
+
   return (
-    <div>
+    <div style={{ ['--rec-scroll-offset' as string]: `calc(var(--header-height, 0px) + ${drawerPx + 12}px)` }}>
       {/* Sticky drawer, just under the site header. */}
-      <div className="sticky z-40 border-b border-border bg-background" style={{ top: 'var(--header-height, 0px)' }}>
+      <div ref={drawerRef} className="sticky z-40 border-b border-border bg-background" style={{ top: 'var(--header-height, 0px)' }}>
         <div className={`flex flex-wrap items-center justify-between gap-2 px-4 py-2 ${collapsed ? '' : 'border-b border-border/60'}`}>
           <div className="flex flex-wrap items-baseline gap-x-2.5">
             <h1 className="text-[15px] font-bold tracking-tight">{title}</h1>
@@ -103,10 +133,15 @@ export function RecommendationsExplorer({ title, payload, callouts, turnstileSit
           readout={readout}
           height={HEIGHT[collapsed ? 'compact' : drawerMode]}
           visible={!collapsed}
+          pinned={!!lockedId}
           onCanvasClick={onCanvasClick}
         />
 
         <SupportCallouts settings={callouts} onSuggest={canSuggest ? () => setSuggestOpen(true) : undefined} />
+      </div>
+
+      <div className="sr-only" role="status" aria-live="polite">
+        {pinnedNode ? `Pinned ${pinnedNode.name}, ${degree.get(pinnedNode.id) ?? 0} connections.` : ''}
       </div>
 
       <div className="container mx-auto max-w-6xl px-4 pb-14 pt-5">
@@ -117,6 +152,9 @@ export function RecommendationsExplorer({ title, payload, callouts, turnstileSit
           activeId={activeId}
           onHover={setHoveredId}
           onToggleLock={toggleLock}
+          pinnedId={lockedId}
+          onSelectNode={selectNode}
+          revealRequest={reveal}
         />
       </div>
 
