@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service';
-import { LocalKeyProvider } from '../settings/local-key.provider';
+import { EncryptionService } from '../encryption/encryption.service';
 
 /** Cloudflare Turnstile verification, shared by registration and the public forms. */
 @Injectable()
@@ -9,6 +9,7 @@ export class CaptchaService {
   constructor(
     private prisma: PrismaService,
     private configService: ConfigService,
+    private encryption: EncryptionService,
   ) {}
 
   /** The secret from the ISM (DB first), falling back to the environment. */
@@ -17,12 +18,12 @@ export class CaptchaService {
       where: { key: 'security.turnstile_secret_key_enc' },
     });
     if (row?.value) {
-      const sek = this.configService.get<string>('SETTINGS_ENCRYPTION_KEY', '');
-      if (sek?.length === 64) {
-        try {
-          const kp = new LocalKeyProvider(sek);
-          return await kp.decrypt(row.value);
-        } catch { /* corrupted ciphertext — fall through */ }
+      try {
+        // Same KMS-aware provider as the rest of the app (local or GCP Secret Manager).
+        const secret = await this.encryption.decrypt(row.value);
+        if (secret) return secret;
+      } catch {
+        // Undecryptable (corrupt ciphertext, KMS unreachable) — fall back to env. Never log values.
       }
     }
     return this.configService.get<string>('TURNSTILE_SECRET_KEY') ?? null;
