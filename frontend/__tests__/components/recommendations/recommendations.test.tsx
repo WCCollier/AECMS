@@ -118,21 +118,27 @@ describe('catalogue', () => {
     expect(screen.queryByText('Sword Book')).toBeNull();
   });
 
-  it('hover and focus light a card; click, tap and Enter pin it', () => {
+  it('hover lights a card; the card body and the pin button pin it; focus on the pin button lights it', () => {
     const onHover = jest.fn();
     const onToggleLock = jest.fn();
     render(<Catalogue nodes={nodes} edges={edges} onHover={onHover} onToggleLock={onToggleLock} />);
     const item = document.getElementById('book-b1')!;
+    expect(item.tagName).toBe('ARTICLE');
+    expect(item).not.toHaveAttribute('role');
     fireEvent.mouseEnter(item);
     expect(onHover).toHaveBeenLastCalledWith('b1');
     fireEvent.mouseLeave(item);
     expect(onHover).toHaveBeenLastCalledWith(null);
-    fireEvent.focus(item);
+    const pin = screen.getByRole('button', { name: 'Pin Sword Book' });
+    fireEvent.focus(pin);
     expect(onHover).toHaveBeenLastCalledWith('b1');
+    fireEvent.blur(pin);
+    expect(onHover).toHaveBeenLastCalledWith(null);
     fireEvent.click(item);
-    expect(onToggleLock).toHaveBeenLastCalledWith('b1');
-    fireEvent.keyDown(item, { key: 'Enter' });
+    expect(onToggleLock).toHaveBeenCalledTimes(1);
+    fireEvent.click(pin); // the button stops propagation: one toggle, not two
     expect(onToggleLock).toHaveBeenCalledTimes(2);
+    expect(onToggleLock).toHaveBeenLastCalledWith('b1');
   });
 
   it('clicking a source link does not pin the card', () => {

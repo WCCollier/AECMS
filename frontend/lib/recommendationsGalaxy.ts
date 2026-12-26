@@ -182,3 +182,80 @@ export function projectTrig(x: number, y: number, z: number, cosY: number, sinY:
 export function truncate(text: string, max: number): string {
   return text.length > max ? text.slice(0, max - 1) + '…' : text;
 }
+
+/** Screen-space hit radii (CSS px). */
+export const PICK_MAX_TIGHT = 18;
+export const PICK_BASE_TIGHT = 12;
+/** Widened radius for highlighted neighbours of the selected node, by input device. */
+export const PICK_NEIGHBOUR_RADIUS: Record<'touch' | 'pen' | 'mouse', number> = { touch: 28, pen: 22, mouse: 18 };
+/** Pointer travel beyond which a press becomes a drag rather than a tap. */
+export const TAP_SLOP_PX: Record<'touch' | 'pen' | 'mouse', number> = { touch: 8, pen: 4, mouse: 2 };
+
+export function pointerKind(pointerType: string | undefined): 'touch' | 'pen' | 'mouse' {
+  return pointerType === 'touch' ? 'touch' : pointerType === 'pen' ? 'pen' : 'mouse';
+}
+
+export interface PickInput {
+  /** Pointer position in canvas CSS px. */
+  x: number;
+  y: number;
+  /** Projected screen position, dot radius and depth (larger z = nearer) per node index. */
+  sx: ArrayLike<number>;
+  sy: ArrayLike<number>;
+  sz: ArrayLike<number>;
+  pr: ArrayLike<number>;
+  /** Index of the selected node, or -1. */
+  active: number;
+  /** Non-zero for the selected node and its immediate neighbours (the highlighted set). */
+  nb: ArrayLike<number>;
+  pointerType?: string;
+}
+
+/**
+ * Which node a pointer position selects, or -1 for empty space.
+ *
+ * - Nothing selected: the tight rule, the nearest node within max(12, dotRadius + 8) and 18 px.
+ * - A node selected:
+ *   1. A direct hit on the selected node (tight rule) wins, so tapping it still unpins it.
+ *   2. Otherwise a highlighted neighbour within the widened radius (28 touch / 22 pen / 18 mouse)
+ *      wins even when a dimmed star is nearer. Overlaps resolve by nearest d / radius, then by the
+ *      node closer to the viewer.
+ *   3. Otherwise the tight rule across every node, dimmed stars included, so a clean hit on a
+ *      dimmed star switches the selection to it.
+ */
+export function pickNode(p: PickInput): number {
+  const n = p.sx.length;
+  const tightHit = (i: number) => {
+    const d = Math.hypot(p.sx[i] - p.x, p.sy[i] - p.y);
+    return d < Math.max(PICK_BASE_TIGHT, p.pr[i] + 8) && d < PICK_MAX_TIGHT ? d : -1;
+  };
+
+  if (p.active >= 0 && tightHit(p.active) >= 0) return p.active;
+
+  if (p.active >= 0) {
+    const R = PICK_NEIGHBOUR_RADIUS[pointerKind(p.pointerType)];
+    let best = -1;
+    let bestNorm = Infinity;
+    for (let i = 0; i < n; i++) {
+      if (i === p.active || !p.nb[i]) continue;
+      const norm = Math.hypot(p.sx[i] - p.x, p.sy[i] - p.y) / R;
+      if (norm >= 1) continue;
+      if (norm < bestNorm || (norm === bestNorm && p.sz[i] > p.sz[best])) {
+        bestNorm = norm;
+        best = i;
+      }
+    }
+    if (best >= 0) return best;
+  }
+
+  let best = -1;
+  let bestDist = Infinity;
+  for (let i = 0; i < n; i++) {
+    const d = tightHit(i);
+    if (d >= 0 && (d < bestDist || (d === bestDist && p.sz[i] > p.sz[best]))) {
+      bestDist = d;
+      best = i;
+    }
+  }
+  return best;
+}
