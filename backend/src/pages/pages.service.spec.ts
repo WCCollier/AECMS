@@ -105,6 +105,35 @@ describe('PagesService', () => {
     });
   });
 
+  describe('getNavItems — visibility filtering', () => {
+    const nestedWheres = () => {
+      const args = mockPrisma.page.findMany.mock.calls[0][0];
+      const l2 = args.select.children.where;
+      const l3 = args.select.children.select.children.where;
+      return { root: args.where, l2, l3 };
+    };
+
+    it('limits guests to public at every level', async () => {
+      mockPrisma.page.findMany.mockResolvedValue([]);
+      await service.getNavItems();
+      const { root, l2, l3 } = nestedWheres();
+      expect(root.visibility).toBe('public');
+      expect(l2).toEqual({ status: 'published', show_in_nav: true, deleted_at: null, visibility: 'public' });
+      expect(l3).toEqual({ status: 'published', show_in_nav: true, deleted_at: null, visibility: 'public' });
+    });
+
+    it('allows public + logged_in_only for logged-in users at every level', async () => {
+      mockPrisma.page.findMany.mockResolvedValue([]);
+      await service.getNavItems('user-1');
+      const { root, l2, l3 } = nestedWheres();
+      const expected = { in: ['public', 'logged_in_only'] };
+      expect(root.visibility).toEqual(expected);
+      expect(l2.visibility).toEqual(expected);
+      expect(l3.visibility).toEqual(expected);
+      expect(l2.visibility).not.toBe(l3.visibility);
+    });
+  });
+
   describe('findBySlug', () => {
     it('throws NotFoundException for unknown slug', async () => {
       mockPrisma.page.findFirst.mockResolvedValue(null);
