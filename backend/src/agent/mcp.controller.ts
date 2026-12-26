@@ -9,6 +9,7 @@ import { CapabilitiesService } from '../capabilities/capabilities.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditLogService } from '../audit/audit.service';
 import { RecommendationsService } from '../recommendations/recommendations.service';
+import { SingAlongService } from '../sing-along/sing-along.service';
 import { AgentAuthGuard } from './agent-auth.guard';
 import { buildBackstageServer } from './backstage-tools';
 import { buildCustomerServer } from './customer-tools';
@@ -31,6 +32,7 @@ export class McpController {
     private audit: AuditLogService,
     private config: ConfigService,
     private recommendations: RecommendationsService,
+    private singAlong: SingAlongService,
   ) {}
 
   @All('customer')
@@ -50,7 +52,7 @@ export class McpController {
     if (req.method !== 'POST') return notAllowed(res);
     const server = buildBackstageServer(req.user, {
       articles: this.articles, products: this.products, pages: this.pages, media: this.media,
-      caps: this.caps, prisma: this.prisma, audit: this.audit, config: this.config, recommendations: this.recommendations,
+      caps: this.caps, prisma: this.prisma, audit: this.audit, config: this.config, recommendations: this.recommendations, singAlong: this.singAlong,
     });
     await handleMcpRequest(server, req, res);
   }

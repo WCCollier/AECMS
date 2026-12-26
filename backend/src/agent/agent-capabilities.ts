@@ -22,6 +22,7 @@ export const AGENT_ALLOWED_CAPABILITIES: Record<AgentEndpoint, readonly string[]
     'product.create',
     'product.edit.own',
     'recommendations.submit', // dataset drafts + read visitor suggestions; never publish
+    'sing_along.submit', // sing-along song drafts; never publish
   ],
 };
 

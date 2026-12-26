@@ -33,3 +33,11 @@ describe('Recommendations panel', () => {
     expect(canOpen('/admin/recommendations', ['article.create'])).toBe(false);
   });
 });
+
+describe('Sing-Along panel', () => {
+  it('opens only with sing_along.publish', () => {
+    expect(canOpen('/admin/sing-along', ['sing_along.publish'])).toBe(true);
+    expect(canOpen('/admin/sing-along', ['sing_along.submit'])).toBe(false);
+    expect(canOpen('/admin/sing-along', ['recommendations.publish'])).toBe(false);
+  });
+});

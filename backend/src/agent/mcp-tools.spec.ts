@@ -193,6 +193,87 @@ describe('recommendation tools', () => {
   });
 });
 
+describe('sing-along tools', () => {
+  const song = () => JSON.parse(require('fs').readFileSync(require('path').join(__dirname, '..', '..', 'prisma', 'seeds', 'sing-along', 'silent-night.json'), 'utf8'));
+  const build = (caps: string[], singAlong: any = {}, can = true) => {
+    const audit = { log: jest.fn() };
+    const server: any = buildBackstageServer(
+      { id: 'u', session_type: 'backstage', agent_token_id: 't', agent_caps: caps },
+      { config: { get: () => 'http://x' }, audit, caps: { can: jest.fn().mockResolvedValue(can) }, singAlong } as any,
+    );
+    return { server, audit };
+  };
+  const call = (server: any, name: string, args: any) => server._registeredTools[name].handler(args, {});
+  const schemaOf = (server: any, name: string) => z.object(server._registeredTools[name].inputSchema?.shape ?? server._registeredTools[name].inputSchema);
+
+  it('offers exactly three tools, only with sing_along.submit, and none that publish or delete', () => {
+    expect(Object.keys(build([]).server._registeredTools)).toEqual([]);
+    expect(Object.keys(build(['recommendations.submit']).server._registeredTools)).not.toContain('upsert_sing_along_song');
+    const names = Object.keys(build(['sing_along.submit']).server._registeredTools).sort();
+    expect(names).toEqual(['get_sing_along_song', 'list_sing_along_songs', 'upsert_sing_along_song']);
+    expect(names.join()).not.toMatch(/publish|delete|remove/);
+  });
+
+  it('has no status argument on any tool', () => {
+    for (const tool of Object.values<any>(build(['sing_along.submit']).server._registeredTools)) {
+      expect(Object.keys(tool.inputSchema?.shape ?? {})).not.toEqual(expect.arrayContaining(['status', 'title']));
+    }
+    expect(Object.keys(build(['sing_along.submit']).server._registeredTools['upsert_sing_along_song'].inputSchema.shape)).not.toContain('status');
+  });
+
+  it('lists with defaults and returns no blobs', async () => {
+    const listForAgent = jest.fn().mockResolvedValue({ total: 1, offset: 0, limit: 50, songs: [{ slug: 'a' }] });
+    const { server, audit } = build(['sing_along.submit'], { listForAgent });
+    const schema = schemaOf(server, 'list_sing_along_songs');
+    const parsed = schema.parse({});
+    expect(parsed).toEqual({ status: 'all', limit: 50, offset: 0 });
+    expect(schema.safeParse({ limit: 500 }).success).toBe(false);
+    expect(schema.safeParse({ offset: -1 }).success).toBe(false);
+    const res = await call(server, 'list_sing_along_songs', { ...parsed, tag: 'christmas' });
+    expect(listForAgent).toHaveBeenCalledWith({ status: 'all', tag: 'christmas', limit: 50, offset: 0 });
+    expect(JSON.parse(res.content[0].text)).toMatchObject({ total: 1, songs: [{ slug: 'a' }] });
+    expect(audit.log).toHaveBeenCalledWith(expect.objectContaining({ metadata: expect.objectContaining({ tool: 'list_sing_along_songs', ok: true }) }));
+  });
+
+  it('reads one song by id or slug and refuses neither', async () => {
+    const getForAgent = jest.fn().mockResolvedValue({ slug: 'a', timing_data: {} });
+    const { server } = build(['sing_along.submit'], { getForAgent });
+    expect((await call(server, 'get_sing_along_song', {})).isError).toBe(true);
+    expect(getForAgent).not.toHaveBeenCalled();
+    await call(server, 'get_sing_along_song', { slug: 'a' });
+    expect(getForAgent).toHaveBeenCalledWith({ id: undefined, slug: 'a' });
+    expect(schemaOf(server, 'get_sing_along_song').safeParse({ id: 'nope' }).success).toBe(false);
+  });
+
+  it('upserts through the draft-only service and audits', async () => {
+    const upsertDraft = jest.fn().mockResolvedValue({ created: true, song: { id: 'n', slug: 'silent-night', status: 'draft', tags: [{ slug: 'christmas' }] } });
+    const { server, audit } = build(['sing_along.submit'], { upsertDraft });
+    const args = { ...song(), tags: ['christmas'] };
+    const res = await call(server, 'upsert_sing_along_song', args);
+    expect(upsertDraft).toHaveBeenCalledWith(args, 'u');
+    expect(JSON.parse(res.content[0].text)).toMatchObject({ created: true, status: 'draft', tags: ['christmas'] });
+    expect(audit.log).toHaveBeenCalledWith(expect.objectContaining({ metadata: expect.objectContaining({ tool: 'upsert_sing_along_song', ok: true }) }));
+  });
+
+  it('validates timing_data and lyrics_tracks in the tool schema', () => {
+    const schema = schemaOf(build(['sing_along.submit']).server, 'upsert_sing_along_song');
+    expect(schema.safeParse({ ...song(), tags: [] }).success).toBe(true);
+    const bad = { ...song(), tags: [] };
+    delete bad.timing_data.notes;
+    expect(schema.safeParse(bad).success).toBe(false);
+    expect(schema.safeParse({ ...song(), tags: [], lyrics_tracks: {} }).success).toBe(false);
+  });
+
+  it('denies every tool when the capability check fails', async () => {
+    const svc = { listForAgent: jest.fn(), getForAgent: jest.fn(), upsertDraft: jest.fn() };
+    const { server } = build(['sing_along.submit'], svc, false);
+    expect((await call(server, 'list_sing_along_songs', { status: 'all', limit: 1, offset: 0 })).isError).toBe(true);
+    expect((await call(server, 'get_sing_along_song', { slug: 'a' })).isError).toBe(true);
+    expect((await call(server, 'upsert_sing_along_song', { ...song(), tags: [] })).isError).toBe(true);
+    expect(svc.upsertDraft).not.toHaveBeenCalled();
+  });
+});
+
 describe('update_page_draft and module-backed pages', () => {
   const build = (page: any) => {
     const update = jest.fn();
