@@ -454,6 +454,7 @@ export function SingAlongPlayer({ title, initial }: { title: string; initial?: S
 
   return (
     <div className="sa-root">
+      <div className="sa-player">
       <header className="sa-banner">
         <p className="sa-eyebrow">{title}</p>
         <h1>{song?.title ?? '\u00a0'}</h1>
@@ -564,6 +565,7 @@ export function SingAlongPlayer({ title, initial }: { title: string; initial?: S
           </label>
         </div>
       </section>
+      </div>
 
       {(stanzas || song?.attribution) && (
         <details className="sa-verses">
