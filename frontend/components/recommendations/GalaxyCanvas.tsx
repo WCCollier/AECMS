@@ -10,7 +10,10 @@ import {
   clampPitch,
   makeView,
   maxDiskRadius,
+  TAP_SLOP_PX,
   mulberry32,
+  pickNode,
+  pointerKind,
   projectTrig,
   shortestAngleDiff,
   truncate,
@@ -36,6 +39,8 @@ interface Props {
   height: number;
   /** False while the drawer is collapsed: the render loop stops, the camera is kept. */
   visible: boolean;
+  /** True while a node is pinned: idle rotation stays paused, even after a press or drag. */
+  pinned?: boolean;
   /** A click on a node (id) or on empty space (null). */
   onCanvasClick: (id: string | null) => void;
 }
@@ -68,15 +73,17 @@ const toggleBtn = (size: number) => ({
  * The 3D galaxy: golden-angle disk around the core, northern-hemisphere camera, one isotropic scale.
  * Hovering a node only semi-highlights it; clicking reports to the parent, which pins it and spins it to the front.
  */
-export default function GalaxyCanvas({ nodes, edges, seeds, activeId, readout, height, visible, onCanvasClick }: Props) {
+export default function GalaxyCanvas({ nodes, edges, seeds, activeId, readout, height, visible, pinned = false, onCanvasClick }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [showReadout, setShowReadout] = useState(true);
   const [showLegend, setShowLegend] = useState(true);
 
-  const cam = useRef({ yaw: 0.35, pitch: PITCH_DEFAULT, targetYaw: null as number | null, dragging: false, lastX: 0, lastY: 0, moved: false });
+  const cam = useRef({ yaw: 0.35, pitch: PITCH_DEFAULT, targetYaw: null as number | null, dragging: false, lastX: 0, lastY: 0, downX: 0, downY: 0, moved: false });
+  const pinnedRef = useRef(pinned);
+  pinnedRef.current = pinned;
   const hoverRef = useRef<number>(-1); // canvas-only hover: semi-highlight, never selection
-  const hitRef = useRef<{ sx: Float32Array; sy: Float32Array; pr: Float32Array; order: number[] } | null>(null);
+  const hitRef = useRef<{ sx: Float32Array; sy: Float32Array; sz: Float32Array; pr: Float32Array } | null>(null);
 
   // Flat, index-based copies of the data so the frame loop allocates almost nothing.
   const model = useMemo(() => {
@@ -153,7 +160,7 @@ export default function GalaxyCanvas({ nodes, edges, seeds, activeId, readout, h
     const sz = new Float32Array(N);
     const pr = new Float32Array(N);
     const order = Array.from({ length: N }, (_, i) => i);
-    hitRef.current = { sx, sy, pr, order };
+    hitRef.current = { sx, sy, sz, pr };
     const out: Projected = { sx: 0, sy: 0, z: 0, persp: 1 };
 
     let width = container.clientWidth || 900;
@@ -210,7 +217,7 @@ export default function GalaxyCanvas({ nodes, edges, seeds, activeId, readout, h
           const diff = shortestAngleDiff(c.yaw, c.targetYaw);
           if (reducedMotion || Math.abs(diff) < 0.002) c.yaw = c.targetYaw;
           else c.yaw += diff * 0.11;
-        } else if (!reducedMotion) {
+        } else if (!reducedMotion && !pinnedRef.current) {
           c.yaw += IDLE_YAW_RAD_PER_SEC * dt; // frame-rate independent
         }
       }
@@ -395,24 +402,13 @@ export default function GalaxyCanvas({ nodes, edges, seeds, activeId, readout, h
     };
   }, [visible, model, nodes]);
 
-  const hitTest = useCallback((clientX: number, clientY: number): number => {
+  const hitTest = useCallback((clientX: number, clientY: number, pointerType?: string): number => {
     const canvas = canvasRef.current;
     const h = hitRef.current;
     if (!canvas || !h) return -1;
     const rect = canvas.getBoundingClientRect();
-    const x = clientX - rect.left;
-    const y = clientY - rect.top;
-    let best = -1;
-    let bestDist = 18;
-    for (let o = h.order.length - 1; o >= 0; o--) {
-      const i = h.order[o]; // front to back
-      const d = Math.hypot(h.sx[i] - x, h.sy[i] - y);
-      if (d < Math.max(12, h.pr[i] + 8) && d < bestDist) {
-        bestDist = d;
-        best = i;
-      }
-    }
-    return best;
+    const { id, nb } = lit.current;
+    return pickNode({ x: clientX - rect.left, y: clientY - rect.top, sx: h.sx, sy: h.sy, sz: h.sz, pr: h.pr, active: id, nb, pointerType });
   }, []);
 
   const onPointerDown = useCallback((e: PointerEvent<HTMLCanvasElement>) => {
@@ -420,7 +416,10 @@ export default function GalaxyCanvas({ nodes, edges, seeds, activeId, readout, h
     c.dragging = true;
     c.lastX = e.clientX;
     c.lastY = e.clientY;
+    c.downX = e.clientX;
+    c.downY = e.clientY;
     c.moved = false;
+    // Pressing hands control to the user; idle drift then stays off while a node is pinned (see render).
     c.targetYaw = null;
     e.currentTarget.setPointerCapture?.(e.pointerId);
   }, []);
@@ -431,13 +430,14 @@ export default function GalaxyCanvas({ nodes, edges, seeds, activeId, readout, h
       if (c.dragging) {
         const dx = e.clientX - c.lastX;
         const dy = e.clientY - c.lastY;
-        if (Math.abs(dx) > 2 || Math.abs(dy) > 2) c.moved = true;
+        const slop = TAP_SLOP_PX[pointerKind(e.pointerType)];
+        if (Math.abs(e.clientX - c.downX) > slop || Math.abs(e.clientY - c.downY) > slop) c.moved = true;
         c.yaw += dx * 0.007;
         c.pitch = clampPitch(c.pitch + dy * 0.006); // dragging down raises the camera toward the pole
         c.lastX = e.clientX;
         c.lastY = e.clientY;
       } else if (e.pointerType !== 'touch') {
-        const hit = hitTest(e.clientX, e.clientY);
+        const hit = hitTest(e.clientX, e.clientY, e.pointerType);
         hoverRef.current = hit;
         e.currentTarget.style.cursor = hit >= 0 ? 'pointer' : 'grab';
       }
@@ -451,12 +451,17 @@ export default function GalaxyCanvas({ nodes, edges, seeds, activeId, readout, h
       const wasClick = !c.moved;
       c.dragging = false;
       if (wasClick) {
-        const hit = hitTest(e.clientX, e.clientY);
+        const hit = hitTest(e.clientX, e.clientY, e.pointerType);
         onCanvasClick(hit >= 0 ? nodes[hit].id : null);
       }
     },
     [hitTest, nodes, onCanvasClick],
   );
+
+  const onPointerCancel = useCallback(() => {
+    cam.current.dragging = false;
+    cam.current.moved = false;
+  }, []);
 
   const onPointerLeave = useCallback(() => {
     cam.current.dragging = false;
@@ -484,6 +489,7 @@ export default function GalaxyCanvas({ nodes, edges, seeds, activeId, readout, h
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
+        onPointerCancel={onPointerCancel}
         onPointerLeave={onPointerLeave}
         style={{ display: 'block', width: '100%', height: '100%', cursor: 'grab' }}
       />
