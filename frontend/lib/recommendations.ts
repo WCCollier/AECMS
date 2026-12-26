@@ -63,6 +63,8 @@ export const CALLOUT_DEFAULTS = {
   'recommendations.substack_heading': 'Follow on Substack',
   'recommendations.substack_body': 'Get new indie SF/F reviews, wave updates, and dispatches in your inbox.',
   'recommendations.substack_url': 'https://wccollier1.substack.com',
+  'recommendations.suggestion_intro':
+    "Found a new or updated recommendation from someone already in this graph? We'll check it out! Tell us where to find that person's recommendation and we'll go read it and update the graph.",
 } as const;
 
 export type CalloutSettings = Record<keyof typeof CALLOUT_DEFAULTS, string>;

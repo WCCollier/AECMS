@@ -73,6 +73,25 @@ describe('RecommendationsAdminClient', () => {
     expect(body.updates['recommendations.support_heading']).toBe('Back us');
   });
 
+  it('edits, saves and resets the suggestion intro text on the Suggestions tab', async () => {
+    setup();
+    fireEvent.click(screen.getByRole('tab', { name: 'Suggestions' }));
+    const box = (await screen.findByLabelText('Suggestion dialog intro text')) as HTMLTextAreaElement;
+    expect(box.value).toMatch(/^Found a new or updated recommendation/);
+    fireEvent.change(box, { target: { value: 'Hello there' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save intro text' }));
+    await waitFor(() => expect(mockPatch).toHaveBeenCalledWith('/settings/recommendations', { updates: { 'recommendations.suggestion_intro': 'Hello there' } }));
+    fireEvent.click(screen.getByRole('button', { name: 'Reset to default' }));
+    await waitFor(() => expect(mockPatch).toHaveBeenCalledWith('/settings/recommendations', { updates: { 'recommendations.suggestion_intro': '' } }));
+  });
+
+  it('shows the saved intro text when one exists', async () => {
+    mockGet.mockImplementation(async (url: string) => (url.includes('settings-public') ? { data: { 'recommendations.suggestion_intro': 'Saved copy' } } : url.includes('/admin/suggestions') ? { data: { data: [], total: 0 } } : { data: [] }));
+    render(<SWRConfig value={{ provider: () => new Map() }}><RecommendationsAdminClient /></SWRConfig>);
+    fireEvent.click(screen.getByRole('tab', { name: 'Suggestions' }));
+    await waitFor(() => expect((screen.getByLabelText('Suggestion dialog intro text') as HTMLTextAreaElement).value).toBe('Saved copy'));
+  });
+
   it('shows no reachability warning for a clean draft', async () => {
     setup({ ...draft, diff_vs_published: { ...draft.diff_vs_published, new_seed_ids: [], unreachable_node_ids: [], unreachable_count: 0, warnings: [] } });
     await screen.findByText(/\+2 nodes, -1 edges/);

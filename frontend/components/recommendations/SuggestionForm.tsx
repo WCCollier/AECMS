@@ -2,17 +2,19 @@
 
 import { useMemo, useRef, useState } from 'react';
 import { Turnstile, type TurnstileInstance } from '@marsidev/react-turnstile';
-import type { RecNode } from '@/lib/recommendations';
+import { CALLOUT_DEFAULTS, type RecNode } from '@/lib/recommendations';
 
 interface Props {
   nodes: RecNode[];
   turnstileSiteKey: string | null;
+  /** Amplifying text under the dialog title; the default is used when empty. */
+  intro?: string;
   /** When shown in a dialog: adds Cancel / Close buttons. */
   onClose?: () => void;
 }
 
 /** Suggest a recommendation pointer: book, author, who recommended it, and where to check. */
-export function SuggestionForm({ nodes, turnstileSiteKey, onClose }: Props) {
+export function SuggestionForm({ nodes, turnstileSiteKey, intro, onClose }: Props) {
   const anchors = useMemo(
     () => Array.from(new Set(nodes.filter((n) => n.type === 'author' || n.type === 'reviewer').map((n) => n.name))).sort((a, b) => a.localeCompare(b)),
     [nodes],
@@ -33,8 +35,8 @@ export function SuggestionForm({ nodes, turnstileSiteKey, onClose }: Props) {
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    if (!bookTitle.trim() || !authorName.trim() || !recommendedBy.trim()) return setError('Please fill in the book title, author and who recommended it.');
-    if (!url.trim()) return setError('Add a reference link.');
+    if (!bookTitle.trim() || !authorName.trim() || !recommendedBy.trim()) return setError("Please fill in the recommended book's title, its author and who is recommending it.");
+    if (!url.trim()) return setError('Add a link to where the recommendation can be found.');
     if (!/^https:\/\//i.test(url.trim())) return setError('Links must start with https://');
     if (!token) return setError('Please complete the verification.');
     setState('sending');
@@ -88,18 +90,18 @@ export function SuggestionForm({ nodes, turnstileSiteKey, onClose }: Props) {
   return (
     <section aria-labelledby="suggest-heading" className="my-8 rounded-xl border border-border bg-surface p-5">
       <h2 id="suggest-heading" className="text-lg font-semibold">Suggest a recommendation</h2>
-      <p className="mt-1 text-sm text-text-muted">Point us to a book that an author or reviewer in this graph recommends, with a link where we can check.</p>
+      <p className="mt-1 text-sm text-text-muted">{intro?.trim() || CALLOUT_DEFAULTS['recommendations.suggestion_intro']}</p>
       <form onSubmit={submit} className="mt-3 space-y-3">
         <div>
-          <label htmlFor="rec-book-title" className="block text-sm font-medium mb-1">Book title</label>
+          <label htmlFor="rec-book-title" className="block text-sm font-medium mb-1">Recommended book&apos;s title</label>
           <input id="rec-book-title" type="text" required value={bookTitle} onChange={(e) => setBookTitle(e.target.value)} maxLength={200} className={field} />
         </div>
         <div>
-          <label htmlFor="rec-author-name" className="block text-sm font-medium mb-1">Author</label>
+          <label htmlFor="rec-author-name" className="block text-sm font-medium mb-1">Recommended book&apos;s author</label>
           <input id="rec-author-name" type="text" required value={authorName} onChange={(e) => setAuthorName(e.target.value)} maxLength={150} className={field} />
         </div>
         <div>
-          <label htmlFor="rec-recommended-by" className="block text-sm font-medium mb-1">Recommended by</label>
+          <label htmlFor="rec-recommended-by" className="block text-sm font-medium mb-1">Being recommended by</label>
           <input
             id="rec-recommended-by"
             type="text"
@@ -119,7 +121,7 @@ export function SuggestionForm({ nodes, turnstileSiteKey, onClose }: Props) {
           </datalist>
         </div>
         <div>
-          <label htmlFor="rec-url" className="block text-sm font-medium mb-1">Reference link (https://)</label>
+          <label htmlFor="rec-url" className="block text-sm font-medium mb-1">Where to find the <em>recommendation</em> (not the book itself!) - (https://)</label>
           <input id="rec-url" type="url" required value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://" maxLength={2048} className={field} />
         </div>
         {/* Honeypots: hidden from people, tempting to bots */}

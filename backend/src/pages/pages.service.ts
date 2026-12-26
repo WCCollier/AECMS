@@ -324,16 +324,14 @@ export class PagesService {
    * Returns published, show_in_nav=true pages as a nav tree (max depth 3).
    */
   async getNavItems(userId?: string) {
+    const visibilityFilter = (): any =>
+      userId ? { in: ['public', 'logged_in_only'] } : 'public';
     const where: any = {
       status: 'published',
       show_in_nav: true,
       deleted_at: null,
+      visibility: visibilityFilter(),
     };
-    if (!userId) {
-      where.visibility = 'public';
-    } else {
-      where.visibility = { in: ['public', 'logged_in_only'] };
-    }
 
     const pages = await this.prisma.page.findMany({
       where,
@@ -341,12 +339,12 @@ export class PagesService {
       select: {
         id: true, title: true, slug: true, parent_id: true, nav_order: true,
         children: {
-          where: { status: 'published', show_in_nav: true, deleted_at: null },
+          where: { status: 'published', show_in_nav: true, deleted_at: null, visibility: visibilityFilter() },
           orderBy: [{ nav_order: 'asc' }, { title: 'asc' }],
           select: {
             id: true, title: true, slug: true, parent_id: true, nav_order: true,
             children: {
-              where: { status: 'published', show_in_nav: true, deleted_at: null },
+              where: { status: 'published', show_in_nav: true, deleted_at: null, visibility: visibilityFilter() },
               orderBy: [{ nav_order: 'asc' }, { title: 'asc' }],
               select: { id: true, title: true, slug: true, parent_id: true, nav_order: true },
             },
