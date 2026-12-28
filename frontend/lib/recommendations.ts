@@ -6,6 +6,8 @@ export type SourceStatus = 'live' | 'archived' | 'dead-no-archive' | 'unverified
 
 export interface RecNode {
   id: string;
+  /** Immutable node id (Phase 32). Absent in dataset mode; never rely on it. */
+  uid?: string;
   type: NodeType;
   name: string;
   author?: string;

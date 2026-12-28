@@ -180,3 +180,71 @@ describe('analyzeReachability', () => {
     expect(analyzeReachability(r.data, null).unreachable_count).toBe(0);
   });
 });
+
+describe('optional identity fields (Phase 32 PR 0)', () => {
+  const withNode = (extra: Record<string, unknown>) => {
+    const d: any = validDataset();
+    Object.assign(d.nodes[2], extra);
+    return d;
+  };
+  const UID = '3b1f2c6e-0d3a-4c58-9a40-0b6a6f0f9a11';
+
+  it('retains uid, identifiers, aliases, previous_ids and merges (z.object used to strip them)', () => {
+    const r: any = parseDataset(withNode({ uid: UID, identifiers: [{ kind: 'isbn', value: '9780756404741' }], aliases: ['Alt'], previous_ids: ['old-c'], merges: ['dup-c'] }));
+    expect(r.ok).toBe(true);
+    expect(r.data.nodes[2]).toMatchObject({ uid: UID, identifiers: [{ kind: 'isbn', value: '9780756404741' }], aliases: ['Alt'], previous_ids: ['old-c'], merges: ['dup-c'] });
+  });
+
+  it('a dataset without them is unchanged (they stay optional)', () => {
+    const r: any = parseDataset(validDataset());
+    expect(r.ok).toBe(true);
+    for (const k of ['uid', 'identifiers', 'aliases', 'previous_ids', 'merges']) expect(r.data.nodes[2]).not.toHaveProperty(k);
+  });
+
+  it('enforces the new bounds and shapes', () => {
+    const bad = (extra: Record<string, unknown>) => (parseDataset(withNode(extra)) as any).ok;
+    expect(bad({ uid: 'not-a-uuid' })).toBe(false);
+    expect(bad({ identifiers: Array.from({ length: 21 }, () => ({ kind: 'isbn', value: '1' })) })).toBe(false);
+    expect(bad({ identifiers: [{ kind: 'k'.repeat(25), value: '1' }] })).toBe(false);
+    expect(bad({ identifiers: [{ kind: 'isbn', value: 'v'.repeat(61) }] })).toBe(false);
+    expect(bad({ aliases: Array.from({ length: 11 }, () => 'a') })).toBe(false);
+    expect(bad({ aliases: ['a'.repeat(201)] })).toBe(false);
+    expect(bad({ previous_ids: Array.from({ length: 6 }, (_, i) => `p-${i}`) })).toBe(false);
+    expect(bad({ previous_ids: ['Bad Slug'] })).toBe(false);
+    expect(bad({ merges: Array.from({ length: 6 }, (_, i) => `m-${i}`) })).toBe(false);
+  });
+
+  it('refuses HTML in the new text fields, like every other text field', () => {
+    const bad = (extra: Record<string, unknown>) => (parseDataset(withNode(extra)) as any).ok;
+    expect(bad({ aliases: ['<b>x</b>'] })).toBe(false);
+    expect(bad({ identifiers: [{ kind: 'isbn', value: '<i>1</i>' }] })).toBe(false);
+  });
+
+  it('rejects a duplicate uid inside one dataset', () => {
+    const d: any = withNode({ uid: UID });
+    d.nodes[1].uid = UID;
+    expect((parseDataset(d) as any).errors.join()).toContain('Duplicate node uid');
+  });
+
+  it('bounds ids at 120 characters: node id, edge from/to, edge date_found', () => {
+    const long = 'a'.repeat(121);
+    const ok = 'a'.repeat(120);
+    const d: any = validDataset();
+    d.nodes[2].id = ok;
+    d.edges[0].to = ok;
+    d.edges[1].to = ok;
+    d.shortlist[0].items[0].node_id = ok;
+    expect((parseDataset(d) as any).ok).toBe(true);
+    const n: any = validDataset();
+    n.nodes[2].id = long;
+    expect((parseDataset(n) as any).ok).toBe(false);
+    const e: any = validDataset();
+    e.edges[0].from = long;
+    expect((parseDataset(e) as any).ok).toBe(false);
+    const f: any = validDataset();
+    f.edges[0].date_found = 'd'.repeat(121);
+    expect((parseDataset(f) as any).ok).toBe(false);
+    f.edges[0].date_found = 'd'.repeat(120);
+    expect((parseDataset(f) as any).ok).toBe(true);
+  });
+});

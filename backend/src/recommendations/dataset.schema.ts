@@ -24,8 +24,10 @@ const httpsUrl = z
 /** An optional https URL where an empty string means "none". */
 const optUrl = z.preprocess((v) => (v === '' || v === null ? undefined : v), httpsUrl.optional());
 
+const slug = z.string().max(120).regex(/^[a-z0-9-]+$/, 'Node ids use a-z, 0-9 and hyphens');
+
 const NodeSchema = z.object({
-  id: z.string().regex(/^[a-z0-9-]+$/, 'Node ids use a-z, 0-9 and hyphens'),
+  id: slug,
   type: z.enum(['reviewer', 'author', 'book']),
   name: text(200).min(1),
   author: optText(),
@@ -38,20 +40,27 @@ const NodeSchema = z.object({
   hop: z.number().int().min(0),
   url: optUrl,
   public_note: optText(300),
+  // Optional identity fields (PRD 17, 8.2). Retained so a graph export re-validates and re-uploads cleanly.
+  // They are dataset-only: toPublicPayload() removes them from every public read.
+  uid: z.string().uuid().optional(),
+  identifiers: z.array(z.object({ kind: text(24).min(1), value: text(60).min(1) })).max(20).optional(),
+  aliases: z.array(text(200)).max(10).optional(),
+  previous_ids: z.array(slug).max(5).optional(),
+  merges: z.array(slug).max(5).optional(),
 });
 
 const EdgeSchema = z
   .object({
     id: text(100).min(1),
-    from: z.string(),
-    to: z.string(),
+    from: z.string().max(120),
+    to: z.string().max(120),
     relation: z.enum(['reviewed-positively', 'recommends', 'blurbed', 'co-publishes']),
     edge_type: z.enum(['full-review', 'explicit-recommendation', 'blurb', 'passing-mention', 'authorship']),
     platform: optText(),
     source_url: httpsUrl,
     archive_url: optUrl,
     source_status: z.enum(['live', 'archived', 'dead-no-archive', 'unverified']).optional(),
-    date_found: z.string(),
+    date_found: z.string().max(120),
     public_note: optText(300),
   })
   .refine((e) => e.relation !== 'co-publishes' || e.edge_type === 'authorship', {
@@ -88,6 +97,12 @@ export const DatasetSchema = z
     d.nodes.forEach((n, i) => {
       if (ids.has(n.id)) issue(['nodes', i, 'id'], `Duplicate node id "${n.id}"`);
       ids.add(n.id);
+    });
+    const uids = new Set<string>();
+    d.nodes.forEach((n, i) => {
+      if (!n.uid) return;
+      if (uids.has(n.uid)) issue(['nodes', i, 'uid'], `Duplicate node uid "${n.uid}"`);
+      uids.add(n.uid);
     });
     const edgeIds = new Set<string>();
     d.edges.forEach((e, i) => {

@@ -1599,20 +1599,59 @@ Each item is checkable by an automated test unless tagged **(manual)**.
 
 ## Completion Report
 
-> _Fill in after implementation, per CLAUDE.md. Delete if the feature is rejected or deferred._
+**PR 0 (relational graph foundation): built on `feat/phase-recommendations-graph-pr0`, not pushed, not deployed.** PR 1 (reading list) and PR 2 (Graph Focus) are not started. The `recommendations.reading_list` flag does not exist; nothing new is in the public payload; Patch S is not included.
 
-**Implemented:** —  **Commit(s):** —
-### What was built
+### What was built (PR 0)
+- **Schema:** 7 additive tables (`recommendation_nodes`, `_node_slug_aliases`, `_identifiers`, `_edges`, `_shortlist_groups`, `_shortlist_items`, `_published_graph`) plus `applied_at`/`import_plan`/`import_report` on datasets and `matched_anchor_ref` on suggestions. Migration `20261227100000_recommendation_graph_tables` is the 8.7 SQL, guarded and idempotent.
+- **Identity layer** (`backend/src/recommendations/identity/`): normalizer with golden vectors, pure `planApply` (binder, slug-collision exits, merge acknowledgement, identifier conflicts, mass-archive and kind-change blocks), `applyDataset` executor, `mergeNodes` under the graph advisory lock, assembler, match-index builder, `toPublicPayload` (strips `uid` in dataset mode).
+- **Services:** `GraphEngine` (graph source flag, warm-up, interactive transaction with 60 s timeout, P2028 to 503 `publish_timeout`, read-model self-heal) and `GraphAdminService` (plan, resolve, rehearse, reapply, backfill, verify, export, nodes, identifiers, merge, flags with cutover gate).
+- **Publish:** `publishDataset` keeps today's transaction and adds a shadow apply (`table_apply` in the response, never fails the publish); `publishTables` is one strict interactive transaction. Suggestions record `matched_anchor_ref`.
+- **API:** 15 Backstage routes under `/recommendations/admin/...`, all guarded by `recommendations.publish`. No match-index route.
+- **MCP:** `submit_recommendation_dataset` returns an additive `apply_plan {summary, blocking}`.
+- **Backstage UI:** plan panel on drafts (decisions, acknowledgements, confirm, Rehearse), a banner with Retry when the table apply used defaults or failed, a Nodes tab (search, detail, identifiers, merge with irreversible warning), a Graph health tab (Verify, Backfill, Export, graph source switch).
+- **Rehearsal:** strict apply in a rolled-back transaction; the record is invalidated by a later backfill.
+
+### Verification
+- Backend `npm test`: 62 suites passed, 1 skipped (DB-gated); 988 tests passed, 8 skipped, 0 failed. DB-gated `graph.int.spec.ts` against a throwaway Postgres 17: 8/8 passed (constraints, idempotent SQL, backfill and verify, rehearsal leaves no trace, real P2028, advisory-lock serialisation).
+- Frontend `npm test`: 47 suites, 475 tests passed. `npm run build` and `npm run lint` pass in both packages (Node 22).
+- `tsc --noEmit`: backend shows only 2 errors in untouched specs (`auth.service.spec.ts`, `access-model.spec.ts`); frontend has no errors outside `__tests__` (those lack jest types, pre-existing).
+- Throwaway DB: `migrate deploy` on an empty DB applies cleanly; `migrate diff` is an empty migration (R8 passes); a second run of the SQL changes nothing.
+
 ### Deviations from design
+- `import_plan` node entries accept an optional `skip_identifiers`; `action` is optional and `reclaim` is shorthand for `new` + `new_work_reclaim_slug`; an explicit `new` skips conflicting strong identifiers.
+- Seed order is kept in internal `metadata.seed_rank`, never emitted. `last_wave` changes only when a row is otherwise written.
+- `import_report.counts` also carries `edges_updated`, `identifiers_added`, `shortlist_changed`, and `details {renamed, reactivated}`.
+- Backfill of a slug longer than the id limit yields an `id_too_long` blocking item.
+- A merged loser's slug becomes `<slug>~merged-<id8>` and its old slug becomes an alias of the survivor.
+- Suggestion output resolves `matched_anchor_node_id` by slug/alias lookup; `matched_anchor_ref` is stored but not selected.
+- `RecommendationsService` and the controller take their new collaborators as optional constructor parameters so existing specs run unmodified. Node hooks are provided as an empty array until PR 1.
+- The graph source flag is read through `SettingsService` (60 s cache), so a flip takes up to a minute.
+- The shared golden-vectors frontend copy and its CI diff check are deferred to PR 1.
+- The frontend table-apply banner is derived from `import_report` on the published row, since the list endpoint does not return `table_apply`.
+
 ### Known limitations
+- The Backstage UI offers the decision controls for slug collisions, mass archive and merge acknowledgement; other blocking codes are shown with guidance but resolved by editing the dataset or identifiers.
+- Merge is irreversible in this version (by design).
+- The first real wave after cutover is the real test of the publish response path (R18).
 
 ## Testing Guide
 
-> _Written alongside implementation. The acceptance criteria in 12.2 and the matrix in 12.3 are the source of truth. Expand them into step-by-step scenarios per PR._
+> The acceptance criteria in 12.2 and the matrix in 12.3 remain the source of truth. Scenarios below cover PR 0 only; PR 1 and PR 2 scenarios are written when those PRs are built.
 
-**Prerequisites:** a staging instance with a published wave, the flags `graph_source` and `reading_list`, a Backstage login with `recommendations.publish`, two Member accounts (for IDOR), a sanitized Goodreads CSV, and an approval-gate toggle.
+**Prerequisites:** a staging instance with a published wave, `recommendations.graph_source` left at `dataset`, a Backstage login with `recommendations.publish`, and a Backstage login without it.
 
-**Scenarios to write per PR:** A. happy path; B. edge cases (11.6); C. permission/access (Guest, Member, owner-only mode, Backstage without `recommendations.publish`, cross-user).
+**A. Happy path**
+1. Deploy with the flag at `dataset`. Confirm `/recommendations` is byte-identical to before.
+2. Backstage, Graph health: Backfill from published, then Verify. Expect all checks pass.
+3. Upload a draft wave. Open Review plan, resolve any blocking items, Confirm plan, then Rehearse. Expect "Nothing was published or changed" and a matching round-trip.
+4. Publish. Expect the public page to update and no table-apply banner.
+5. Verify again, then switch the source to tables only once the gate passes. Confirm the public page is unchanged.
+
+**B. Edge cases:** a slug that matches a retired node (three exits); a dataset that archives more than 20 nodes or 10 percent; a conflicting ISBN; merging two nodes (warning and acknowledgement required); a failed shadow apply shows the banner and Retry works; a backfill after a rehearsal clears the rehearsal record; switching to tables with a failing gate returns 409 `cutover_gate_failed`.
+
+**C. Permission/access:** Guest, Member, and a Backstage user without `recommendations.publish` get 401/403 on every new route; a customer session is refused on the Backstage routes; the public payload contains no `uid`.
+
+**Automated:** `cd backend && npm test`; with a throwaway Postgres only, `RECS_TEST_DATABASE_URL=postgresql://postgres:throwaway@127.0.0.1:55432/recs_pr0 npx jest src/recommendations/graph.int.spec.ts --runInBand`.
 
 ## Outstanding Issues
 

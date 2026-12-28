@@ -1,0 +1,331 @@
+'use client';
+
+import { useState } from 'react';
+import useSWR from 'swr';
+import adminApi from '@/lib/adminApi';
+import { getErrorMessage } from '@/lib/api';
+
+const fetcher = (url: string) => adminApi.get(url).then((r) => r.data);
+const btn = 'rounded-lg px-3 py-1.5 text-sm transition-colors disabled:opacity-50';
+const primary = `${btn} bg-accent text-white hover:bg-accent/90`;
+const secondary = `${btn} border border-border hover:border-accent hover:text-accent`;
+
+type Msg = { kind: 'ok' | 'error'; text: string } | null;
+const Message = ({ m }: { m: Msg }) =>
+  m ? (
+    <p role={m.kind === 'error' ? 'alert' : 'status'} className={`text-sm ${m.kind === 'error' ? 'text-red-500' : 'text-green-600'}`}>{m.text}</p>
+  ) : null;
+
+export interface PlanSummary {
+  created: number; updated: number; renamed: number; reactivated: number; archived: number; merged: number;
+  edges_added: number; edges_updated: number; edges_retired: number; identifiers_added: number; shortlist_changed: number;
+}
+interface BlockingItem { code: string; slug?: string; readers?: number; options?: string[]; [k: string]: unknown }
+interface ApplyPlan { blocking: boolean; blocking_items: BlockingItem[]; warnings: { code: string; slug?: string; message: string }[]; summary: PlanSummary }
+interface StoredPlan {
+  version: 1;
+  nodes: Record<string, { action?: string; uid?: string; merge_into?: string; slug_collision?: string; rename_to?: string }>;
+  ack: { merges: string[]; mass_archive: boolean; reclaim_merged_alias: string[] };
+}
+
+const SUMMARY_LABELS: [keyof PlanSummary, string][] = [
+  ['created', 'new nodes'], ['updated', 'updated'], ['renamed', 'renamed'], ['reactivated', 'reactivated'], ['archived', 'archived'],
+  ['merged', 'merged'], ['edges_added', 'edges added'], ['edges_retired', 'edges retired'],
+];
+
+export function SummaryLine({ s }: { s: PlanSummary }) {
+  const parts = SUMMARY_LABELS.filter(([k]) => s[k] > 0).map(([k, l]) => `${s[k]} ${l}`);
+  return <span>{parts.length ? parts.join(' · ') : 'no changes'}</span>;
+}
+
+const BLOCK_HELP: Record<string, string> = {
+  slug_collision: 'This slug belongs to a retired node. Choose what the dataset entry means.',
+  identifier_conflict: 'A strong identifier (ISBN, ASIN, …) already belongs to another node.',
+  uid_mismatch: 'The uid in the dataset does not match the node found by slug.',
+  mass_archive: 'This wave would archive an unusually large share of the graph.',
+  kind_change_with_readers: 'A node changes kind while readers have it saved.',
+  merge_unacknowledged: 'A merge needs your acknowledgement. Merging cannot be undone.',
+};
+
+/** Decisions for one draft: shows the dry-run plan, saves operator decisions, rehearses. Nothing here publishes. */
+export function PlanPanel({ datasetId, onChanged }: { datasetId: string; onChanged: () => void }) {
+  const { data, mutate } = useSWR<ApplyPlan>(`/recommendations/admin/datasets/${datasetId}/plan`, fetcher);
+  const [plan, setPlan] = useState<StoredPlan>({ version: 1, nodes: {}, ack: { merges: [], mass_archive: false, reclaim_merged_alias: [] } });
+  const [confirmed, setConfirmed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<Msg>(null);
+  const [rehearsal, setRehearsal] = useState<{ counts: PlanSummary; roundtrip_equal: boolean } | null>(null);
+
+  const setNode = (slug: string, patch: Record<string, unknown>) =>
+    setPlan((p) => ({ ...p, nodes: { ...p.nodes, [slug]: { ...p.nodes[slug], ...patch } } }));
+
+  const save = async () => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const res = await adminApi.post(`/recommendations/admin/datasets/${datasetId}/resolve`, { import_plan: plan });
+      await mutate(res.data.apply_plan, { revalidate: false });
+      setConfirmed(true);
+      setMsg({ kind: 'ok', text: res.data.apply_plan.blocking ? 'Decisions saved. Some items still need a decision.' : 'Plan confirmed.' });
+      onChanged();
+    } catch (e) {
+      setMsg({ kind: 'error', text: getErrorMessage(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const rehearse = async () => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const res = await adminApi.post(`/recommendations/admin/datasets/${datasetId}/rehearse`);
+      setRehearsal(res.data.rehearsal);
+      setMsg({ kind: 'ok', text: 'Rehearsal finished. Nothing was published or changed.' });
+      onChanged();
+    } catch (e) {
+      setMsg({ kind: 'error', text: getErrorMessage(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!data) return <p className="text-xs text-text-muted">Loading plan…</p>;
+
+  return (
+    <div className="mt-2 space-y-3 rounded-lg border border-border bg-surface p-3 text-left text-xs" aria-label="Apply plan">
+      <p className="font-semibold">Apply plan: <SummaryLine s={data.summary} /></p>
+      {data.warnings.map((w, i) => (
+        <p key={i} className="text-amber-700">{w.message}</p>
+      ))}
+      {data.blocking_items.map((b, i) => (
+        <div key={`${b.code}-${b.slug ?? i}`} className="rounded border border-red-500/40 bg-red-500/10 p-2 space-y-1">
+          <p className="font-semibold">{b.code.replace(/_/g, ' ')}{b.slug ? <span className="font-mono"> · {b.slug}</span> : null}</p>
+          <p>{BLOCK_HELP[b.code] ?? 'Needs a decision.'}{typeof b.readers === 'number' ? ` ${b.readers} reader(s) affected.` : ''}</p>
+          {b.code === 'slug_collision' && b.slug && (
+            <select
+              aria-label={`Decision for ${b.slug}`}
+              value={plan.nodes[b.slug]?.slug_collision ?? ''}
+              onChange={(e) => setNode(b.slug!, { action: e.target.value === 'reactivate' ? 'bind' : 'new', slug_collision: e.target.value || undefined })}
+              className="rounded border border-border bg-background p-1"
+            >
+              <option value="">Choose…</option>
+              {(b.options ?? ['reactivate', 'new_work_reclaim_slug', 'new_work_rename']).map((o) => <option key={o} value={o}>{o.replace(/_/g, ' ')}</option>)}
+            </select>
+          )}
+          {b.code === 'slug_collision' && b.slug && plan.nodes[b.slug]?.slug_collision === 'new_work_rename' && (
+            <input aria-label={`New slug for ${b.slug}`} value={plan.nodes[b.slug]?.rename_to ?? ''} onChange={(e) => setNode(b.slug!, { rename_to: e.target.value })} className="ml-2 rounded border border-border bg-background p-1 font-mono" placeholder="new-slug" />
+          )}
+          {b.code === 'mass_archive' && (
+            <label className="flex items-center gap-2">
+              <input type="checkbox" checked={plan.ack.mass_archive} onChange={(e) => setPlan((p) => ({ ...p, ack: { ...p.ack, mass_archive: e.target.checked } }))} />
+              I understand this wave archives many nodes
+            </label>
+          )}
+          {b.code === 'merge_unacknowledged' && b.slug && (
+            <label className="flex items-center gap-2">
+              <input type="checkbox" checked={plan.ack.merges.includes(b.slug)} onChange={(e) => setPlan((p) => ({ ...p, ack: { ...p.ack, merges: e.target.checked ? [...p.ack.merges, b.slug!] : p.ack.merges.filter((x) => x !== b.slug) } }))} />
+              I understand merging cannot be undone
+            </label>
+          )}
+        </div>
+      ))}
+      <div className="flex flex-wrap items-center gap-2">
+        <button type="button" className={secondary} disabled={busy} onClick={save}>{data.blocking_items.length ? 'Save decisions' : 'Confirm plan'}</button>
+        <button type="button" className={secondary} disabled={busy || !confirmed} onClick={rehearse}>Rehearse</button>
+        <span className="text-text-muted">Rehearse runs the real apply and rolls it back. Nothing is published or changed.</span>
+      </div>
+      {rehearsal && (
+        <p role="status">
+          Rehearsal: <SummaryLine s={rehearsal.counts} /> · public payload round-trip {rehearsal.roundtrip_equal ? 'matches' : 'DIFFERS'}
+        </p>
+      )}
+      <Message m={msg} />
+    </div>
+  );
+}
+
+/** Banner shown on the published row when the table apply did not finish cleanly. */
+export function TableApplyBanner({ status, defaulted, datasetId, onRetried }: { status: string; defaulted: { code: string; slug: string; applied: string }[]; datasetId: string; onRetried: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<Msg>(null);
+  if (status === 'ok') return null;
+  const retry = async () => {
+    setBusy(true);
+    try {
+      await adminApi.post(`/recommendations/admin/datasets/${datasetId}/reapply`);
+      onRetried();
+    } catch (e) {
+      setMsg({ kind: 'error', text: getErrorMessage(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div role="alert" className="mt-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-left text-xs text-amber-700">
+      <p className="font-semibold">{status === 'failed' ? 'The graph tables did not update.' : 'Applied with default decisions.'} The public page is not affected.</p>
+      {defaulted.map((d, i) => <p key={i} className="font-mono">{d.code} · {d.slug} → {d.applied}</p>)}
+      <button type="button" className={`${secondary} mt-1`} disabled={busy} onClick={retry}>Retry</button>
+      <Message m={msg} />
+    </div>
+  );
+}
+
+interface NodeRow { id: string; slug: string; kind: string; name: string; author_name?: string | null; status: string; reader_count: number }
+interface NodeDetail extends NodeRow { identifiers: { id: string; kind: string; value_raw?: string | null; value_norm: string }[]; slug_aliases: { slug: string }[] }
+
+function NodeDetailPane({ id, onClose }: { id: string; onClose: () => void }) {
+  const { data, mutate } = useSWR<NodeDetail>(`/recommendations/admin/nodes/${id}`, fetcher);
+  const [kind, setKind] = useState('isbn13');
+  const [value, setValue] = useState('');
+  const [loser, setLoser] = useState('');
+  const [ack, setAck] = useState(false);
+  const [msg, setMsg] = useState<Msg>(null);
+  const [busy, setBusy] = useState(false);
+
+  const act = async (fn: () => Promise<unknown>, ok: string) => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      await fn();
+      setMsg({ kind: 'ok', text: ok });
+      await mutate();
+    } catch (e) {
+      setMsg({ kind: 'error', text: getErrorMessage(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (!data) return <p className="text-sm text-text-muted">Loading…</p>;
+  return (
+    <div className="space-y-3 rounded-lg border border-border p-3 text-sm" aria-label="Node detail">
+      <div className="flex justify-between">
+        <p className="font-semibold">{data.name} <span className="font-mono text-xs text-text-muted">{data.slug}</span></p>
+        <button type="button" className={secondary} onClick={onClose}>Close</button>
+      </div>
+      <p className="text-xs text-text-muted">{data.kind} · {data.status} · {data.reader_count} reader(s) · id <span className="font-mono">{data.id}</span></p>
+      {data.slug_aliases.length > 0 && <p className="text-xs">Old slugs: <span className="font-mono">{data.slug_aliases.map((a) => a.slug).join(', ')}</span></p>}
+      <div>
+        <p className="font-semibold">Identifiers</p>
+        <ul className="text-xs">
+          {data.identifiers.map((i) => (
+            <li key={i.id} className="flex items-center gap-2">
+              <span className="font-mono">{i.kind}: {i.value_raw ?? i.value_norm}</span>
+              <button type="button" className="text-red-500 underline" disabled={busy} onClick={() => act(() => adminApi.delete(`/recommendations/admin/nodes/${id}/identifiers/${i.id}`), 'Identifier removed.')}>Delete</button>
+            </li>
+          ))}
+          {data.identifiers.length === 0 && <li className="text-text-muted">None.</li>}
+        </ul>
+        <div className="mt-1 flex gap-2">
+          <select aria-label="Identifier kind" value={kind} onChange={(e) => setKind(e.target.value)} className="rounded border border-border bg-background p-1 text-xs">
+            {['isbn13', 'isbn10', 'asin', 'openlibrary', 'goodreads', 'url'].map((k) => <option key={k}>{k}</option>)}
+          </select>
+          <input aria-label="Identifier value" value={value} onChange={(e) => setValue(e.target.value)} className="flex-1 rounded border border-border bg-background p-1 text-xs" />
+          <button type="button" className={secondary} disabled={busy || !value.trim()} onClick={() => act(async () => { await adminApi.put(`/recommendations/admin/nodes/${id}/identifiers`, { kind, value }); setValue(''); }, 'Identifier added.')}>Add</button>
+        </div>
+      </div>
+      {data.status === 'active' && (
+        <div className="space-y-1 border-t border-border pt-2">
+          <p className="font-semibold">Merge a duplicate into this node</p>
+          <p className="text-xs text-red-600">Merging cannot be undone in this version. Readers&apos; saved items on the merged node move to this one.</p>
+          <input aria-label="Duplicate node id" value={loser} onChange={(e) => setLoser(e.target.value)} placeholder="Node id of the duplicate" className="w-full rounded border border-border bg-background p-1 font-mono text-xs" />
+          <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={ack} onChange={(e) => setAck(e.target.checked)} /> I understand this cannot be undone</label>
+          <button type="button" className={secondary} disabled={busy || !ack || !loser.trim()} onClick={() => act(async () => { await adminApi.post(`/recommendations/admin/nodes/${id}/merge`, { loser_id: loser.trim(), acknowledge: true }); setLoser(''); setAck(false); }, 'Merged.')}>Merge</button>
+        </div>
+      )}
+      <Message m={msg} />
+    </div>
+  );
+}
+
+export function Nodes() {
+  const [q, setQ] = useState('');
+  const [status, setStatus] = useState('active');
+  const [open, setOpen] = useState<string | null>(null);
+  const qs = new URLSearchParams({ status, ...(q.trim() ? { q: q.trim() } : {}) }).toString();
+  const { data } = useSWR<{ data: NodeRow[]; total: number }>(`/recommendations/admin/nodes?${qs}`, fetcher);
+  return (
+    <div className="space-y-4">
+      <div className="flex gap-2">
+        <input aria-label="Search nodes" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search name or slug" className="flex-1 rounded-lg border border-border bg-background p-2 text-sm" />
+        <select aria-label="Node status" value={status} onChange={(e) => setStatus(e.target.value)} className="rounded-lg border border-border bg-background p-2 text-sm">
+          <option value="active">Active</option><option value="archived">Archived</option><option value="merged">Merged</option>
+        </select>
+      </div>
+      <div className="overflow-x-auto rounded-lg border border-border">
+        <table className="w-full text-sm">
+          <thead className="bg-surface text-left"><tr><th className="p-2">Name</th><th className="p-2">Kind</th><th className="p-2">Slug</th><th className="p-2">Readers</th><th className="p-2" /></tr></thead>
+          <tbody>
+            {(data?.data ?? []).map((n) => (
+              <tr key={n.id} className="border-t border-border">
+                <td className="p-2">{n.name}</td><td className="p-2">{n.kind}</td><td className="p-2 font-mono text-xs">{n.slug}</td><td className="p-2">{n.reader_count}</td>
+                <td className="p-2 text-right"><button type="button" className={secondary} onClick={() => setOpen(n.id)}>Open</button></td>
+              </tr>
+            ))}
+            {data && data.data.length === 0 && <tr><td colSpan={5} className="p-4 text-center text-text-muted">No nodes.</td></tr>}
+          </tbody>
+        </table>
+      </div>
+      {open && <NodeDetailPane id={open} onClose={() => setOpen(null)} />}
+    </div>
+  );
+}
+
+interface Verify { ok: boolean; error?: string; counts: Record<string, number>; blocking_items?: number; defaulted_decisions?: number; second_apply_changes?: number; rehearsal: { recorded: boolean; kind: string | null; at: string | null } }
+
+export function GraphHealth() {
+  const { data: flags, mutate: mutateFlags } = useSWR<{ graph_source: 'dataset' | 'tables' }>('/recommendations/admin/flags', fetcher);
+  const [verify, setVerify] = useState<Verify | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<Msg>(null);
+  const act = async (fn: () => Promise<void>) => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      await fn();
+    } catch (e) {
+      setMsg({ kind: 'error', text: getErrorMessage(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
+  const doVerify = () => act(async () => setVerify((await adminApi.get('/recommendations/admin/graph/verify')).data));
+  const backfill = () =>
+    act(async () => {
+      const r = (await adminApi.post('/recommendations/admin/graph/backfill?apply=true')).data;
+      setMsg({ kind: 'ok', text: `Backfill finished (${r.table_apply ?? 'ok'}).` });
+    });
+  const setSource = (graph_source: 'dataset' | 'tables') =>
+    act(async () => {
+      await adminApi.put('/recommendations/admin/flags', { graph_source });
+      await mutateFlags();
+      setMsg({ kind: 'ok', text: `Graph source set to ${graph_source}. It can take a minute to apply.` });
+    });
+  return (
+    <div className="space-y-4">
+      <h2 className="font-semibold">Graph health</h2>
+      <p className="text-sm text-text-muted">The public page still reads from the published dataset until you switch the source to tables. Switching needs a clean verify and a recorded rehearsal.</p>
+      <div className="flex flex-wrap gap-2">
+        <button type="button" className={secondary} disabled={busy} onClick={doVerify}>Verify</button>
+        <button type="button" className={secondary} disabled={busy} onClick={backfill}>Backfill from published</button>
+        <a className={secondary} href="#" onClick={(e) => { e.preventDefault(); act(async () => { const r = (await adminApi.get('/recommendations/admin/graph/export')).data; const url = URL.createObjectURL(new Blob([JSON.stringify(r, null, 2)], { type: 'application/json' })); const a = document.createElement('a'); a.href = url; a.download = 'recommendations-graph.json'; a.click(); URL.revokeObjectURL(url); }); }}>Export graph</a>
+      </div>
+      {verify && (
+        <div role="status" className="rounded-lg border border-border p-3 text-sm">
+          <p className="font-semibold">{verify.ok ? 'Verify: all checks pass' : `Verify: not ready${verify.error ? ` (${verify.error})` : ''}`}</p>
+          <p className="text-xs">{verify.counts.nodes_active} active nodes · {verify.counts.edges_active} active edges · {verify.counts.seeds} seeds</p>
+          <p className="text-xs">Blocking items: {verify.blocking_items ?? 0} · Defaulted decisions: {verify.defaulted_decisions ?? 0}</p>
+          <p className="text-xs">Rehearsal: {verify.rehearsal.recorded ? `recorded (${verify.rehearsal.kind}) ${verify.rehearsal.at ?? ''}` : 'none recorded since the last backfill'}</p>
+        </div>
+      )}
+      <div className="space-y-1">
+        <p className="text-sm">Graph source: <strong>{flags?.graph_source ?? '…'}</strong></p>
+        <div className="flex gap-2">
+          <button type="button" className={secondary} disabled={busy || flags?.graph_source === 'tables'} onClick={() => setSource('tables')}>Switch to tables</button>
+          <button type="button" className={secondary} disabled={busy || flags?.graph_source === 'dataset'} onClick={() => setSource('dataset')}>Switch back to dataset</button>
+        </div>
+      </div>
+      <Message m={msg} />
+    </div>
+  );
+}
