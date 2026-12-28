@@ -7,7 +7,7 @@ interface Props {
   value: FocusPill;
   counts: Record<FocusPill, number>;
   onChange: (p: FocusPill) => void;
-  /** Joined to the left of the Focus button (square right edge, no right border); otherwise a free-standing pill. */
+  /** Joined to the left of the Focus button (square left edge, fully rounded right end, same height as the track); otherwise a free-standing pill. */
   attached?: boolean;
 }
 
@@ -41,7 +41,7 @@ export function FocusGroup({ toggle, pills }: { toggle: (attached: boolean) => R
 
   const attached = !!pills && !stacked;
   return (
-    <div ref={box} data-testid="focus-group" data-stacked={pills ? stacked : undefined} className="flex flex-row-reverse flex-wrap items-center gap-y-1">
+    <div ref={box} data-testid="focus-group" data-stacked={pills ? stacked : undefined} className={`flex flex-row-reverse flex-wrap gap-y-1 ${attached ? 'items-stretch' : 'items-center'}`}>
       {toggle(attached)}
       {pills?.(attached)}
     </div>

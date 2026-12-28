@@ -233,6 +233,10 @@ describe('pill strip', () => {
     expect(group.className).toContain('rounded-r-none');
     expect(group.className).toContain('border-r-0');
     expect(toggle().className).toContain('rounded-l-none');
+    expect(toggle().className).toContain('rounded-r-full');
+    expect(toggle().className).toContain('self-stretch');
+    expect(toggle().className).not.toContain('min-h-[44px]');
+    expect(screen.getByTestId('focus-group').className).toContain('items-stretch');
     // four segments in one track, the active one highlighted, zero-count ones disabled
     const segs = within(group).getAllByRole('radio');
     expect(segs).toHaveLength(4);
@@ -240,6 +244,7 @@ describe('pill strip', () => {
     fireEvent.click(toggle());
     expect(screen.queryByTestId('focus-pills')).toBeNull();
     expect(toggle().className).not.toContain('rounded-l-none');
+    expect(toggle().className).toContain('rounded-md');
   });
 
   it('when the pills wrap below Focus they become a free-standing pill (still right-aligned) and Focus rounds again', async () => {

@@ -296,6 +296,7 @@ describe('one pop-out at a time', () => {
 });
 
 describe('keyboard focus', () => {
+  const skipRefocus = () => { /* focus returns to the button via Shift+Tab: already visible, so nothing reopens */ button().focus(); };
   const realMatches = Element.prototype.matches;
   let focusVisible = true;
   beforeEach(() => {
@@ -334,14 +335,40 @@ describe('keyboard focus', () => {
     expect(button()).toHaveFocus();
   });
 
-  it('Enter/Space on a focus-opened pop-out closes it (toggles what is actually showing)', () => {
+  it('the first Enter/Space after a Tab-opened pop-out keeps it open and moves into it; a later one closes it', () => {
     render(<Harness initial={read()} />);
     act(() => button().focus());
     expect(dialog()).not.toBeNull();
     fireEvent.keyDown(button(), { key: 'Enter' });
     fireEvent.click(button(), { detail: 0 });
+    expect(dialog()).not.toBeNull();
+    expect(dialog()!.contains(document.activeElement)).toBe(true);
+    // back on the button (Shift+Tab), the next Enter closes it
+    act(() => { skipRefocus(); });
+    fireEvent.keyDown(button(), { key: 'Enter' });
+    fireEvent.click(button(), { detail: 0 });
     expect(dialog()).toBeNull();
     fireEvent.click(button(), { detail: 0 });
+    expect(dialog()).not.toBeNull();
+  });
+
+  it('Not read from the keyboard hands focus back to the read button without reopening the pop-out', async () => {
+    render(<Harness initial={read()} />);
+    act(() => button().focus());
+    const notRead = screen.getByRole('button', { name: 'Not read' });
+    act(() => notRead.focus());
+    await act(async () => { fireEvent.click(notRead); });
+    expect(dialog()).toBeNull();
+    expect(button()).toHaveFocus();
+    expect(button()).toHaveAttribute('data-read-state', 'off');
+  });
+
+  it('a mouse-opened pop-out stays open when the pointer leaves while keyboard focus is inside it', () => {
+    render(<Harness initial={read()} />);
+    hoverOn();
+    act(() => screen.getByRole('radio', { name: '2 stars' }).focus());
+    fireEvent.pointerLeave(button().parentElement!, { pointerType: 'mouse' });
+    act(() => { jest.advanceTimersByTime(HOVER_LEAVE_MS + 10); });
     expect(dialog()).not.toBeNull();
   });
 

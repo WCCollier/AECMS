@@ -52,8 +52,10 @@ export function ReadControl({ node }: { node: RecNode }) {
   const visible = (isRead && (open || hover)) || (!isRead && !!error);
 
   const skipFocusOpen = useRef(false);
+  const focusOpened = useRef(false); // the pop-out was opened by Tab focus and no key has been pressed on the button since
   const dismiss = useCallback((restoreFocus = false) => {
     clearTimeout(leaveTimer.current);
+    focusOpened.current = false;
     setOpen(false);
     setHover(false);
     setError('');
@@ -122,7 +124,12 @@ export function ReadControl({ node }: { node: RecNode }) {
     }
     // On: a mouse click is a no-op (hover owns the pop-out). Keyboard (detail 0) and touch toggle what is actually showing.
     if (lastPointer.current === 'touch' || lastPointer.current === 'key') {
-      if (visible) dismiss();
+      if (visible && focusOpened.current && lastPointer.current === 'key') {
+        // Tab opened this pop-out; the first Enter/Space means "let me rate", so move into it instead of closing it.
+        focusOpened.current = false;
+        const target = panel.current?.querySelector<HTMLElement>('[role="radio"][aria-checked="true"], [role="radio"]');
+        target?.focus();
+      } else if (visible) dismiss();
       else setOpen(true);
     }
   };
@@ -130,7 +137,10 @@ export function ReadControl({ node }: { node: RecNode }) {
   // Tabbing onto a read book's button opens the pop-out (keyboard only: a mouse focus has no :focus-visible).
   const onFocus = (e: FocusEvent<HTMLButtonElement>) => {
     if (!isRead || skipFocusOpen.current || visible) return;
-    if (focusVisible(e.currentTarget)) setOpen(true);
+    if (focusVisible(e.currentTarget)) {
+      focusOpened.current = true;
+      setOpen(true);
+    }
   };
 
   const hoverIn = (e: ReactPointerEvent) => {
@@ -141,10 +151,18 @@ export function ReadControl({ node }: { node: RecNode }) {
   const hoverOut = (e: ReactPointerEvent) => {
     if (e.pointerType === 'touch') return;
     clearTimeout(leaveTimer.current);
-    leaveTimer.current = setTimeout(() => setHover(false), HOVER_LEAVE_MS);
+    leaveTimer.current = setTimeout(() => {
+      // Keyboard focus inside the pop-out keeps it open (it becomes a keyboard-opened pop-out).
+      const a = document.activeElement;
+      if (a && panel.current?.contains(a) && focusVisible(a)) setOpen(true);
+      setHover(false);
+    }, HOVER_LEAVE_MS);
   };
   const onBlur = (e: FocusEvent) => {
-    if (!box.current?.contains(e.relatedTarget as Node | null) && e.relatedTarget) setOpen(false);
+    if (!box.current?.contains(e.relatedTarget as Node | null) && e.relatedTarget) {
+      focusOpened.current = false;
+      setOpen(false);
+    }
   };
 
   const label = isRead ? `You've read ${node.name}${item?.rating ? `, rated ${item.rating} of 5` : ''}. Open rating` : `I've read ${node.name}`;
@@ -198,7 +216,16 @@ export function ReadControl({ node }: { node: RecNode }) {
                     </div>
                     <div className="mt-1 flex justify-between">
                       <button type="button" onClick={() => void run(() => rl.setRating(node, null))} className="text-accent hover:underline disabled:opacity-50" disabled={!item?.rating}>Clear rating</button>
-                      <button type="button" onClick={() => void run(async () => { await rl.remove(node); dismiss(); })} className="text-accent hover:underline">Not read</button>
+                      <button type="button" onClick={() => void run(async () => {
+                        // The pop-out unmounts with the optimistic update; hand focus back to the read button first, without reopening.
+                        if (panel.current?.contains(document.activeElement)) {
+                          skipFocusOpen.current = true;
+                          btn.current?.focus();
+                          skipFocusOpen.current = false;
+                        }
+                        await rl.remove(node);
+                        dismiss();
+                      })} className="text-accent hover:underline">Not read</button>
                     </div>
                   </>
                 )}
