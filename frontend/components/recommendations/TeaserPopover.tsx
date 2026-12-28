@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { Check } from 'lucide-react';
+import { useOverlay } from './useOverlay';
 
 export const TEASER_COPY = "Track what you've read and get personalized picks. Sign in or create a free account.";
 
@@ -11,16 +12,13 @@ export function TeaserPopover({ signInHref, registerHref, label = "I've read thi
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLSpanElement>(null);
 
+  // Escape is handled by the explorer's single ordered handler (PRD 17, D21), through the overlay stack.
+  useOverlay(open, () => setOpen(false));
   useEffect(() => {
     if (!open) return;
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
     const onDown = (e: MouseEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
-    document.addEventListener('keydown', onKey);
     document.addEventListener('mousedown', onDown);
-    return () => {
-      document.removeEventListener('keydown', onKey);
-      document.removeEventListener('mousedown', onDown);
-    };
+    return () => document.removeEventListener('mousedown', onDown);
   }, [open]);
 
   return (

@@ -208,6 +208,11 @@ export interface PickInput {
   active: number;
   /** Non-zero for the selected node and its immediate neighbours (the highlighted set). */
   nb: ArrayLike<number>;
+  /**
+   * Focus mode only: non-zero for each emphasized node, index-aligned like `nb`. Omitted (or all zero) leaves
+   * picking exactly as it was before Focus existed.
+   */
+  focus?: ArrayLike<number>;
   pointerType?: string;
 }
 
@@ -220,7 +225,10 @@ export interface PickInput {
  *   2. Otherwise a highlighted neighbour within the widened radius (28 touch / 22 pen / 18 mouse)
  *      wins even when a dimmed star is nearer. Overlaps resolve by nearest d / radius, then by the
  *      node closer to the viewer.
- *   3. Otherwise the tight rule across every node, dimmed stars included, so a clean hit on a
+ *   3. Otherwise (Focus only, with or without a selection) the nearest emphasized `focus` node within the
+ *      same widened radius, ranked by d / radius then by the node closer to the viewer. Neighbours of the
+ *      selection always win over focus nodes; the selected node itself is never re-picked by this widening.
+ *   4. Otherwise the tight rule across every node, dimmed stars included, so a clean hit on a
  *      dimmed star switches the selection to it.
  */
 export function pickNode(p: PickInput): number {
@@ -238,6 +246,22 @@ export function pickNode(p: PickInput): number {
     let bestNorm = Infinity;
     for (let i = 0; i < n; i++) {
       if (i === p.active || !p.nb[i]) continue;
+      const norm = Math.hypot(p.sx[i] - p.x, p.sy[i] - p.y) / R;
+      if (norm >= 1) continue;
+      if (norm < bestNorm || (norm === bestNorm && p.sz[i] > p.sz[best])) {
+        bestNorm = norm;
+        best = i;
+      }
+    }
+    if (best >= 0) return best;
+  }
+
+  if (p.focus) {
+    const R = PICK_NEIGHBOUR_RADIUS[pointerKind(p.pointerType)];
+    let best = -1;
+    let bestNorm = Infinity;
+    for (let i = 0; i < n; i++) {
+      if (i === p.active || !p.focus[i]) continue;
       const norm = Math.hypot(p.sx[i] - p.x, p.sy[i] - p.y) / R;
       if (norm >= 1) continue;
       if (norm < bestNorm || (norm === bestNorm && p.sz[i] > p.sz[best])) {

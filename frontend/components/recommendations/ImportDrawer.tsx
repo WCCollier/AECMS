@@ -10,6 +10,7 @@ import { countEditedRatingChanges, matchAll, prepareImport, summarize, type Matc
 import { importChunked, loadMatchIndex, setKeepUnmatched, type ImportResponse, type ListItem } from '@/lib/readingList/api';
 import { unmatchedStore } from '@/lib/readingList/localStore';
 import { FuzzyReview } from './FuzzyReview';
+import { useOverlay } from './useOverlay';
 
 export const PRIVACY_STATEMENT =
   "We store which books in this graph you've read and your ratings. Books we can't match stay in this browser unless you choose to keep them on our servers. We never store your reviews or notes, and we never see your file.";
@@ -40,6 +41,8 @@ export function ImportDrawer({ open, onClose, userId, existing, keepUnmatched, n
   const [result, setResult] = useState<ImportResponse | null>(null);
   const [keep, setKeep] = useState(keepUnmatched);
   const dialog = useRef<HTMLDivElement>(null);
+  // Also closes from the page's single Escape handler when focus is outside the dialog (its own onKeyDown covers focus inside).
+  useOverlay(open, onClose);
   const opener = useRef<Element | null>(null);
 
   const reset = useCallback(() => {

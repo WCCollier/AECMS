@@ -170,3 +170,73 @@ describe('pickNode', () => {
     expect(mkPick([0, 100], { active: 0, nb: [1], at: 500, pointerType: 'touch' })).toBe(-1);
   });
 });
+
+describe('pickNode with focus (Graph Focus, PRD 17 10.4)', () => {
+  // Same line layout as above: pr = 3 everywhere (tight radius 12 px), widened radius 28 touch / 22 pen / 18 mouse.
+  const mk = (xs: number[], o: { focus?: number[]; active?: number; nb?: number[]; z?: number[]; pointerType?: string; at: number }) =>
+    pickNode({
+      x: o.at,
+      y: 0,
+      sx: xs,
+      sy: xs.map(() => 0),
+      sz: o.z ?? xs.map(() => 0),
+      pr: xs.map(() => 3),
+      active: o.active ?? -1,
+      nb: xs.map((_, i) => (i === o.active || (o.nb ?? []).includes(i) ? 1 : 0)),
+      focus: o.focus ? xs.map((_, i) => (o.focus!.includes(i) ? 1 : 0)) : undefined,
+      pointerType: o.pointerType,
+    });
+
+  it('a focus node beats a nearer dimmed star, with or without a selection', () => {
+    // focus node 20 px away, dimmed star 4 px away (inside its tight radius)
+    expect(mk([100, 116], { focus: [0], at: 120, pointerType: 'touch' })).toBe(0);
+    expect(mk([0, 100, 116], { focus: [1], active: 0, at: 120, pointerType: 'touch' })).toBe(1);
+  });
+
+  it('a dimmed star is still picked on a tight hit when no focus node is in range', () => {
+    expect(mk([100, 300], { focus: [0], at: 305, pointerType: 'touch' })).toBe(1);
+    expect(mk([100, 300], { focus: [0], at: 305 })).toBe(1);
+  });
+
+  it('respects each pointer kind: touch 28, pen 22, mouse 18, upper bound exclusive', () => {
+    for (const [kind, r] of [['touch', 28], ['pen', 22], ['mouse', 18]] as const) {
+      expect(mk([100, 100 + r + 40], { focus: [0], at: 100 + r - 1, pointerType: kind })).toBe(0);
+      expect(mk([100, 100 + r + 40], { focus: [0], at: 100 + r, pointerType: kind })).toBe(-1);
+    }
+    // an unknown pointer type is a mouse
+    expect(mk([100], { focus: [0], at: 118 })).toBe(-1);
+    expect(mk([100], { focus: [0], at: 117 })).toBe(0);
+  });
+
+  it('neighbours of the selection take precedence over focus nodes, even when the focus node is nearer', () => {
+    // active 0; neighbour 1 is 20 px from the tap, focus node 2 is 5 px away
+    expect(mk([0, 100, 115], { active: 0, nb: [1], focus: [2], at: 120, pointerType: 'touch' })).toBe(1);
+    // with no neighbour in range the focus node wins
+    expect(mk([0, 200, 115], { active: 0, nb: [1], focus: [2], at: 120, pointerType: 'touch' })).toBe(2);
+  });
+
+  it('resolves overlapping focus nodes by distance over radius, then by depth', () => {
+    expect(mk([100, 110], { focus: [0, 1], at: 107, pointerType: 'touch' })).toBe(1);
+    expect(mk([100, 110], { focus: [0, 1], at: 105, pointerType: 'touch', z: [0, 0.9] })).toBe(1);
+    expect(mk([100, 110], { focus: [0, 1], at: 105, pointerType: 'touch', z: [0.9, 0.2] })).toBe(0);
+  });
+
+  it('does not widen the selected node itself, and keeps its tight hit first', () => {
+    expect(mk([100, 140], { active: 0, focus: [0, 1], at: 105 })).toBe(0);
+    // 20 px from the selected node (outside its tight radius): it is not re-picked by the focus widening
+    expect(mk([100], { active: 0, focus: [0], at: 120, pointerType: 'touch' })).toBe(-1);
+  });
+
+  it('an empty focus array behaves exactly like an omitted one', () => {
+    const cases: Parameters<typeof mk>[1][] = [
+      { at: 111 },
+      { at: 113 },
+      { active: 0, nb: [1], at: 117, pointerType: 'mouse' },
+      { active: 0, nb: [1], at: 129, pointerType: 'touch' },
+      { active: 0, nb: [1], at: 505, pointerType: 'touch' },
+    ];
+    const xs = [0, 100, 500];
+    for (const c of cases) expect(mk(xs, { ...c, focus: [] })).toBe(mk(xs, c));
+  });
+});
+
