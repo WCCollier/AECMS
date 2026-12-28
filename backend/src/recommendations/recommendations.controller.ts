@@ -83,8 +83,13 @@ export class RecommendationsController {
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard, BackstageGuard, CapabilityGuard)
   @RequiresCapability('recommendations.publish')
-  upload(@Body() body: unknown, @Request() req: any) {
-    return this.service.createDraft(body, req.user.id);
+  @ApiOperation({ summary: 'Upload a dataset draft. Body: the dataset itself, or { dataset, label?, summary?, base_revision?, base_dataset_id?, supersedes_draft_id?, client_run_id? }' })
+  upload(@Body() body: any, @Request() req: any) {
+    // Backward compatible: a bare dataset still works; the envelope form carries the optional versioning metadata.
+    const envelope = body && typeof body === 'object' && 'dataset' in body && !('nodes' in body);
+    if (!envelope) return this.service.createDraft(body, req.user.id);
+    const { dataset, label, summary, base_revision, base_dataset_id, supersedes_draft_id, client_run_id } = body;
+    return this.service.createDraft(dataset, req.user.id, { label, summary, base_revision, base_dataset_id, supersedes_draft_id, client_run_id });
   }
 
   @Post('admin/datasets/:id/publish')
@@ -143,6 +148,15 @@ export class RecommendationsController {
   @ApiOperation({ summary: 'The live graph as a v1 dataset including uid and identifiers' })
   exportGraph() {
     return this.tools.exportGraph();
+  }
+
+  @Get('admin/graph/status')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, BackstageGuard, CapabilityGuard)
+  @RequiresCapability('recommendations.publish')
+  @ApiOperation({ summary: 'Live graph revision, published dataset, counts, graph source and the open drafts' })
+  graphStatus() {
+    return this.tools.getStatus();
   }
 
   @Post('admin/graph/backfill')
@@ -207,8 +221,8 @@ export class RecommendationsController {
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard, BackstageGuard, CapabilityGuard)
   @RequiresCapability('recommendations.publish')
-  async removeIdentifier(@Param('id') id: string, @Param('identifierId') identifierId: string) {
-    await this.tools.removeIdentifier(id, identifierId);
+  async removeIdentifier(@Param('id') id: string, @Param('identifierId') identifierId: string, @Request() req: any) {
+    await this.tools.removeIdentifier(id, identifierId, req?.user?.id);
   }
 
   @Post('admin/nodes/:id/merge')

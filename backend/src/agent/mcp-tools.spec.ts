@@ -97,7 +97,8 @@ describe('recommendation tools', () => {
     const createDraft = jest.fn().mockResolvedValue({ id: 'd1', wave: 2, status: 'draft', stats: {}, diff_vs_published: {} });
     const { server, audit } = build(['recommendations.submit'], { createDraft });
     const res = await call(server, 'submit_recommendation_dataset', { dataset: { a: 1 } });
-    expect(createDraft).toHaveBeenCalledWith({ a: 1 }, 'u');
+    // `{ dataset }` alone stays valid: every versioning field is optional and arrives undefined
+    expect(createDraft).toHaveBeenCalledWith({ a: 1 }, 'u', expect.objectContaining({ label: undefined, base_revision: undefined, supersedes_draft_id: undefined }));
     expect(JSON.parse(res.content[0].text)).toMatchObject({ id: 'd1', status: 'draft' });
     expect(audit.log).toHaveBeenCalled();
   });

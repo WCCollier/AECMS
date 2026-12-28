@@ -1,5 +1,5 @@
 import { createFakePrisma } from '../__testing__/fake-prisma';
-import { applyTo, assembled, ds, edge, node, nodesBySlug, plan, uidOf } from '../__testing__/builders';
+import { applyTo, archiveOk, assembled, ds, edge, node, nodesBySlug, plan, uidOf } from '../__testing__/builders';
 import { PlanBlockedError } from './apply-dataset';
 import { changeCount, planApply } from './plan-apply';
 import { loadState } from './db-state';
@@ -111,7 +111,7 @@ describe('renames and aliases', () => {
     const prisma = createFakePrisma();
     await applyTo(prisma, ds({ nodes: [node('rev-a', 'reviewer'), node('keep'), node('dup')], edges: [edge('e1', 'rev-a', 'keep'), edge('e2', 'rev-a', 'dup')] }));
     const keep = uidOf(prisma, 'keep');
-    await applyTo(prisma, ds({ wave: 2, nodes: [node('rev-a', 'reviewer'), node('keep', 'book', { merges: ['dup'] })], edges: [edge('e1', 'rev-a', 'keep')] }), { importPlan: plan({ ack: { merges: ['dup'], mass_archive: false, reclaim_merged_alias: [] } }) });
+    await applyTo(prisma, ds({ wave: 2, nodes: [node('rev-a', 'reviewer'), node('keep', 'book', { merges: ['dup'] })], edges: [edge('e1', 'rev-a', 'keep')] }), { importPlan: plan({ ack: { merges: ['dup'], mass_archive: false, reclaim_merged_alias: [], stale_base: false } }) });
     await applyTo(prisma, ds({ wave: 3, nodes: [node('rev-a', 'reviewer'), node('dup')], edges: [edge('e1', 'rev-a', 'dup')] }));
     expect(uidOf(prisma, 'keep')).toBe(keep);
     expect(nodesBySlug(prisma).has('dup')).toBe(false);
@@ -124,7 +124,12 @@ describe('archive and reactivate', () => {
     await applyTo(prisma, base());
     const uid = uidOf(prisma, 'book-d');
     const w2 = ds({ wave: 2, seeds: ['rev-a'], nodes: [node('rev-a', 'reviewer'), node('auth-b', 'author'), node('book-c')], edges: [edge('e1', 'rev-a', 'book-c'), edge('e2', 'auth-b', 'book-c', { relation: 'co-publishes', edge_type: 'authorship' })] });
-    const r2 = await applyTo(prisma, w2);
+    // Even ONE archived node is never silent: strict mode blocks until the operator acknowledges it.
+    await expect(applyTo(prisma, w2)).rejects.toMatchObject({
+      plan: { blocking_items: [expect.objectContaining({ code: 'mass_archive', archive_count: 1, large: false, sample: ['book-d'] })] },
+    });
+    expect(nodesBySlug(prisma).get('book-d').status).toBe('active');
+    const r2 = await applyTo(prisma, w2, { importPlan: archiveOk() });
     expect(r2.summary.archived).toBe(1);
     expect(r2.summary.edges_retired).toBe(1);
     const d = nodesBySlug(prisma).get('book-d');
@@ -143,9 +148,40 @@ describe('archive and reactivate', () => {
     await applyTo(prisma, ds({ nodes: [node('rev-a', 'reviewer'), ...many], edges: [] }));
     const small = ds({ wave: 2, nodes: [node('rev-a', 'reviewer'), node('b-0')], edges: [] });
     await expect(applyTo(prisma, small)).rejects.toBeInstanceOf(PlanBlockedError);
-    await expect(applyTo(prisma, small)).rejects.toMatchObject({ plan: { blocking_items: [expect.objectContaining({ code: 'mass_archive', archive_count: 29 })] } });
-    const res = await applyTo(prisma, small, { importPlan: plan({ ack: { merges: [], mass_archive: true, reclaim_merged_alias: [] } }) });
+    await expect(applyTo(prisma, small)).rejects.toMatchObject({ plan: { blocking_items: [expect.objectContaining({ code: 'mass_archive', archive_count: 29, large: true })] } });
+    const res = await applyTo(prisma, small, { importPlan: plan({ ack: { merges: [], mass_archive: true, reclaim_merged_alias: [], stale_base: false } }) });
     expect(res.summary.archived).toBe(29);
+  });
+});
+
+describe('shadow mode never archives silently', () => {
+  const w2 = () => ds({ wave: 2, seeds: ['rev-a'], nodes: [node('rev-a', 'reviewer'), node('auth-b', 'author'), node('book-c')], edges: [edge('e1', 'rev-a', 'book-c'), edge('e2', 'auth-b', 'book-c', { relation: 'co-publishes', edge_type: 'authorship' })] });
+
+  it('without ack.mass_archive it leaves the missing node active and records archive_not_acknowledged with the count', async () => {
+    const prisma = createFakePrisma();
+    await applyTo(prisma, base());
+    const res = await applyTo(prisma, w2(), { mode: 'shadow' });
+    expect(res.summary.archived).toBe(0);
+    expect(nodesBySlug(prisma).get('book-d').status).toBe('active');
+    expect(res.plan.defaulted).toContainEqual({ code: 'archive_not_acknowledged', slug: '*', applied: 'not_performed', count: 1 });
+  });
+
+  it('with ack.mass_archive it archives as planned and records nothing for a small archive', async () => {
+    const prisma = createFakePrisma();
+    await applyTo(prisma, base());
+    const res = await applyTo(prisma, w2(), { mode: 'shadow', importPlan: archiveOk() });
+    expect(res.summary.archived).toBe(1);
+    expect(nodesBySlug(prisma).get('book-d').status).toBe('archived');
+    expect(res.plan.defaulted.map((d: any) => d.code)).not.toContain('archive_not_acknowledged');
+  });
+
+  it('a large unacknowledged archive is skipped too', async () => {
+    const prisma = createFakePrisma();
+    await applyTo(prisma, ds({ nodes: [node('rev-a', 'reviewer'), ...Array.from({ length: 30 }, (_, i) => node(`b-${i}`))], edges: [] }));
+    const res = await applyTo(prisma, ds({ wave: 2, nodes: [node('rev-a', 'reviewer'), node('b-0')], edges: [] }), { mode: 'shadow' });
+    expect(res.summary.archived).toBe(0);
+    expect(res.plan.defaulted).toContainEqual(expect.objectContaining({ code: 'archive_not_acknowledged', count: 29 }));
+    expect([...nodesBySlug(prisma).values()].filter((n: any) => n.status === 'archived')).toHaveLength(0);
   });
 });
 
@@ -165,7 +201,7 @@ describe('merge', () => {
   it('every merge is a blocking merge_requires_ack in strict mode and writes nothing', async () => {
     const prisma = await setup();
     const before = prisma.__snapshot();
-    await expect(applyTo(prisma, merged())).rejects.toMatchObject({ plan: { blocking_items: [expect.objectContaining({ code: 'merge_requires_ack', slug: 'dup' })] } });
+    await expect(applyTo(prisma, merged())).rejects.toMatchObject({ plan: { blocking_items: expect.arrayContaining([expect.objectContaining({ code: 'merge_requires_ack', slug: 'dup' })]) } });
     expect(prisma.__snapshot()).toEqual(before);
   });
 
@@ -173,7 +209,7 @@ describe('merge', () => {
     const prisma = await setup();
     const keep = uidOf(prisma, 'keep');
     const dup = uidOf(prisma, 'dup');
-    const res = await applyTo(prisma, merged(), { importPlan: plan({ ack: { merges: ['dup'], mass_archive: false, reclaim_merged_alias: [] } }) });
+    const res = await applyTo(prisma, merged(), { importPlan: plan({ ack: { merges: ['dup'], mass_archive: false, reclaim_merged_alias: [], stale_base: false } }) });
     expect(res.summary.merged).toBe(1);
     const loser = prisma.__tables.recommendationNode.find((n: any) => n.id === dup);
     expect(loser).toMatchObject({ status: 'merged', merged_into_id: keep });
@@ -188,7 +224,7 @@ describe('merge', () => {
 
   it('a second apply of the merged dataset needs no acknowledgement and changes nothing', async () => {
     const prisma = await setup();
-    await applyTo(prisma, merged(), { importPlan: plan({ ack: { merges: ['dup'], mass_archive: false, reclaim_merged_alias: [] } }) });
+    await applyTo(prisma, merged(), { importPlan: plan({ ack: { merges: ['dup'], mass_archive: false, reclaim_merged_alias: [], stale_base: false } }) });
     const before = prisma.__snapshot();
     const res = await applyTo(prisma, merged());
     expect(changeCount(res.summary)).toBe(0);
@@ -198,7 +234,7 @@ describe('merge', () => {
   it('flattens children: merge A into B, then B into C leaves A pointing at C (depth 1)', async () => {
     const prisma = createFakePrisma();
     await applyTo(prisma, ds({ nodes: [node('rev-a', 'reviewer'), node('a'), node('b'), node('c')], edges: [edge('e1', 'rev-a', 'a'), edge('e2', 'rev-a', 'b'), edge('e3', 'rev-a', 'c')] }));
-    const ack = (k: string[]) => plan({ ack: { merges: k, mass_archive: false, reclaim_merged_alias: [] } });
+    const ack = (k: string[]) => plan({ ack: { merges: k, mass_archive: false, reclaim_merged_alias: [], stale_base: false } });
     await applyTo(prisma, ds({ wave: 2, nodes: [node('rev-a', 'reviewer'), node('b', 'book', { merges: ['a'] }), node('c')], edges: [edge('e2', 'rev-a', 'b'), edge('e3', 'rev-a', 'c')] }), { importPlan: ack(['a']) });
     const a = uidOf(prisma, 'a~merged-' + prisma.__tables.recommendationNode.find((n: any) => n.slug.startsWith('a~merged')).id.slice(0, 8));
     await applyTo(prisma, ds({ wave: 3, nodes: [node('rev-a', 'reviewer'), node('c', 'book', { merges: ['b'] })], edges: [edge('e3', 'rev-a', 'c')] }), { importPlan: ack(['b']) });
@@ -211,7 +247,11 @@ describe('merge', () => {
     const prisma = await setup();
     const res = await applyTo(prisma, merged(), { mode: 'shadow' });
     expect(res.summary.merged).toBe(0);
-    expect(res.plan.defaulted).toEqual([{ code: 'merge_requires_ack', slug: 'dup', applied: 'not_performed' }]);
+    expect(res.plan.defaulted).toEqual([
+      { code: 'merge_requires_ack', slug: 'dup', applied: 'not_performed' },
+      // the unmerged loser is absent from the dataset, so it is also an unacknowledged archive
+      { code: 'archive_not_acknowledged', slug: '*', applied: 'not_performed', count: 1 },
+    ]);
   });
 });
 
@@ -270,7 +310,7 @@ describe('slug collisions (archived holder, three exits)', () => {
   const setup = async () => {
     const prisma = createFakePrisma();
     await applyTo(prisma, ds({ nodes: [node('rev-a', 'reviewer'), node('ember-gate', 'book', { name: 'Ember Gate', author: 'Ann Old' })], edges: [edge('e1', 'rev-a', 'ember-gate')] }));
-    await applyTo(prisma, ds({ wave: 2, nodes: [node('rev-a', 'reviewer')], edges: [] }));
+    await applyTo(prisma, ds({ wave: 2, nodes: [node('rev-a', 'reviewer')], edges: [] }), { importPlan: archiveOk() });
     return prisma;
   };
   const incoming = () => ds({ wave: 3, nodes: [node('rev-a', 'reviewer'), node('ember-gate', 'book', { name: 'The Ember Gate (2024)', author: 'Bea New' })], edges: [edge('e9', 'rev-a', 'ember-gate')] });
@@ -313,11 +353,11 @@ describe('slug collisions (archived holder, three exits)', () => {
   it('an alias holder collides the same way, and reclaiming an alias of a MERGED node needs its own acknowledgement', async () => {
     const prisma = createFakePrisma();
     await applyTo(prisma, ds({ nodes: [node('rev-a', 'reviewer'), node('keep'), node('dup', 'book', { name: 'Dup Title' })], edges: [edge('e1', 'rev-a', 'keep'), edge('e2', 'rev-a', 'dup')] }));
-    await applyTo(prisma, ds({ wave: 2, nodes: [node('rev-a', 'reviewer'), node('keep', 'book', { merges: ['dup'] })], edges: [edge('e1', 'rev-a', 'keep')] }), { importPlan: plan({ ack: { merges: ['dup'], mass_archive: false, reclaim_merged_alias: [] } }) });
+    await applyTo(prisma, ds({ wave: 2, nodes: [node('rev-a', 'reviewer'), node('keep', 'book', { merges: ['dup'] })], edges: [edge('e1', 'rev-a', 'keep')] }), { importPlan: plan({ ack: { merges: ['dup'], mass_archive: false, reclaim_merged_alias: [], stale_base: false } }) });
     const reuse = ds({ wave: 3, nodes: [node('rev-a', 'reviewer'), node('keep'), node('dup', 'book', { name: 'A Different Book', author: 'Zed Else' })], edges: [edge('e1', 'rev-a', 'keep'), edge('e5', 'rev-a', 'dup')] });
     const reclaim = { nodes: { dup: { slug_collision: 'new_work_reclaim_slug' as const } } };
     await expect(applyTo(prisma, reuse, { importPlan: plan(reclaim) })).rejects.toMatchObject({ plan: { blocking_items: [expect.objectContaining({ code: 'slug_collision', reason: 'needs_ack_reclaim_merged_alias' })] } });
-    await applyTo(prisma, reuse, { importPlan: plan({ ...reclaim, ack: { merges: [], mass_archive: false, reclaim_merged_alias: ['dup'] } }) });
+    await applyTo(prisma, reuse, { importPlan: plan({ ...reclaim, ack: { merges: [], mass_archive: false, reclaim_merged_alias: ['dup'], stale_base: false } }) });
     expect(nodesBySlug(prisma).get('dup')).toMatchObject({ status: 'active', author_name: 'Zed Else' });
     expect(prisma.__tables.recommendationNodeSlugAlias.map((a: any) => a.slug)).not.toContain('dup');
   });
@@ -329,7 +369,7 @@ describe('uid handling', () => {
     await applyTo(prisma, ds({ nodes: [node('x', 'book', { name: 'Alpha' }), node('y', 'book', { name: 'Beta' })] }));
     const wrong = uidOf(prisma, 'y');
     const bot = ds({ wave: 2, nodes: [node('x', 'book', { name: 'Alpha', uid: wrong }), node('y', 'book', { name: 'Beta' })] });
-    await expect(applyTo(prisma, bot)).rejects.toMatchObject({ plan: { blocking_items: [expect.objectContaining({ code: 'uid_mismatch', slug: 'x' })] } });
+    await expect(applyTo(prisma, bot)).rejects.toMatchObject({ plan: { blocking_items: expect.arrayContaining([expect.objectContaining({ code: 'uid_mismatch', slug: 'x' })]) } });
     const res = await applyTo(prisma, bot, { mode: 'shadow' });
     expect(res.plan.defaulted).toEqual([{ code: 'uid_mismatch', slug: 'x', applied: 'ignored_uid' }]);
     expect(nodesBySlug(prisma).get('x').id).not.toBe(wrong);
@@ -352,13 +392,13 @@ describe('probable rename', () => {
     await applyTo(prisma, ds({ nodes: [node('old-slug', 'book', { name: 'The Long Road', author: 'Ann Writer' })] }));
     const uid = uidOf(prisma, 'old-slug');
     const next = () => ds({ wave: 2, nodes: [node('new-slug', 'book', { name: 'Long Road', author: 'Writer, Ann' })] });
-    await expect(applyTo(prisma, next())).rejects.toMatchObject({ plan: { blocking_items: [expect.objectContaining({ code: 'probable_rename', slug: 'new-slug' })] } });
+    await expect(applyTo(prisma, next())).rejects.toMatchObject({ plan: { blocking_items: expect.arrayContaining([expect.objectContaining({ code: 'probable_rename', slug: 'new-slug' })]) } });
     await applyTo(prisma, next(), { importPlan: plan({ nodes: { 'new-slug': { action: 'bind', uid } } }) });
     expect(uidOf(prisma, 'new-slug')).toBe(uid);
 
     const prisma2 = createFakePrisma();
     await applyTo(prisma2, ds({ nodes: [node('old-slug', 'book', { name: 'The Long Road', author: 'Ann Writer' })] }));
-    const res = await applyTo(prisma2, next(), { importPlan: plan({ nodes: { 'new-slug': { action: 'new' } } }) });
+    const res = await applyTo(prisma2, next(), { importPlan: archiveOk({ nodes: { 'new-slug': { action: 'new' } } }) });
     expect(res.summary.created).toBe(1);
     expect(nodesBySlug(prisma2).get('old-slug').status).toBe('archived');
   });
@@ -398,7 +438,7 @@ describe('shadow-mode generated slugs', () => {
   const setup = async () => {
     const prisma = createFakePrisma();
     await applyTo(prisma, ds({ nodes: [node('rev-a', 'reviewer'), node('ember-gate', 'book', { name: 'Ember Gate', author: 'Ann Old' })] }));
-    await applyTo(prisma, ds({ wave: 2, nodes: [node('rev-a', 'reviewer')] }));
+    await applyTo(prisma, ds({ wave: 2, nodes: [node('rev-a', 'reviewer')] }), { mode: 'shadow', importPlan: archiveOk() }); // acknowledged archive
     return prisma;
   };
   const wave3 = () => ds({ wave: 3, nodes: [node('rev-a', 'reviewer'), node('ember-gate', 'book', { name: 'Totally Different', author: 'Bea New' })] });
@@ -436,7 +476,7 @@ describe('shadow-mode generated slugs', () => {
     const prisma = createFakePrisma();
     const long = 'a'.repeat(120);
     await applyTo(prisma, ds({ nodes: [node('rev-a', 'reviewer'), node(long, 'book', { name: 'First', author: 'A One' })] }));
-    await applyTo(prisma, ds({ wave: 2, nodes: [node('rev-a', 'reviewer')] }));
+    await applyTo(prisma, ds({ wave: 2, nodes: [node('rev-a', 'reviewer')] }), { importPlan: archiveOk() });
     const r = await applyTo(prisma, ds({ wave: 3, nodes: [node('rev-a', 'reviewer'), node(long, 'book', { name: 'Second', author: 'B Two' })] }), { mode: 'shadow' });
     expect(r.plan.defaulted[0].generated_slug!.length).toBeLessThanOrEqual(120);
     expect(r.plan.defaulted[0].generated_slug!.endsWith('-w3')).toBe(true);

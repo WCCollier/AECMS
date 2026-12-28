@@ -195,6 +195,7 @@ export function createFakePrisma() {
     recommendationDataset: define('recommendationDataset', {
       pk: 'id', defaults: () => ({ status: 'draft', applied_at: null, import_plan: null, import_report: null, published_at: null, published_by: null, created_at: new Date() }),
     }),
+    recommendationGraphState: define('recommendationGraphState', { pk: 'key' }),
     recommendationSuggestion: define('recommendationSuggestion', { pk: 'id', defaults: () => ({ status: 'pending', matched_anchor_ref: null, matched_anchor_node_id: null, created_at: new Date() }) }),
     auditLog: define('auditLog', { pk: 'id' }),
     $executeRaw: jest.fn().mockResolvedValue(1),
