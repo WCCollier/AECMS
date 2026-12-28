@@ -40,7 +40,7 @@ export const apiError = (status: number, code: string, message: string, extra: R
 
 /** The plan without its execution internals: what the API returns as `apply_plan`. */
 export function publicPlan(plan: ApplyPlan) {
-  return { blocking: plan.blocking, blocking_items: plan.blocking_items, warnings: plan.warnings, summary: plan.summary, tombstones: plan.tombstones, archive_guard: plan.archive_guard };
+  return { blocking: plan.blocking, blocking_items: plan.blocking_items, warnings: plan.warnings, summary: plan.summary, tombstones: plan.tombstones, archive_guard: plan.archive_guard, field_conflicts: plan.field_conflicts };
 }
 
 export const planBlockedError = (plan: ApplyPlan) =>
@@ -203,10 +203,11 @@ export class GraphEngine {
     kind: 'publish' | 'backfill' | 'reapply',
     mode: ApplyMode,
     opts: { bump?: boolean; baseStatus?: BaseStatusLike | null } = {},
+    keepAdminFields = kind !== 'publish',
   ): Promise<{ report: ImportReport; result: ApplyResult; revision: number | null }> {
     const dataset = row.payload as Dataset;
     const importPlan: StoredImportPlan = readStoredPlan(row.import_plan);
-    const result = await applyDataset(tx, dataset, { mode, importPlan, hooks: this.hooks, wave: row.wave, baseStatus: opts.baseStatus });
+    const result = await applyDataset(tx, dataset, { mode, importPlan, hooks: this.hooks, wave: row.wave, baseStatus: opts.baseStatus, keepAdminFields });
     // A publish always bumps (and becomes the latest publish). A backfill / reapply only bumps when it actually changed
     // the graph: a no-op re-apply is not a mutation and must not make every open draft look stale.
     const mutated = kind === 'publish' || changeCount(result.summary) > 0;

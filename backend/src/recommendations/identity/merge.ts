@@ -1,11 +1,19 @@
 import { evidenceKey } from './plan-apply';
 import { Tx, lockGraph } from './db-state';
+import { planAdminFieldMerge } from './merge-fields';
 import { RecommendationNodeHook } from './types';
 import { withSuffix } from './plan-apply';
 
 export class MergeInvalidError extends Error {
   constructor(message: string) {
     super(message);
+  }
+}
+
+/** The loser has admin-edited fields that conflict with the survivor's own admin edits; the caller must acknowledge the loss. */
+export class MergeAdminFieldsError extends MergeInvalidError {
+  constructor(public readonly dropped: { field: string; loser_value: unknown; survivor_value: unknown }[]) {
+    super(`The node being merged has admin-edited fields that conflict with the survivor's own edits (${dropped.map((d) => d.field).join(', ')}); the survivor's values win.`);
   }
 }
 
@@ -16,6 +24,10 @@ export interface MergeResult {
   repointed_edge_ids: string[];
   retired_edge_ids: string[];
   flattened_child_ids: string[];
+  /** The loser's admin-edited fields that moved onto the survivor. */
+  admin_fields_transferred: string[];
+  /** The loser's admin-edited fields lost because the survivor has its own different admin edit (values recorded). */
+  admin_fields_dropped: { field: string; loser_value: unknown; survivor_value: unknown }[];
 }
 
 /**
@@ -24,7 +36,14 @@ export interface MergeResult {
  * future unmerge). The loser row keeps its name, author and identifiers' history; its slug is released to
  * the survivor's aliases and the row itself gets a `~merged-<id8>` slug.
  */
-export async function mergeNodes(tx: Tx, survivorId: string, loserId: string, hooks: RecommendationNodeHook[], wave?: number): Promise<MergeResult> {
+export async function mergeNodes(
+  tx: Tx,
+  survivorId: string,
+  loserId: string,
+  hooks: RecommendationNodeHook[],
+  wave?: number,
+  opts: { acknowledgeDroppedAdminFields?: boolean } = {},
+): Promise<MergeResult> {
   await lockGraph(tx);
   if (survivorId === loserId) throw new MergeInvalidError('A node cannot be merged into itself.');
   const survivor = await tx.recommendationNode.findUnique({ where: { id: survivorId } });
@@ -32,6 +51,27 @@ export async function mergeNodes(tx: Tx, survivorId: string, loserId: string, ho
   if (!survivor || !loser) throw new MergeInvalidError('Survivor or loser does not exist.');
   if (survivor.status !== 'active') throw new MergeInvalidError('The survivor must be an active node.');
   if (loser.status === 'merged') throw new MergeInvalidError('The loser is already merged.');
+
+  // Admin-edited fields on the loser move to the survivor (never lost silently). A conflicting survivor admin edit wins and
+  // the dropped value is reported; a caller that did not acknowledge that is refused before anything is written.
+  const fieldMerge = planAdminFieldMerge(survivor as any, loser as any);
+  if (fieldMerge.dropped.length && !opts.acknowledgeDroppedAdminFields) {
+    throw new MergeAdminFieldsError(fieldMerge.dropped);
+  }
+  if (fieldMerge.transfer.length) {
+    const meta: Record<string, unknown> = { ...((survivor.metadata ?? {}) as Record<string, unknown>) };
+    const prov: Record<string, unknown> = { ...((survivor.field_provenance ?? {}) as Record<string, unknown>) };
+    const data: Record<string, unknown> = {};
+    for (const t of fieldMerge.transfer) {
+      if (t.field === 'tone' || t.field === 'cautions') {
+        if (t.value === null || t.value === undefined) delete meta[t.field];
+        else meta[t.field] = t.value;
+      } else data[t.field] = t.value;
+      prov[t.field] = t.provenance;
+    }
+    if (fieldMerge.transfer.some((t) => t.field === 'tone' || t.field === 'cautions')) data.metadata = meta;
+    await tx.recommendationNode.update({ where: { id: survivorId }, data: { ...data, field_provenance: prov as any, edit_version: { increment: 1 } } as any });
+  }
 
   const children = await tx.recommendationNode.findMany({ where: { merged_into_id: loserId }, select: { id: true } });
   const childIds = children.map((c) => c.id);
@@ -105,5 +145,8 @@ export async function mergeNodes(tx: Tx, survivorId: string, loserId: string, ho
     create: { slug: oldSlug, node_id: survivorId, retired_in_wave: wave ?? null },
     update: { node_id: survivorId },
   });
-  return { survivor_id: survivorId, loser_id: loserId, loser_slug: oldSlug, repointed_edge_ids: repointed, retired_edge_ids: retired, flattened_child_ids: childIds };
+  return { survivor_id: survivorId, loser_id: loserId, loser_slug: oldSlug, repointed_edge_ids: repointed, retired_edge_ids: retired, flattened_child_ids: childIds,
+    admin_fields_transferred: fieldMerge.transfer.map((t) => t.field),
+    admin_fields_dropped: fieldMerge.dropped,
+  };
 }

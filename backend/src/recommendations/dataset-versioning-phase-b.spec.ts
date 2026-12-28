@@ -35,6 +35,18 @@ async function withArchived() {
   return { h, archivedId: first.id as string, liveId: d2.id as string };
 }
 
+/** A field_conflicts decision bound to the values the plan showed (what the review UI sends). */
+const decide = (plan: any, slug: string, choices: Record<string, 'keep_admin' | 'accept_incoming'>) => ({
+  [slug]: {
+    field_conflicts: Object.fromEntries(
+      Object.entries(choices).map(([field, choice]) => {
+        const c = plan.field_conflicts.find((x: any) => x.slug === slug && x.field === field);
+        return [field, { choice, admin_hash: c.admin_hash, incoming_hash: c.incoming_hash }];
+      }),
+    ),
+  },
+});
+
 describe('restore: forward-only rollback with lineage', () => {
   it('creates a NEW draft copy with lineage, based on the CURRENT graph revision, without touching the archived row', async () => {
     const { h, archivedId } = await withArchived();
@@ -411,7 +423,7 @@ describe('node field editor with per-field provenance', () => {
     await edit(h, 'book-c', { public_note: 'admin words', tone: 'wry' });
     const snap = ds({ wave: 2, seeds: ['rev-a'], nodes: base().nodes.map((n: any) => (n.id === 'book-c' ? { ...n, public_note: 'dataset words', tone: 'warm' } : n)), edges: base().edges });
     const d: any = await h.service.createDraft(snap, 'u', { base_revision: rev(h) });
-    await h.admin.resolve(d.id, { import_plan: { nodes: { 'book-c': { field_conflicts: { public_note: 'keep_admin', tone: 'accept_incoming' } } } } }, 'u');
+    await h.admin.resolve(d.id, { import_plan: { nodes: decide(d.apply_plan, 'book-c', { public_note: 'keep_admin', tone: 'accept_incoming' }) } }, 'u');
     const v = dbNode(h, 'book-c').edit_version;
     await h.service.publish(d.id, 'u');
     const n = dbNode(h, 'book-c');
@@ -450,12 +462,13 @@ describe('node field editor with per-field provenance', () => {
     await edit(h, 'book-c', { public_note: 'admin words' });
     const snap = (n: string) => ds({ wave: 2, seeds: ['rev-a'], nodes: base().nodes.map((x: any) => (x.id === 'book-c' ? { ...x, public_note: n } : x)), edges: base().edges });
     const d: any = await h.service.createDraft(snap('v1'), 'u', { base_revision: rev(h) });
-    for (const bad of [{ name: 'keep_admin' }, { public_note: 'maybe' }]) {
+    const hh = 'a'.repeat(64);
+    for (const bad of [{ name: { choice: 'keep_admin', admin_hash: hh, incoming_hash: hh } }, { public_note: { choice: 'maybe', admin_hash: hh, incoming_hash: hh } }, { public_note: 'keep_admin' }, { public_note: { choice: 'keep_admin' } }]) {
       expect(((await rejectsWith(h.admin.resolve(d.id, { import_plan: { nodes: { 'book-c': { field_conflicts: bad } } } }, 'u'))) as any).getStatus()).toBe(400);
     }
-    await h.admin.resolve(d.id, { import_plan: { nodes: { 'book-c': { field_conflicts: { public_note: 'accept_incoming' } } } } }, 'u');
+    await h.admin.resolve(d.id, { import_plan: { nodes: decide(d.apply_plan, 'book-c', { public_note: 'accept_incoming' }) } }, 'u');
     const d2: any = await h.service.createDraft(snap('v2'), 'u', { supersedes_draft_id: d.id, base_revision: rev(h) });
-    expect(row(h, d2.id).import_plan.nodes['book-c'].field_conflicts).toEqual({ public_note: 'accept_incoming' });
+    expect(row(h, d2.id).import_plan.nodes['book-c'].field_conflicts.public_note.choice).toBe('accept_incoming');
     expect(row(h, d2.id).import_plan.saved_at).toBeNull();
   });
 

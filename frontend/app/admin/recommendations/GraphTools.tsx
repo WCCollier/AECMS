@@ -34,10 +34,17 @@ export interface ArchiveGuard {
   threshold: number; applied: 'standard' | 'stale'; standard_threshold: number; stale_threshold: number;
   base_status: string | null; active_nodes: number; would_archive: number; large: boolean;
 }
-interface ApplyPlan { blocking: boolean; blocking_items: BlockingItem[]; warnings: { code: string; slug?: string; message: string }[]; summary: PlanSummary; tombstones?: Tombstones; archive_guard?: ArchiveGuard }
+/** Every admin-edited field the dataset would change (open or decided), with both values; decisions echo the hashes. */
+export interface FieldConflictView {
+  slug: string; uid: string; name: string; field: string; admin_value: unknown; incoming_value: unknown;
+  admin_hash: string; incoming_hash: string; choice: 'keep_admin' | 'accept_incoming' | null; decision_stale: boolean;
+  edited_at?: string | null; revision?: number | null;
+}
+type FieldDecision = { choice: 'keep_admin' | 'accept_incoming'; admin_hash: string; incoming_hash: string };
+interface ApplyPlan { field_conflicts?: FieldConflictView[]; blocking: boolean; blocking_items: BlockingItem[]; warnings: { code: string; slug?: string; message: string }[]; summary: PlanSummary; tombstones?: Tombstones; archive_guard?: ArchiveGuard }
 interface StoredPlan {
   version: 1;
-  nodes: Record<string, { action?: string; uid?: string; merge_into?: string; slug_collision?: string; rename_to?: string; skip_identifiers?: string[]; field_conflicts?: Record<string, 'keep_admin' | 'accept_incoming'> }>;
+  nodes: Record<string, { action?: string; uid?: string; merge_into?: string; slug_collision?: string; rename_to?: string; skip_identifiers?: string[]; field_conflicts?: Record<string, FieldDecision> }>;
   /** `archive_count` is the number of archived nodes the operator confirmed (a large archive must carry its exact count). */
   ack: { merges: string[]; mass_archive: boolean; archive_count?: number; reclaim_merged_alias: string[]; stale_base: boolean };
   /** Server-set audit fields; null/absent until the operator has saved decisions. */
@@ -81,13 +88,18 @@ const BLOCK_HELP: Record<string, string> = {
   uid_mismatch: 'The uid in the dataset does not match the node found by slug.',
   mass_archive: 'Nodes missing from this snapshot will be archived (hidden from the live graph, kept in the database).',
   kind_change_with_readers: 'A node changes kind while readers have it saved.',
-  merge_unacknowledged: 'A merge needs your acknowledgement. Merging cannot be undone.',
-  field_conflict: 'An admin edited these fields by hand and this dataset has different values. Nothing is overwritten until you choose.',
+  merge_requires_ack: 'A merge needs your acknowledgement. Merging cannot be undone.',
+  field_conflict: 'An admin edited fields of this node by hand and this dataset has different values. Choose per field in "Admin-edited fields" below; nothing is overwritten until you do.',
 };
 
 /** Explicit, counted confirmation that nodes absent from the snapshot get archived. Required for even one node. */
-function ArchiveConfirm({ item, checked, onChange }: { item: BlockingItem; checked: boolean; onChange: (v: boolean) => void }) {
+/** The saved acknowledgement counts only if it matches THIS archive: any count it carries must equal the current one. */
+export const archiveAckMatches = (ack: { mass_archive: boolean; archive_count?: number }, n: number, large: boolean) =>
+  ack.mass_archive && (ack.archive_count === undefined ? !large : ack.archive_count === n);
+
+function ArchiveConfirm({ item, ack, onChange }: { item: BlockingItem; ack: { mass_archive: boolean; archive_count?: number }; onChange: (v: boolean) => void }) {
   const n = Number(item.archive_count ?? 0);
+  const checked = archiveAckMatches(ack, n, item.large === true);
   const threshold = Number(item.threshold ?? 0);
   const standard = Number(item.standard_threshold ?? threshold);
   const stale = item.threshold_applied === 'stale';
@@ -104,7 +116,7 @@ function ArchiveConfirm({ item, checked, onChange }: { item: BlockingItem; check
         </p>
       )}
       {item.reason === 'count_mismatch' && (
-        <p className="font-semibold text-red-700">The saved confirmation does not match this archive ({n} nodes). Confirm again.</p>
+        <p className="font-semibold text-red-700">The saved confirmation does not match this archive ({n} nodes). Tick the box to confirm {n}.</p>
       )}
       {sample.length > 0 && (
         <p>
@@ -158,31 +170,61 @@ export function TombstoneDiffView({ t }: { t: Tombstones | undefined }) {
   );
 }
 
+/** The merged node's admin-edited fields: moved to the survivor, or dropped when the survivor has its own different admin edit. */
+function MergeAdminFields({ fields }: { fields: unknown }) {
+  const list = (Array.isArray(fields) ? fields : []) as { field: string; loser_value: unknown; survivor_value?: unknown; outcome: 'transferred' | 'dropped' }[];
+  if (!list.length) return null;
+  return (
+    <ul className="list-disc pl-5" aria-label="Admin-edited fields on the merged node">
+      {list.map((f) => (
+        <li key={f.field}>
+          <span className="font-mono">{f.field}</span>:{' '}
+          {f.outcome === 'transferred'
+            ? <>the admin edit <span className="font-mono">{showValue(f.loser_value)}</span> moves to the surviving node.</>
+            : <span className="font-semibold text-red-700">the admin edit <span className="font-mono">{showValue(f.loser_value)}</span> is dropped; the survivor keeps its own <span className="font-mono">{showValue(f.survivor_value)}</span>.</span>}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 const showValue = (v: unknown) => (v === null || v === undefined || v === '' ? '(empty)' : String(v));
 
-/** One admin-edited field: the operator keeps the admin value or takes the dataset's. */
-function FieldConflict({ item, plan, setField }: { item: BlockingItem; plan: StoredPlan; setField: (slug: string, field: string, choice: string) => void }) {
-  const slug = item.slug as string;
-  const fields = (Array.isArray(item.fields) ? item.fields : []) as { field: string; admin_value: unknown; incoming_value: unknown; edited_at?: string | null; revision?: number | null }[];
+/**
+ * Every admin-edited field this dataset would change, open AND already decided, with both values, so a saved decision can
+ * be reviewed and changed before publishing. A decision is stored with the hashes of the values shown here: if either value
+ * changes later the server ignores it and the conflict reopens.
+ */
+export function FieldConflicts({ conflicts, plan, setField }: { conflicts: FieldConflictView[]; plan: StoredPlan; setField: (c: FieldConflictView, choice: string) => void }) {
+  if (!conflicts.length) return null;
   return (
-    <div className="space-y-1">
-      {fields.map((f) => (
-        <div key={f.field} className="grid gap-1 rounded border border-border p-1 sm:grid-cols-[8rem_1fr_1fr_auto] sm:items-center">
-          <span className="font-mono">{f.field}</span>
-          <span>Admin{f.revision != null ? ` (r${f.revision})` : ''}: <span className="font-mono">{showValue(f.admin_value)}</span></span>
-          <span>Dataset: <span className="font-mono">{showValue(f.incoming_value)}</span></span>
-          <select
-            aria-label={`Decision for ${slug} ${f.field}`}
-            value={plan.nodes[slug]?.field_conflicts?.[f.field] ?? ''}
-            onChange={(e) => setField(slug, f.field, e.target.value)}
-            className="rounded border border-border bg-background p-1"
-          >
-            <option value="">Choose…</option>
-            <option value="keep_admin">Keep the admin value</option>
-            <option value="accept_incoming">Use the dataset value</option>
-          </select>
-        </div>
-      ))}
+    <div className="space-y-1 rounded border border-border p-2" aria-label="Admin-edited fields">
+      <p className="font-semibold">Admin-edited fields this dataset would change ({conflicts.length})</p>
+      <p className="text-text-muted">An admin edited these by hand. Keep the admin value, or take the dataset&apos;s. A decision only applies to the values shown here.</p>
+      {conflicts.map((c) => {
+        const d = plan.nodes[c.slug]?.field_conflicts?.[c.field];
+        const current = d && d.admin_hash === c.admin_hash && d.incoming_hash === c.incoming_hash ? d.choice : '';
+        return (
+          <div key={`${c.slug}:${c.field}`} className="grid gap-1 rounded border border-border p-1 sm:grid-cols-[10rem_1fr_1fr_auto] sm:items-center">
+            <span className="font-mono">{c.slug} · {c.field}</span>
+            <span>Admin{c.revision != null ? ` (r${c.revision})` : ''}: <span className="font-mono">{showValue(c.admin_value)}</span></span>
+            <span>Dataset: <span className="font-mono">{showValue(c.incoming_value)}</span></span>
+            <span className="flex flex-col gap-0.5">
+              <select
+                aria-label={`Decision for ${c.slug} ${c.field}`}
+                value={current}
+                onChange={(e) => setField(c, e.target.value)}
+                className="rounded border border-border bg-background p-1"
+              >
+                <option value="">Choose…</option>
+                <option value="keep_admin">Keep the admin value</option>
+                <option value="accept_incoming">Use the dataset value</option>
+              </select>
+              {!current && c.decision_stale && <span className="text-amber-700" role="status">The values changed since you chose; decide again.</span>}
+            </span>
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -228,13 +270,13 @@ function PlanPanelFor({ datasetId, onChanged }: { datasetId: string; onChanged: 
 
   const setNode = (slug: string, patch: Record<string, unknown>) =>
     setPlan((p) => ({ ...p, nodes: { ...p.nodes, [slug]: { ...p.nodes[slug], ...patch } } }));
-  const setField = (slug: string, field: string, choice: string) =>
+  const setField = (c: FieldConflictView, choice: string) =>
     setPlan((p) => {
-      const cur = { ...(p.nodes[slug]?.field_conflicts ?? {}) } as Record<string, 'keep_admin' | 'accept_incoming'>;
-      if (choice) cur[field] = choice as 'keep_admin' | 'accept_incoming';
-      else delete cur[field];
-      const { field_conflicts: _old, ...rest } = p.nodes[slug] ?? {};
-      return { ...p, nodes: { ...p.nodes, [slug]: Object.keys(cur).length ? { ...rest, field_conflicts: cur } : rest } };
+      const cur = { ...(p.nodes[c.slug]?.field_conflicts ?? {}) };
+      if (choice) cur[c.field] = { choice: choice as FieldDecision['choice'], admin_hash: c.admin_hash, incoming_hash: c.incoming_hash };
+      else delete cur[c.field];
+      const { field_conflicts: _old, ...rest } = p.nodes[c.slug] ?? {};
+      return { ...p, nodes: { ...p.nodes, [c.slug]: Object.keys(cur).length ? { ...rest, field_conflicts: cur } : rest } };
     });
   /** The counted acknowledgement: remembers how many nodes the operator confirmed. */
   const setArchiveAck = (v: boolean, count: number) =>
@@ -306,7 +348,7 @@ function PlanPanelFor({ datasetId, onChanged }: { datasetId: string; onChanged: 
       {data.base?.base_status === 'stale_soft' && (
         <div className="rounded border border-amber-500/40 bg-amber-500/10 p-2 space-y-1">
           <p className="font-semibold">The graph changed since this draft&apos;s base</p>
-          <p>Merges or identifier edits happened after r{data.base.base_revision} (live is now r{data.base.graph_revision}). No other dataset was published, and the planner keeps those edits, but check the plan below.</p>
+          <p>Merges, identifier edits or admin field edits happened after r{data.base.base_revision} (live is now r{data.base.graph_revision}). No other dataset was published, and the planner keeps those edits, but check the plan below.</p>
           <label className="flex items-center gap-2">
             <input type="checkbox" checked={plan.ack.stale_base} onChange={(e) => setPlan((p) => ({ ...p, ack: { ...p.ack, stale_base: e.target.checked } }))} />
             I have reviewed the changes since r{data.base.base_revision} and want to publish anyway
@@ -317,6 +359,7 @@ function PlanPanelFor({ datasetId, onChanged }: { datasetId: string; onChanged: 
         <p className="text-text-muted">This draft was uploaded without a base revision, so it cannot be checked against later changes. The archive warning threshold is lowered for it.</p>
       )}
       <TombstoneDiffView t={data.apply_plan.tombstones} />
+      <FieldConflicts conflicts={data.apply_plan.field_conflicts ?? []} plan={plan} setField={setField} />
       {blockingItems.map((b, i) => (
         <div key={`${b.code}-${b.slug ?? i}`} className="rounded border border-red-500/40 bg-red-500/10 p-2 space-y-1">
           <p className="font-semibold">{b.code.replace(/_/g, ' ')}{b.slug ? <span className="font-mono"> · {b.slug}</span> : null}</p>
@@ -335,15 +378,18 @@ function PlanPanelFor({ datasetId, onChanged }: { datasetId: string; onChanged: 
           {b.code === 'slug_collision' && b.slug && plan.nodes[b.slug]?.slug_collision === 'new_work_rename' && (
             <input aria-label={`New slug for ${b.slug}`} value={plan.nodes[b.slug]?.rename_to ?? ''} onChange={(e) => setNode(b.slug!, { rename_to: e.target.value })} className="ml-2 rounded border border-border bg-background p-1 font-mono" placeholder="new-slug" />
           )}
-          {b.code === 'field_conflict' && b.slug && <FieldConflict item={b} plan={plan} setField={setField} />}
           {b.code === 'mass_archive' && (
-            <ArchiveConfirm item={b} checked={plan.ack.mass_archive} onChange={(v) => setArchiveAck(v, Number(b.archive_count ?? 0))} />
+            <ArchiveConfirm item={b} ack={plan.ack} onChange={(v) => setArchiveAck(v, Number(b.archive_count ?? 0))} />
           )}
-          {b.code === 'merge_unacknowledged' && b.slug && (
+          {b.code === 'merge_requires_ack' && b.slug && (
+            <div className="space-y-1">
+              <p>Merges <span className="font-mono">{String(b.loser_name ?? b.loser_uid ?? b.slug)}</span> into the surviving node.</p>
+              <MergeAdminFields fields={b.loser_admin_fields} />
             <label className="flex items-center gap-2">
               <input type="checkbox" checked={plan.ack.merges.includes(b.slug)} onChange={(e) => setPlan((p) => ({ ...p, ack: { ...p.ack, merges: e.target.checked ? [...p.ack.merges, b.slug!] : p.ack.merges.filter((x) => x !== b.slug) } }))} />
               I understand merging cannot be undone
             </label>
+            </div>
           )}
         </div>
       ))}
@@ -438,7 +484,17 @@ function NodeFieldEditor({ node, onSaved, onReload }: { node: NodeDetail; onSave
     setConflict(false);
     try {
       const fields: Record<string, unknown> = {};
-      for (const f of changed) fields[f.key] = f.kind === 'number' ? Number(vals[f.key]) : vals[f.key] === '' && f.kind !== 'select' ? null : vals[f.key];
+      for (const f of changed) {
+        if (f.kind === 'number') {
+          const raw = vals[f.key].trim();
+          const n = Number(raw);
+          if (raw === '' || !Number.isInteger(n) || n < 0) {
+            setMsg({ kind: 'error', text: `${f.label} must be a whole number (0 or more); it cannot be empty.` });
+            return;
+          }
+          fields[f.key] = n;
+        } else fields[f.key] = vals[f.key] === '' && f.kind !== 'select' ? null : vals[f.key];
+      }
       await adminApi.patch(`/recommendations/admin/nodes/${loaded.id}/fields`, { expected_version: loaded.edit_version ?? 0, fields });
       await onSaved();
     } catch (e) {
@@ -479,15 +535,35 @@ function NodeFieldEditor({ node, onSaved, onReload }: { node: NodeDetail; onSave
 }
 
 function NodeDetailPane({ id, onClose }: { id: string; onClose: () => void }) {
-  const { data, mutate } = useSWR<NodeDetail>(`/recommendations/admin/nodes/${id}`, fetcher);
+  const { data, mutate, isValidating } = useSWR<NodeDetail>(`/recommendations/admin/nodes/${id}`, fetcher);
+  // The editor snapshots the node (and its edit_version) when it mounts, so it must only mount from a FRESH response: a cached
+  // copy from an earlier visit could carry an old edit_version and old values. Same rule as PlanPanel.
+  const [fresh, setFresh] = useState(false);
+  useEffect(() => {
+    if (data && !isValidating) setFresh(true);
+  }, [data, isValidating]);
   const { data: flags } = useSWR<{ graph_source: 'dataset' | 'tables' }>('/recommendations/admin/flags', fetcher);
   const [editorKey, setEditorKey] = useState(0);
   const [kind, setKind] = useState('isbn13');
   const [value, setValue] = useState('');
   const [loser, setLoser] = useState('');
   const [ack, setAck] = useState(false);
+  const [mergeDropped, setMergeDropped] = useState<{ field: string; loser_value: unknown; survivor_value: unknown }[] | null>(null);
   const [msg, setMsg] = useState<Msg>(null);
   const [busy, setBusy] = useState(false);
+  const doMerge = (acknowledgeAdminFields: boolean) =>
+    act(async () => {
+      try {
+        await adminApi.post(`/recommendations/admin/nodes/${id}/merge`, { loser_id: loser.trim(), acknowledge: true, ...(acknowledgeAdminFields ? { acknowledge_admin_fields: true } : {}) });
+      } catch (e) {
+        const r = (e as { response?: { data?: { code?: string; dropped?: { field: string; loser_value: unknown; survivor_value: unknown }[] } } })?.response?.data;
+        if (r?.code === 'merge_admin_fields_conflict') setMergeDropped(r.dropped ?? []);
+        throw e;
+      }
+      setMergeDropped(null);
+      setLoser('');
+      setAck(false);
+    }, 'Merged.');
 
   const act = async (fn: () => Promise<unknown>, ok: string) => {
     setBusy(true);
@@ -530,7 +606,8 @@ function NodeDetailPane({ id, onClose }: { id: string; onClose: () => void }) {
           <button type="button" className={secondary} disabled={busy || !value.trim()} onClick={() => act(async () => { await adminApi.put(`/recommendations/admin/nodes/${id}/identifiers`, { kind, value }); setValue(''); }, 'Identifier added.')}>Add</button>
         </div>
       </div>
-      {data.status === 'active' && flags?.graph_source === 'tables' && (
+      {data.status === 'active' && flags?.graph_source === 'tables' && !fresh && <p className="border-t border-border pt-2 text-xs text-text-muted">Loading the latest values…</p>}
+      {data.status === 'active' && flags?.graph_source === 'tables' && fresh && (
         <NodeFieldEditor
           key={`${data.id}:${editorKey}`}
           node={data}
@@ -546,9 +623,18 @@ function NodeDetailPane({ id, onClose }: { id: string; onClose: () => void }) {
         <div className="space-y-1 border-t border-border pt-2">
           <p className="font-semibold">Merge a duplicate into this node</p>
           <p className="text-xs text-red-600">Merging cannot be undone in this version. Readers&apos; saved items on the merged node move to this one.</p>
-          <input aria-label="Duplicate node id" value={loser} onChange={(e) => setLoser(e.target.value)} placeholder="Node id of the duplicate" className="w-full rounded border border-border bg-background p-1 font-mono text-xs" />
+          <input aria-label="Duplicate node id" value={loser} onChange={(e) => { setLoser(e.target.value); setMergeDropped(null); }} placeholder="Node id of the duplicate" className="w-full rounded border border-border bg-background p-1 font-mono text-xs" />
           <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={ack} onChange={(e) => setAck(e.target.checked)} /> I understand this cannot be undone</label>
-          <button type="button" className={secondary} disabled={busy || !ack || !loser.trim()} onClick={() => act(async () => { await adminApi.post(`/recommendations/admin/nodes/${id}/merge`, { loser_id: loser.trim(), acknowledge: true }); setLoser(''); setAck(false); }, 'Merged.')}>Merge</button>
+          <button type="button" className={secondary} disabled={busy || !ack || !loser.trim()} onClick={() => doMerge(false)}>Merge</button>
+          {mergeDropped && (
+            <div role="alert" className="space-y-1 rounded border border-red-500/40 bg-red-500/10 p-2 text-xs">
+              <p className="font-semibold">Admin-edited fields would be lost</p>
+              <ul className="list-disc pl-5">
+                {mergeDropped.map((d) => <li key={d.field}><span className="font-mono">{d.field}</span>: the duplicate&apos;s <span className="font-mono">{showValue(d.loser_value)}</span> is dropped; this node keeps <span className="font-mono">{showValue(d.survivor_value)}</span>.</li>)}
+              </ul>
+              <button type="button" className={secondary} disabled={busy} onClick={() => doMerge(true)}>Merge anyway</button>
+            </div>
+          )}
         </div>
       )}
       <Message m={msg} />
@@ -584,7 +670,7 @@ export function Nodes() {
           </tbody>
         </table>
       </div>
-      {open && <NodeDetailPane id={open} onClose={() => setOpen(null)} />}
+      {open && <NodeDetailPane key={open} id={open} onClose={() => setOpen(null)} />}
     </div>
   );
 }

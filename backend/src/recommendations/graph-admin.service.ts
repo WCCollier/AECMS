@@ -9,7 +9,7 @@ import { READING_LIST_KEY, ReadingListMode } from './reading-list/reading-list.c
 import { Tx, bumpRevision, countReaders, loadState, lockGraph, nextPublishWave, readGraphState } from './identity/db-state';
 import { EDITABLE_NODE_FIELDS, ImportPlanSchema, readStoredPlan } from './identity/import-plan';
 import type { FieldProvenance } from './identity/types';
-import { MergeInvalidError, mergeNodes } from './identity/merge';
+import { MergeAdminFieldsError, MergeInvalidError, mergeNodes } from './identity/merge';
 import { STRONG_IDENTIFIER_KINDS, normalizeIdentifier } from './identity/normalize';
 import { ApplyPlan, changeCount, planApply } from './identity/plan-apply';
 import { baseStatusOf } from './recommendations.service';
@@ -288,7 +288,7 @@ export class GraphAdminService {
     const over = this.overLimit(dataset);
     if (!apply) {
       const state = await loadState(this.prisma);
-      const plan = planApply({ dataset: { ...dataset, wave: d.wave }, importPlan: d.import_plan as any, state, mode: 'strict' });
+      const plan = planApply({ dataset: { ...dataset, wave: d.wave }, importPlan: d.import_plan as any, state, mode: 'strict', keepAdminFields: true });
       return {
         dry_run: true,
         dataset_id: d.id,
@@ -365,7 +365,7 @@ export class GraphAdminService {
     const a = analyzeReachability(assembledPublic, null);
     const b = analyzeReachability(storedPublic, null);
     const reachability_equal = sameSet(a.unreachable_node_ids, b.unreachable_node_ids) && sameSet(assembledPublic.seeds, storedPublic.seeds);
-    const plan = planApply({ dataset: { ...dataset, wave: d.wave }, importPlan: d.import_plan as any, state, mode: 'strict' });
+    const plan = planApply({ dataset: { ...dataset, wave: d.wave }, importPlan: d.import_plan as any, state, mode: 'strict', keepAdminFields: true });
     const nodeSlugs = new Set(state.nodes.map((n) => n.slug));
     const slug_namespace_ok = state.aliases.every((al) => !nodeSlugs.has(al.slug));
     const active_public_id_unique = new Set(activeEdges.map((e) => e.public_id)).size === activeEdges.length;
@@ -446,7 +446,7 @@ export class GraphAdminService {
    * `base_revision`, the published dataset, and the merge / archive tombstones so a consumer can see WHY nodes vanished.
    * `wave` here is advisory only (the server assigns the real one at publish).
    */
-  async exportGraph() {
+  async exportGraph(opts: { redactUserIds?: boolean } = {}) {
     const d = await this.published();
     const state = await loadState(this.prisma);
     const gstate = await readGraphState(this.prisma);
@@ -463,7 +463,9 @@ export class GraphAdminService {
     // Additive: per-field provenance (`field_provenance`, outside the dataset schema, which strips it on re-upload) so the
     // snapshot builder can see which fields an admin edited by hand and keep them.
     const nodes = payload.nodes.map((n: any) => {
-      const prov = byId.get(n.uid)?.field_provenance;
+      const rawProv = byId.get(n.uid)?.field_provenance as Record<string, FieldProvenance> | undefined;
+      // The agent-facing export drops internal user ids (`by`); source, time and revision stay.
+      const prov = rawProv && opts.redactUserIds ? Object.fromEntries(Object.entries(rawProv).map(([f, p]) => [f, (({ by: _by, ...rest }) => rest)(p)])) : rawProv;
       return {
         ...n,
         ...(idents.get(n.uid)?.length ? { identifiers: idents.get(n.uid) } : {}),
@@ -679,7 +681,7 @@ export class GraphAdminService {
     return { changed: result.changed.map((c) => c.field), graph_revision: result.revision, node: await this.getNode(nodeId) };
   }
 
-  async merge(survivorId: string, body: { loser_id: string; acknowledge?: boolean }, userId: string) {
+  async merge(survivorId: string, body: { loser_id: string; acknowledge?: boolean; acknowledge_admin_fields?: boolean }, userId: string) {
     if (body.acknowledge !== true) throw apiError(400, 'acknowledge_required', 'Merging cannot be undone in this version. Set acknowledge: true to confirm.');
     await this.getNode(survivorId);
     await this.getNode(body.loser_id);
@@ -689,12 +691,15 @@ export class GraphAdminService {
     try {
       result = await this.engine.runInTx(async (tx) => {
         await lockGraph(tx);
-        const r = await mergeNodes(tx, survivorId, body.loser_id, this.engine.nodeHooks);
+        const r = await mergeNodes(tx, survivorId, body.loser_id, this.engine.nodeHooks, undefined, { acknowledgeDroppedAdminFields: body.acknowledge_admin_fields === true });
         revision = await bumpRevision(tx);
         await this.refreshReadModels(tx);
         return r;
       });
     } catch (err) {
+      if (err instanceof MergeAdminFieldsError) {
+        throw apiError(409, 'merge_admin_fields_conflict', `${err.message} Set acknowledge_admin_fields: true to merge anyway.`, { dropped: err.dropped });
+      }
       if (err instanceof MergeInvalidError) throw apiError(409, 'merge_invalid', err.message);
       throw err;
     }
@@ -709,6 +714,8 @@ export class GraphAdminService {
         repointed_edge_ids: result.repointed_edge_ids,
         retired_edge_ids: result.retired_edge_ids,
         flattened_child_ids: result.flattened_child_ids,
+        admin_fields_transferred: result.admin_fields_transferred,
+        admin_fields_dropped: result.admin_fields_dropped.map((d) => ({ field: d.field, loser_value: truncateValue(d.loser_value), survivor_value: truncateValue(d.survivor_value) })),
         graph_revision: revision,
       },
     });

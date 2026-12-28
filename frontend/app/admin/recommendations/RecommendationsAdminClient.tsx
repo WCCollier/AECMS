@@ -128,7 +128,7 @@ function Datasets() {
   const { data, mutate } = useSWR<DatasetRow[]>('/recommendations/admin/datasets', fetcher);
   const [json, setJson] = useState('');
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
+  const [message, setMessage] = useState<{ kind: 'ok' | 'error'; text: string; warnings?: string[] } | null>(null);
   const [planFor, setPlanFor] = useState<string | null>(null);
   const [showSuperseded, setShowSuperseded] = useState(false);
   const openDrafts = (data ?? []).filter((d) => d.status === 'draft');
@@ -180,10 +180,10 @@ function Datasets() {
     setBusy(true);
     setMessage(null);
     try {
-      const res = await adminApi.post<{ id: string; deduplicated?: boolean; label?: string }>(`/recommendations/admin/datasets/${d.id}/restore`);
+      const res = await adminApi.post<{ id: string; deduplicated?: boolean; label?: string; warnings?: string[] }>(`/recommendations/admin/datasets/${d.id}/restore`);
       await mutate();
       setPlanFor(res.data.id);
-      setMessage({ kind: 'ok', text: res.data.deduplicated ? 'A restore draft for this dataset already exists; opened its plan.' : 'Restore draft created. Review its plan below before publishing.' });
+      setMessage({ kind: 'ok', text: res.data.deduplicated ? 'A restore draft for this dataset already exists; opened its plan.' : 'Restore draft created. Review its plan below before publishing.', warnings: res.data.warnings ?? [] });
     } catch (e) {
       setMessage({ kind: 'error', text: getErrorMessage(e) });
     } finally {
@@ -201,6 +201,11 @@ function Datasets() {
         <p role={message.kind === 'error' ? 'alert' : 'status'} className={`text-sm ${message.kind === 'error' ? 'text-red-500' : 'text-green-600'}`}>
           {message.text}
         </p>
+      )}
+      {message?.warnings && message.warnings.length > 0 && (
+        <ul role="status" aria-label="Restore warnings" className="list-disc space-y-0.5 pl-5 text-xs text-amber-700">
+          {message.warnings.map((w, i) => <li key={i}>{w}</li>)}
+        </ul>
       )}
       {openDrafts.length > 1 && (
         <div role="alert" className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-700">

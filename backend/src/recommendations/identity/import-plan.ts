@@ -8,6 +8,15 @@ export const EDITABLE_NODE_FIELDS = ['url', 'public_note', 'tone', 'cautions', '
 export type EditableNodeField = (typeof EDITABLE_NODE_FIELDS)[number];
 const editableField = z.enum(EDITABLE_NODE_FIELDS);
 
+export const FieldConflictDecisionSchema = z
+  .object({
+    choice: z.enum(['keep_admin', 'accept_incoming']),
+    admin_hash: z.string().regex(/^[0-9a-f]{64}$/),
+    incoming_hash: z.string().regex(/^[0-9a-f]{64}$/),
+  })
+  .strict();
+export type FieldConflictDecision = z.infer<typeof FieldConflictDecisionSchema>;
+
 export const ImportPlanNodeSchema = z
   .object({
     action: z.enum(['bind', 'new', 'merge', 'reclaim']).optional(),
@@ -17,8 +26,13 @@ export const ImportPlanNodeSchema = z
     rename_to: z.string().max(120).regex(/^[a-z0-9-]+$/).optional(),
     /** Strong identifiers (`kind:value`) the operator chose to drop instead of resolving an identifier_conflict. */
     skip_identifiers: z.array(z.string().max(260)).max(20).optional(),
-    /** Per admin-edited field: keep the admin's value, or take the dataset's. Unanswered = a blocking `field_conflict`. */
-    field_conflicts: z.partialRecord(editableField, z.enum(['keep_admin', 'accept_incoming'])).optional(),
+    /**
+     * Per admin-edited field: keep the admin's value, or take the dataset's. Unanswered = a blocking `field_conflict`.
+     * A decision is bound to the exact values the operator reviewed (`admin_hash` / `incoming_hash` echo the hashes the
+     * conflict item showed): if the admin value or the incoming value differs when the plan is built or applied, the
+     * decision no longer applies and the conflict reopens.
+     */
+    field_conflicts: z.partialRecord(editableField, FieldConflictDecisionSchema).optional(),
   })
   .strict()
   .superRefine((d, ctx) => {

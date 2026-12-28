@@ -476,12 +476,94 @@ suite('graph on a real Postgres', () => {
       expect(d.apply_plan.blocking_items.map((b: any) => b.code)).toContain('field_conflict');
       expect(codeOf(await rejectsWith(h.service.publish(d.id, 'u')))).toBe('plan_blocked');
       expect((await nodeRow('book-c')).public_note).toBe('admin words');
-      await h.admin.resolve(d.id, { import_plan: { nodes: { 'book-c': { field_conflicts: { public_note: 'accept_incoming' } } } } }, 'u');
+      await h.admin.resolve(d.id, { import_plan: { nodes: decide(d.apply_plan, 'book-c', 'public_note', 'accept_incoming') } }, 'u');
       await h.service.publish(d.id, 'u');
       const n = await nodeRow('book-c');
       expect(n.public_note).toBe('dataset words');
       expect((n.field_provenance as any).public_note).toMatchObject({ source: 'dataset', wave: 2 });
       expect(((await h.admin.verify()) as any).ok).toBe(true);
+    });
+
+    /** A decision bound to the values the plan showed. */
+    const decide = (plan: any, slug: string, field: string, choice: string) => {
+      const c = plan.field_conflicts.find((x: any) => x.slug === slug && x.field === field);
+      return { [slug]: { field_conflicts: { [field]: { choice, admin_hash: c.admin_hash, incoming_hash: c.incoming_hash } } } };
+    };
+    const noteSnap = (wave: number, note: string) => ds({ wave, seeds: ['rev-z', 'rev-a'], nodes: base().nodes.map((n: any) => (n.id === 'book-c' ? { ...n, public_note: note } : n)), edges: base().edges, shortlist: base().shortlist });
+
+    it('review fix: an accept_incoming decision does not survive a later admin edit, and reapply / backfill keep that edit (real rows)', async () => {
+      const h = boot('tables');
+      await addPublished(h, base());
+      await h.admin.backfill(true, 'u');
+      let n = await nodeRow('book-c');
+      await h.admin.editNodeFields(n.id, { expected_version: n.edit_version, fields: { public_note: 'admin v1' } }, 'a');
+      const d: any = await h.service.createDraft(noteSnap(2, 'dataset words'), 'u', { base_revision: (await stateRow()).revision });
+      await h.admin.resolve(d.id, { import_plan: { nodes: decide(d.apply_plan, 'book-c', 'public_note', 'accept_incoming') } }, 'u');
+      // an admin edits the same field after the decision was saved: publish must not overwrite it
+      n = await nodeRow('book-c');
+      await h.admin.editNodeFields(n.id, { expected_version: n.edit_version, fields: { public_note: 'admin v2' } }, 'a');
+      expect(codeOf(await rejectsWith(h.service.publish(d.id, 'u')))).toBe('stale_base_ack_required');
+      // acknowledging the generic stale base with the OLD decision still does not let it overwrite the newer admin value
+      const stored = (await h.admin.plan(d.id)).import_plan;
+      await h.admin.resolve(d.id, { import_plan: { nodes: stored.nodes, ack: { ...stored.ack, stale_base: true } } }, 'u');
+      expect(codeOf(await rejectsWith(h.service.publish(d.id, 'u')))).toBe('plan_blocked');
+      expect((await nodeRow('book-c')).public_note).toBe('admin v2');
+      // decide again for the new values, publish
+      const again: any = await h.admin.plan(d.id);
+      await h.admin.resolve(d.id, { import_plan: { nodes: decide(again.apply_plan, 'book-c', 'public_note', 'accept_incoming'), ack: { stale_base: true } } }, 'u');
+      await h.service.publish(d.id, 'u');
+      expect((await nodeRow('book-c')).public_note).toBe('dataset words');
+      // a LATER admin edit survives reapply and backfill
+      n = await nodeRow('book-c');
+      await h.admin.editNodeFields(n.id, { expected_version: n.edit_version, fields: { public_note: 'admin later' } }, 'a');
+      await h.admin.reapply(d.id, 'u');
+      expect((await nodeRow('book-c')).public_note).toBe('admin later');
+      await h.admin.backfill(true, 'u');
+      const after = await nodeRow('book-c');
+      expect(after.public_note).toBe('admin later');
+      expect((after.field_provenance as any).public_note.source).toBe('admin');
+      expect(((await h.admin.verify()) as any).ok).toBe(true);
+    });
+
+    it('review fix: merging transfers the loser\'s admin edits (JSONB provenance), and a conflicting survivor edit needs acknowledgement', async () => {
+      const h = boot('tables');
+      await addPublished(h, ds({ wave: 1, seeds: ['rev-z', 'rev-a'], nodes: [...base().nodes, node('book-dup', 'book', { name: 'Book Dup', author: 'Other Author' })], edges: [...base().edges, edge('e-dup', 'rev-a', 'book-dup')], shortlist: base().shortlist }));
+      await h.admin.backfill(true, 'u');
+      const c = await nodeRow('book-c');
+      const dup = await nodeRow('book-dup');
+      await h.admin.editNodeFields(dup.id, { expected_version: dup.edit_version, fields: { public_note: 'loser note', tone: 'wry', hop: 4 } }, 'a');
+      await h.admin.editNodeFields(c.id, { expected_version: c.edit_version, fields: { hop: 2 } }, 'a');
+      const err: any = await rejectsWith(h.admin.merge(c.id, { loser_id: dup.id, acknowledge: true }, 'u'));
+      expect(codeOf(err)).toBe('merge_admin_fields_conflict');
+      expect((await nodeRow('book-dup')).status).toBe('active');
+      const res: any = await h.admin.merge(c.id, { loser_id: dup.id, acknowledge: true, acknowledge_admin_fields: true }, 'u');
+      expect(res.admin_fields_transferred.sort()).toEqual(['public_note', 'tone']);
+      expect(res.admin_fields_dropped).toEqual([{ field: 'hop', loser_value: 4, survivor_value: 2 }]);
+      const n = await nodeRow('book-c');
+      expect(n).toMatchObject({ public_note: 'loser note', hop: 2 });
+      expect((n.metadata as any).tone).toBe('wry');
+      expect((n.field_provenance as any).public_note.source).toBe('admin');
+      expect(((await h.admin.verify()) as any).ok).toBe(true);
+    });
+
+    it('review fix: restoring a dataset that lists the merged loser BEFORE the survivor keeps the survivor\'s content (real rows)', async () => {
+      const h = boot('tables');
+      const survivor = node('book-c', 'book', { public_note: 'survivor note' });
+      const loser = node('book-dup', 'book', { name: 'Book Dup', author: 'Other Author', public_note: 'loser note' });
+      const others = base().nodes.filter((n: any) => n.id !== 'book-c');
+      const w1 = ds({ wave: 1, seeds: ['rev-z', 'rev-a'], nodes: [...others, loser, survivor], edges: [...base().edges, edge('e-dup', 'rev-a', 'book-dup')], shortlist: base().shortlist });
+      const first = await addPublished(h, w1);
+      await h.admin.backfill(true, 'u');
+      await h.admin.merge((await nodeRow('book-c')).id, { loser_id: (await nodeRow('book-dup')).id, acknowledge: true }, 'u');
+      const live2 = ds({ wave: 2, seeds: ['rev-z', 'rev-a'], nodes: [...others, node('book-c', 'book', { public_note: 'newer live note' })], edges: base().edges, shortlist: base().shortlist });
+      const d2: any = await h.service.createDraft(live2, 'u', { base_revision: (await stateRow()).revision });
+      await h.admin.resolve(d2.id, { import_plan: { ack: { mass_archive: true } } }, 'u');
+      await h.service.publish(d2.id, 'u');
+      const r: any = await h.service.restoreDataset(first.id, 'u');
+      await h.admin.resolve(r.id, { import_plan: { ack: { mass_archive: true } } }, 'u');
+      await h.service.publish(r.id, 'u');
+      expect((await nodeRow('book-c')).public_note).toBe('survivor note');
+      expect(await prisma.recommendationNode.count({ where: { status: 'merged' } })).toBe(1);
     });
 
     it('legacy dataset mode refuses node edits and writes nothing', async () => {

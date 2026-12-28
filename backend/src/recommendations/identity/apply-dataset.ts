@@ -24,6 +24,8 @@ export interface ApplyOptions {
   wave?: number;
   /** The draft's base status; a stale or unknown base lowers the mass-archive threshold (and makes a large archive need a counted ack). */
   baseStatus?: BaseStatusLike | null;
+  /** Re-running a published dataset (reapply / backfill): admin-edited fields are kept, never overwritten. */
+  keepAdminFields?: boolean;
 }
 
 export interface ApplyResult {
@@ -52,7 +54,7 @@ export async function applyDataset(tx: Tx, input: Dataset, opts: ApplyOptions): 
   await lockGraph(tx);
   const state = await loadState(tx);
   const readers = await countReaders(hooks, state.nodes.map((n) => n.id));
-  const plan = planApply({ dataset, importPlan: opts.importPlan, state, mode: opts.mode, readers, baseStatus: opts.baseStatus });
+  const plan = planApply({ dataset, importPlan: opts.importPlan, state, mode: opts.mode, readers, baseStatus: opts.baseStatus, keepAdminFields: opts.keepAdminFields });
   if (plan.error) throw new ApplyFailedError(plan.error);
   if (opts.mode === 'strict' && plan.blocking) throw new PlanBlockedError(plan);
   const wave = dataset.wave;
@@ -91,7 +93,7 @@ export async function applyDataset(tx: Tx, input: Dataset, opts: ApplyOptions): 
 
   // 4. merges (they re-take the lock, a no-op inside this transaction)
   const merged: MergeResult[] = [];
-  for (const m of plan.merges) merged.push(await mergeNodes(tx, m.survivor_id, m.loser_id, hooks, wave));
+  for (const m of plan.merges) merged.push(await mergeNodes(tx, m.survivor_id, m.loser_id, hooks, wave, { acknowledgeDroppedAdminFields: true }));
 
   // 5. archive nodes absent from the dataset (never delete)
   for (const part of chunks(plan.archives)) {
