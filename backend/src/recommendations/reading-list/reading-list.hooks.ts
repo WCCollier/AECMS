@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
 import type { Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { RecommendationNodeHook } from '../identity/types';
@@ -10,7 +11,16 @@ const BATCH = 500;
 /** The reading list's part in merges, reader counts and publishing (PRD 17, 9.1). */
 @Injectable()
 export class ReadingListNodeHook implements RecommendationNodeHook {
-  constructor(private prisma: PrismaService, private list: ReadingListService) {}
+  /**
+   * ReadingListService is resolved lazily, not injected. It depends on RecommendationsService, which depends on
+   * GraphEngine, which depends on the RECOMMENDATION_NODE_HOOKS factory that builds this hook; injecting it
+   * would close that loop and Nest's module init would never finish (no error, the app just never listens).
+   */
+  constructor(private prisma: PrismaService, private moduleRef: ModuleRef) {}
+
+  private get list(): ReadingListService {
+    return this.moduleRef.get(ReadingListService, { strict: false });
+  }
 
   /** Distinct users with a matched item per node (unique(user_id, node_id) makes rows equal users). */
   async countReaders(nodeIds: string[]): Promise<Map<string, number>> {

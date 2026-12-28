@@ -73,7 +73,7 @@ suite('reading list on a real Postgres', () => {
     appPool = new Pool({ connectionString: url });
     prisma = new PrismaClient({ adapter: new PrismaPg(appPool) });
     svc = new ReadingListService(prisma as any, audit, recs);
-    hook = new ReadingListNodeHook(prisma as any, svc);
+    hook = new ReadingListNodeHook(prisma as any, { get: () => svc } as any);
     await pool.query("INSERT INTO roles (name, label) VALUES ('member', 'Member') ON CONFLICT DO NOTHING");
   });
   afterAll(async () => {
