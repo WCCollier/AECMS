@@ -50,6 +50,23 @@ export function assertPublishable(status: string): void {
   throw apiError(409, code, message);
 }
 
+/** Restore lineage of a dataset row, for the publish audit event and response. Empty for an ordinary draft. */
+export function lineageOf(row: { restores_dataset_id?: string | null; restores_revision?: number | null }): { restores_dataset_id?: string; restores_revision?: number | null } {
+  return row.restores_dataset_id ? { restores_dataset_id: row.restores_dataset_id, restores_revision: row.restores_revision ?? null } : {};
+}
+
+/** Only an ARCHIVED dataset can be restored: drafts, superseded drafts and the live dataset are rejected with a clear 409. */
+export function assertRestorable(status: string): void {
+  if (status === 'archived') return;
+  const why: Record<string, [string, string]> = {
+    published: ['restore_published', 'This is the live dataset; there is nothing to restore.'],
+    draft: ['restore_draft', 'A draft is not history. Publish it, or delete it and upload again.'],
+    superseded: ['restore_superseded', 'A superseded draft was replaced by a newer one and is not a published version; restore applies to archived (previously published) datasets only.'],
+  };
+  const [code, message] = why[status] ?? ['restore_invalid_status', `Only an archived dataset can be restored (this dataset is ${status})`];
+  throw apiError(409, code, message);
+}
+
 const trimOrNull = (v: unknown, max: number, field: string): string | null => {
   if (v === undefined || v === null) return null;
   if (typeof v !== 'string') throw new BadRequestException(`${field} must be a string`);
@@ -278,7 +295,9 @@ export class RecommendationsService {
     // another identical upload (a separate key from the graph lock, so a long publish never stalls uploads).
     const out = await this.prisma.$transaction(async (tx: any) => {
       await lockDraftCreation(tx);
-      const twin = await tx.recommendationDataset.findFirst({ where: { status: 'draft', content_hash }, orderBy: { created_at: 'asc' } });
+      // A restore draft is never a dedup target: it carries lineage and a base captured at restore time, and an ordinary
+      // upload must keep the base it declared (returning a restore draft would swap in a newer base and weaken the stale guard).
+      const twin = await tx.recommendationDataset.findFirst({ where: { status: 'draft', content_hash, restores_dataset_id: null }, orderBy: { created_at: 'asc' } });
       if (twin) {
         let carry: Awaited<ReturnType<RecommendationsService['carryDecisions']>> | null = null;
         if (supersedeTarget && supersedeTarget.id !== twin.id) {
@@ -343,7 +362,7 @@ export class RecommendationsService {
     let apply_plan: ReturnType<typeof publicPlan> | null = null;
     if (this.engine) {
       try {
-        apply_plan = publicPlan(await this.engine.previewPlan(row.payload as Dataset, row.import_plan ?? null));
+        apply_plan = publicPlan(await this.engine.previewPlan(row.payload as Dataset, row.import_plan ?? null, 'strict', undefined, baseStatusOf(row.base_revision ?? null, gstate)));
       } catch (err) {
         this.logger.warn(`apply_plan unavailable: ${err instanceof Error ? err.message : String(err)}`);
       }
@@ -414,6 +433,117 @@ export class RecommendationsService {
     return { plan: kept ? { version: 1, nodes, ack, saved_at: null, saved_by: null } : null, kept, dropped };
   }
 
+  /**
+   * Forward-only rollback (D7). Creates a NEW draft whose content is a copy of an ARCHIVED dataset's payload, with
+   * lineage (`restores_dataset_id`, `restores_revision` = the source's published_revision, null for legacy rows).
+   * The archived row is never modified or re-published. The draft goes through the normal plan / confirm / rehearse /
+   * publish pipeline, so when published it gets the next server-assigned wave and a new graph revision.
+   *
+   *  - Base: the CURRENT live graph revision (and published dataset), read under the graph lock together with the draft
+   *    lock, so the operator reviews a diff against today's graph and every stale-base / archive guard applies unchanged.
+   *  - Nothing historical is trusted: no import_plan (decisions, acknowledgements) and no rehearsal receipts are copied.
+   *  - Merges are irreversible: restoring never un-merges. A slug that was merged away since resolves to the survivor
+   *    (shown in the plan's `tombstones.merged_resolved`) and reader FKs are untouched. The response says so.
+   *  - Idempotent: one OPEN restore draft per source. A repeated or concurrent request (serialised by the draft-creation
+   *    lock) returns the existing draft with `deduplicated: true`; if its base went stale since, the response says so
+   *    (delete it and restore again to rebase). This lookup keys on the lineage, NOT on the content hash, so Phase A's
+   *    content dedup can neither swallow a restore nor hand back an unrelated ordinary draft (createDraft also never
+   *    dedups into a restore draft).
+   *  - If a later upload supersedes the restore draft (`supersedes_draft_id`), the restore draft becomes `superseded`
+   *    and keeps its lineage as history; the successor is an ordinary draft (its content is the uploader's) linked via
+   *    `supersedes_id`. A new restore request then creates a fresh restore draft.
+   */
+  async restoreDataset(id: string, userId?: string) {
+    const src = await this.prisma.recommendationDataset.findUnique({ where: { id } });
+    if (!src) throw new NotFoundException('Dataset not found');
+    assertRestorable(src.status);
+    const parsed = parseDataset(src.payload);
+    if (!parsed.ok) {
+      throw apiError(422, 'restore_payload_invalid', 'The archived dataset no longer validates against the current schema, so it cannot be restored as is.', { errors: parsed.errors });
+    }
+    const data = parsed.data;
+    const stats = computeStats(data);
+    const content_hash = datasetContentHash(data);
+    const srcLabel = (src as any).label ?? `wave ${src.wave}`;
+    const run = <T>(fn: (tx: any) => Promise<T>): Promise<T> => (this.engine ? this.engine.runInTx(fn as any) : (this.prisma.$transaction(fn as any) as Promise<T>));
+
+    const out = await run(async (tx: any) => {
+      await lockDraftCreation(tx);
+      if (this.engine) await lockGraph(tx);
+      const fresh = await tx.recommendationDataset.findUnique({ where: { id } });
+      if (!fresh) throw new NotFoundException('Dataset not found');
+      assertRestorable(fresh.status);
+      const existing = await tx.recommendationDataset.findFirst({ where: { restores_dataset_id: id, status: 'draft' }, orderBy: { created_at: 'asc' } });
+      if (existing) return { row: existing, deduplicated: true };
+      const live = await tx.recommendationDataset.findFirst({ where: { status: 'published' }, orderBy: { published_at: 'desc' } });
+      const gs = this.engine ? await readGraphState(tx) : null;
+      const row = await tx.recommendationDataset.create({
+        data: {
+          wave: data.wave,
+          generated_at: new Date(data.generated_at),
+          status: 'draft',
+          payload: data as any,
+          stats: stats as any,
+          created_by: userId ?? null,
+          label: `restore of ${srcLabel}`.slice(0, 120),
+          content_hash,
+          base_revision: gs ? gs.revision : null,
+          base_dataset_id: live?.id ?? null,
+          summary: `Restores ${srcLabel} (${src.id.slice(0, 8)}${(src as any).published_revision != null ? `, published at r${(src as any).published_revision}` : ''}) as a new draft.`,
+          restores_dataset_id: src.id,
+          restores_revision: (src as any).published_revision ?? null,
+        },
+      });
+      return { row, deduplicated: false };
+    });
+
+    const row: any = out.row;
+    if (!out.deduplicated) {
+      await this.audit.log({
+        event_type: 'recommendations.dataset_restored',
+        user_id: userId,
+        resource_type: 'recommendation_dataset',
+        resource_id: row.id,
+        metadata: { restores_dataset_id: src.id, restores_revision: (src as any).published_revision ?? null, source_label: srcLabel, source_wave: src.wave, base_revision: row.base_revision, content_hash },
+      });
+    }
+    const gstate = this.engine ? await readGraphState(this.prisma) : { revision: 0, last_publish_revision: 0, last_dataset_id: null };
+    const base_status = this.engine ? baseStatusOf(row.base_revision ?? null, gstate) : ('unknown' as BaseStatus);
+    let apply_plan: ReturnType<typeof publicPlan> | null = null;
+    if (this.engine) {
+      try {
+        apply_plan = publicPlan(await this.engine.previewPlan(row.payload as Dataset, row.import_plan ?? null, 'strict', undefined, base_status));
+      } catch (err) {
+        this.logger.warn(`apply_plan unavailable: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    const published = await this.findPublished();
+    const publishedHash = published ? (published as any).content_hash ?? datasetContentHash(published.payload as any) : null;
+    const resolved = apply_plan?.tombstones?.totals?.merged_resolved ?? 0;
+    return {
+      id: row.id,
+      wave: row.wave,
+      label: row.label,
+      status: 'draft' as const,
+      deduplicated: out.deduplicated,
+      restores_dataset_id: src.id,
+      restores_revision: (src as any).published_revision ?? null,
+      restored_from: { id: src.id, label: srcLabel, wave: src.wave, published_revision: (src as any).published_revision ?? null },
+      base_revision: row.base_revision ?? null,
+      base_status,
+      graph_revision: gstate.revision,
+      already_live: !!publishedHash && publishedHash === (row.content_hash ?? content_hash),
+      content_hash: row.content_hash ?? content_hash,
+      warnings: [
+        'Merges cannot be undone by a restore: nodes merged since this version stay merged, and readers keep their saved items.',
+        ...(resolved > 0 ? [`${resolved} node${resolved === 1 ? '' : 's'} in this version were merged since and resolve to the surviving node (see the plan).`] : []),
+        ...(out.deduplicated ? ['A restore draft for this dataset already exists; it was returned instead of creating another.'] : []),
+        ...(out.deduplicated && base_status !== 'current' ? [`That draft's base is ${base_status}: delete it and restore again to rebase on the live graph.`] : []),
+      ],
+      apply_plan,
+    };
+  }
+
   async listDatasets() {
     const rows = await this.prisma.recommendationDataset.findMany({
       orderBy: { created_at: 'desc' },
@@ -447,7 +577,7 @@ export class RecommendationsService {
       if (state && r.status === 'draft') {
         try {
           const dataset = wave ? { ...(r.payload as unknown as Dataset), wave } : (r.payload as unknown as Dataset);
-          const plan = planApply({ dataset, importPlan: (r as any).import_plan, state, mode: 'strict' });
+          const plan = planApply({ dataset, importPlan: (r as any).import_plan, state, mode: 'strict', baseStatus: gstate ? baseStatusOf((r as any).base_revision ?? null, gstate) : null });
           plan_summary = plan.summary;
           plan_blocking = plan.blocking;
         } catch {
@@ -472,6 +602,8 @@ export class RecommendationsService {
         published_revision: x.published_revision ?? null,
         summary: x.summary ?? null,
         client_run_id: x.client_run_id ?? null,
+        restores_dataset_id: x.restores_dataset_id ?? null,
+        restores_revision: x.restores_revision ?? null,
         graph_revision: gstate?.revision ?? null,
         base_status: r.status === 'draft' && gstate ? baseStatusOf(x.base_revision ?? null, gstate) : null,
         diff_vs_published: diff,
@@ -572,18 +704,18 @@ export class RecommendationsService {
       user_id: userId,
       resource_type: 'recommendation_dataset',
       resource_id: id,
-      metadata: { wave, label: row.label ?? null, client_wave: row.wave, published_revision, base_revision: row.base_revision ?? null, base_status: guard.base_status, notes: guard.notes },
+      metadata: { wave, label: row.label ?? null, client_wave: row.wave, published_revision, base_revision: row.base_revision ?? null, base_status: guard.base_status, notes: guard.notes, ...lineageOf(row) },
     });
-    const out = { id, status: 'published', published_at: now, wave, published_revision, base_status: guard.base_status, notes: guard.notes };
+    const out = { id, status: 'published', published_at: now, wave, published_revision, base_status: guard.base_status, notes: guard.notes, ...lineageOf(row) };
     if (!this.engine) return out;
-    return { ...out, table_apply: await this.shadowApply({ ...fresh, wave }, userId) };
+    return { ...out, table_apply: await this.shadowApply({ ...fresh, wave }, userId, guard.base_status) };
   }
 
-  private async shadowApply(row: any, userId: string): Promise<'ok' | 'applied_with_defaults' | 'failed'> {
+  private async shadowApply(row: any, userId: string, baseStatus?: BaseStatus | null): Promise<'ok' | 'applied_with_defaults' | 'failed'> {
     const engine = this.engine!;
     try {
       // The publish flip already bumped the revision; the shadow apply must not bump it a second time.
-      const { report } = await engine.runInTx((tx) => engine.applyRow(tx, row, 'publish', 'shadow', { bump: false }));
+      const { report } = await engine.runInTx((tx) => engine.applyRow(tx, row, 'publish', 'shadow', { bump: false, baseStatus }));
       this.logger.log(`Shadow apply of wave ${row.wave}: ${JSON.stringify(report.counts)} defaults=${report.defaulted_decisions.length} in ${report.duration_ms}ms`);
       await this.audit.log({
         event_type: 'recommendations.graph_applied',
@@ -619,13 +751,13 @@ export class RecommendationsService {
       if (!fresh) throw new NotFoundException('Dataset not found');
       const guard = await this.guardPublish(tx, fresh);
       // The server owns the sequence: the stamped wave is the previous published wave + 1, whatever the client sent.
-      const applied = await engine.applyRow(tx, { ...(fresh as any), wave: guard.wave }, 'publish', 'strict');
+      const applied = await engine.applyRow(tx, { ...(fresh as any), wave: guard.wave }, 'publish', 'strict', { baseStatus: guard.base_status });
       await tx.recommendationDataset.updateMany({ where: { status: 'published' }, data: { status: 'archived' } });
       await tx.recommendationDataset.update({
         where: { id },
         data: { status: 'published', published_at: now, published_by: userId, wave: guard.wave, published_revision: applied.revision },
       });
-      return { applied, guard, label: (fresh as any).label ?? null, client_wave: fresh.wave, base_revision: (fresh as any).base_revision ?? null };
+      return { applied, guard, label: (fresh as any).label ?? null, client_wave: fresh.wave, base_revision: (fresh as any).base_revision ?? null, lineage: lineageOf(fresh) };
     }).catch((err) => {
       if (err instanceof ApplyFailedError) throw apiError(409, err.code, `The apply failed: ${err.code}`);
       throw err;
@@ -638,10 +770,10 @@ export class RecommendationsService {
       resource_id: id,
       metadata: {
         wave: guard.wave, label: done.label, client_wave: done.client_wave, published_revision: applied.revision, base_revision: done.base_revision,
-        base_status: guard.base_status, notes: guard.notes, apply: { mode: 'strict', counts: applied.report.counts },
+        base_status: guard.base_status, notes: guard.notes, apply: { mode: 'strict', counts: applied.report.counts }, ...done.lineage,
       },
     });
-    return { id, status: 'published', published_at: now, wave: guard.wave, published_revision: applied.revision, base_status: guard.base_status, notes: guard.notes, table_apply: 'ok' as const };
+    return { id, status: 'published', published_at: now, wave: guard.wave, published_revision: applied.revision, base_status: guard.base_status, notes: guard.notes, ...done.lineage, table_apply: 'ok' as const };
   }
 
   async deleteDraft(id: string, userId?: string) {

@@ -341,7 +341,7 @@ export function buildBackstageServer(principal: AgentPrincipal, d: BackstageTool
         () =>
           run('export_recommendation_graph', {}, async () => {
             await need('recommendations.submit');
-            return graphAdmin.exportGraph();
+            return graphAdmin.exportGraph({ redactUserIds: true });
           }),
       );
     }

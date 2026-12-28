@@ -149,7 +149,13 @@ describe('archive and reactivate', () => {
     const small = ds({ wave: 2, nodes: [node('rev-a', 'reviewer'), node('b-0')], edges: [] });
     await expect(applyTo(prisma, small)).rejects.toBeInstanceOf(PlanBlockedError);
     await expect(applyTo(prisma, small)).rejects.toMatchObject({ plan: { blocking_items: [expect.objectContaining({ code: 'mass_archive', archive_count: 29, large: true })] } });
-    const res = await applyTo(prisma, small, { importPlan: plan({ ack: { merges: [], mass_archive: true, reclaim_merged_alias: [], stale_base: false } }) });
+    // Changed in Phase B: a LARGE archive (above the applicable threshold) must be acknowledged with its exact count, so a bare
+    // boolean no longer unblocks it (and a confirmation for a smaller archive cannot be reused for a bigger one).
+    await expect(applyTo(prisma, small, { importPlan: plan({ ack: { merges: [], mass_archive: true, reclaim_merged_alias: [], stale_base: false } }) })).rejects.toMatchObject({
+      plan: { blocking_items: [expect.objectContaining({ code: 'mass_archive', reason: 'count_mismatch' })] },
+    });
+    await expect(applyTo(prisma, small, { importPlan: plan({ ack: { merges: [], mass_archive: true, archive_count: 3, reclaim_merged_alias: [], stale_base: false } }) })).rejects.toBeInstanceOf(PlanBlockedError);
+    const res = await applyTo(prisma, small, { importPlan: plan({ ack: { merges: [], mass_archive: true, archive_count: 29, reclaim_merged_alias: [], stale_base: false } }) });
     expect(res.summary.archived).toBe(29);
   });
 });

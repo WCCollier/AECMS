@@ -26,6 +26,23 @@ export interface NodeRow {
   archived_in_wave: number | null;
   archived_at: Date | null;
   merged_at: Date | null;
+  /** Who last wrote each editable field. Absent or empty = every field is dataset-owned. */
+  field_provenance?: Record<string, FieldProvenance>;
+  /** Bumped by every field write (admin edit or dataset apply); the node editor's concurrency token. */
+  edit_version?: number;
+}
+
+/** `admin` entries are protected from silent overwrite by a later dataset (see plan-apply.ts). */
+export interface FieldProvenance {
+  source: 'admin' | 'dataset';
+  /** admin: the user id */
+  by?: string | null;
+  /** ISO time of the write */
+  at?: string | null;
+  /** admin: the graph revision the edit produced */
+  revision?: number | null;
+  /** dataset: the wave that wrote it */
+  wave?: number | null;
 }
 
 export interface AliasRow {

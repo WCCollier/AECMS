@@ -49,6 +49,25 @@ const NodeSchema = z.object({
   merges: z.array(slug).max(5).optional(),
 });
 
+/**
+ * What the node field editor accepts: the same validators as NodeSchema, every field optional, `null` clears an optional one.
+ * Identity (id, uid, name -> match key, type), slug, status and merge state are deliberately not editable here.
+ */
+export const NodeFieldEditSchema = z
+  .object({
+    url: z.preprocess((v) => (v === '' ? null : v), httpsUrl.nullable()),
+    public_note: z.preprocess((v) => (v === '' ? null : v), text(300).nullable()),
+    tone: z.preprocess((v) => (v === '' ? null : v), text(1000).nullable()),
+    cautions: z.preprocess((v) => (v === '' ? null : v), text(1000).nullable()),
+    publisher: z.preprocess((v) => (v === '' ? null : v), text(1000).nullable()),
+    genre: z.preprocess((v) => (v === '' ? null : v), text(1000).nullable()),
+    hop: z.number().int().min(0),
+    indie_status: z.enum(['indie', 'small-press', 'trad-exception', 'unknown']),
+  })
+  .partial()
+  .strict();
+export type NodeFieldEdit = z.infer<typeof NodeFieldEditSchema>;
+
 const EdgeSchema = z
   .object({
     id: text(100).min(1),

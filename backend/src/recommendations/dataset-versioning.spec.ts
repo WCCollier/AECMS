@@ -316,8 +316,9 @@ describe('explicit archive confirmation', () => {
     const many = ds({ nodes: [node('rev-a', 'reviewer'), ...Array.from({ length: 30 }, (_, i) => node(`b-${i}`))], edges: [] });
     await addPublished(h, many);
     await h.admin.backfill(true, 'u');
-    const d: any = await h.service.createDraft(ds({ wave: 2, nodes: [node('rev-a', 'reviewer'), node('b-0')], edges: [] }), 'u');
-    expect(d.apply_plan.blocking_items[0]).toMatchObject({ code: 'mass_archive', archive_count: 29, threshold: 20, large: true });
+    const current = (await h.admin.getStatus()).graph_revision;
+    const d: any = await h.service.createDraft(ds({ wave: 2, nodes: [node('rev-a', 'reviewer'), node('b-0')], edges: [] }), 'u', { base_revision: current });
+    expect(d.apply_plan.blocking_items[0]).toMatchObject({ code: 'mass_archive', archive_count: 29, threshold: 20, threshold_applied: 'standard', large: true });
   });
 
   it('a pure addition archives nothing and is not blocked', async () => {

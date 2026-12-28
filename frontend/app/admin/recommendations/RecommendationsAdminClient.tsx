@@ -22,6 +22,9 @@ interface DatasetRow {
   status: 'draft' | 'published' | 'archived' | 'superseded';
   summary?: string | null;
   supersedes_id?: string | null;
+  /** Restore lineage: set on a draft (or later the published row) that was created by restoring an archived dataset. */
+  restores_dataset_id?: string | null;
+  restores_revision?: number | null;
   base_revision?: number | null;
   /** The live graph revision when the list was fetched. */
   graph_revision?: number | null;
@@ -95,6 +98,27 @@ function BaseChip({ d }: { d: DatasetRow }) {
   );
 }
 
+/** Lineage lines: what a restore draft restores, and which drafts restored an archived dataset (visible in history). */
+function LineageNote({ d, all }: { d: DatasetRow; all: DatasetRow[] }) {
+  const source = d.restores_dataset_id ? all.find((x) => x.id === d.restores_dataset_id) : undefined;
+  const restoredInto = all.filter((x) => x.restores_dataset_id === d.id);
+  return (
+    <>
+      {d.restores_dataset_id && (
+        <p className="text-xs text-text-muted" data-testid="lineage-source">
+          Restores {source ? describeDataset(source) : <span className="font-mono">{shortId(d.restores_dataset_id)}</span>}
+          {d.restores_revision != null ? ` · published at r${d.restores_revision}` : ''}
+        </p>
+      )}
+      {restoredInto.length > 0 && (
+        <p className="text-xs text-text-muted" data-testid="lineage-restored-into">
+          Restored as {restoredInto.map((x) => `${describeDataset(x)} (${x.status})`).join(', ')}
+        </p>
+      )}
+    </>
+  );
+}
+
 const signed = (n: number) => (n > 0 ? `+${n}` : String(n));
 const btn = 'rounded-lg px-3 py-1.5 text-sm transition-colors disabled:opacity-50';
 const primary = `${btn} bg-accent text-white hover:bg-accent/90`;
@@ -104,7 +128,7 @@ function Datasets() {
   const { data, mutate } = useSWR<DatasetRow[]>('/recommendations/admin/datasets', fetcher);
   const [json, setJson] = useState('');
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
+  const [message, setMessage] = useState<{ kind: 'ok' | 'error'; text: string; warnings?: string[] } | null>(null);
   const [planFor, setPlanFor] = useState<string | null>(null);
   const [showSuperseded, setShowSuperseded] = useState(false);
   const openDrafts = (data ?? []).filter((d) => d.status === 'draft');
@@ -147,6 +171,25 @@ function Datasets() {
     if (!window.confirm(`Publish ${describeDataset(d)}? It replaces the live graph for all visitors. The server assigns its wave number.`)) return;
     return run(() => adminApi.post(`/recommendations/admin/datasets/${d.id}/publish`), 'Published.');
   };
+  /**
+   * Forward-only rollback: the archived dataset is never re-published or changed; a NEW draft is created from its content on
+   * the current live graph and goes through the normal review. The dialog says what it does and what it cannot undo.
+   */
+  const restore = async (d: DatasetRow) => {
+    if (!window.confirm(`Restore ${describeDataset(d)}?\n\nThis creates a NEW draft with that dataset's content, based on the current live graph. The archived dataset stays archived and nothing goes live until you review and publish the draft.\n\nMerges made since then are NOT undone.`)) return;
+    setBusy(true);
+    setMessage(null);
+    try {
+      const res = await adminApi.post<{ id: string; deduplicated?: boolean; label?: string; warnings?: string[] }>(`/recommendations/admin/datasets/${d.id}/restore`);
+      await mutate();
+      setPlanFor(res.data.id);
+      setMessage({ kind: 'ok', text: res.data.deduplicated ? 'A restore draft for this dataset already exists; opened its plan.' : 'Restore draft created. Review its plan below before publishing.', warnings: res.data.warnings ?? [] });
+    } catch (e) {
+      setMessage({ kind: 'error', text: getErrorMessage(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
   const remove = (d: DatasetRow) => {
     if (!window.confirm(`Delete the draft ${describeDataset(d)}?`)) return;
     return run(() => adminApi.delete(`/recommendations/admin/datasets/${d.id}`), 'Draft deleted.');
@@ -158,6 +201,11 @@ function Datasets() {
         <p role={message.kind === 'error' ? 'alert' : 'status'} className={`text-sm ${message.kind === 'error' ? 'text-red-500' : 'text-green-600'}`}>
           {message.text}
         </p>
+      )}
+      {message?.warnings && message.warnings.length > 0 && (
+        <ul role="status" aria-label="Restore warnings" className="list-disc space-y-0.5 pl-5 text-xs text-amber-700">
+          {message.warnings.map((w, i) => <li key={i}>{w}</li>)}
+        </ul>
       )}
       {openDrafts.length > 1 && (
         <div role="alert" className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-700">
@@ -180,6 +228,7 @@ function Datasets() {
               <tr key={d.id} className={`border-t border-border ${d.status === 'superseded' ? 'opacity-60' : ''}`}>
                 <td className="p-2 text-left">
                   <p className="font-medium">{datasetName(d)} <span className="font-mono text-xs text-text-muted" title={d.id}>{shortId(d.id)}</span></p>
+                  <LineageNote d={d} all={data ?? []} />
                   {d.status === 'draft' && <BaseChip d={d} />}
                   {d.status === 'published' && d.published_revision != null && <p className="text-xs text-text-muted">published at r{d.published_revision}</p>}
                   {d.status === 'superseded' && <p className="text-xs text-text-muted">replaced by a newer draft; kept for its rehearsal record</p>}
@@ -206,6 +255,9 @@ function Datasets() {
                 </td>
                 <td className="p-2">{new Date(d.created_at).toLocaleDateString()}</td>
                 <td className="p-2 text-right space-x-2 whitespace-nowrap">
+                  {d.status === 'archived' && (
+                    <button type="button" className={secondary} disabled={busy} title="Create a new draft from this archived dataset" onClick={() => restore(d)}>Restore</button>
+                  )}
                   {d.status === 'draft' && (
                     <>
                       <button type="button" className={primary} disabled={busy || d.base_status === 'stale_hard'} title={d.base_status === 'stale_hard' ? 'Another dataset was published after this draft was built. Submit a fresh snapshot.' : undefined} onClick={() => publish(d)}>Publish</button>

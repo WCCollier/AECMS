@@ -75,6 +75,11 @@ export class MergeNodeDto {
   @IsOptional()
   @IsBoolean()
   acknowledge?: boolean;
+
+  /** Required when the loser has admin-edited fields that conflict with the survivor's own admin edits (the survivor's win). */
+  @IsOptional()
+  @IsBoolean()
+  acknowledge_admin_fields?: boolean;
 }
 
 export class IdentifierDto {

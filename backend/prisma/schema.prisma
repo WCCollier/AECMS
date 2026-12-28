@@ -1102,11 +1102,15 @@ model RecommendationDataset {
   published_revision Int?      // graph revision right after this dataset's publish
   summary            String?
   client_run_id      String?   @db.VarChar(120)
+  // Restore lineage (Phase B). A restore is a NEW draft copied from an archived dataset; the archived row is never touched.
+  restores_dataset_id String?  // the archived dataset this draft restores
+  restores_revision   Int?     // that dataset's published_revision (null for legacy rows published before revisions)
   created_at   DateTime  @default(now())
   updated_at   DateTime  @updatedAt
 
   @@index([status, published_at])
   @@index([content_hash])
+  @@index([restores_dataset_id])
   @@map("recommendation_datasets")
 }
 
@@ -1179,6 +1183,10 @@ model RecommendationNode {
   archived_in_wave Int?
   archived_at      DateTime?
   merged_at        DateTime?
+  // Node field editor (Phase B): who last wrote each editable field ({ field: { source: 'admin'|'dataset', ... } }) and a
+  // counter bumped by every field write (admin edit or dataset apply): the optimistic-concurrency token of the editor.
+  field_provenance Json      @default("{}")
+  edit_version     Int       @default(0)
   created_at       DateTime  @default(now())
   updated_at       DateTime  @updatedAt
 
