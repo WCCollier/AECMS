@@ -2,12 +2,12 @@
 
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { Check } from 'lucide-react';
+import { ReadIcon, READ_BTN_CLASS, READ_BTN_OFF } from './ReadIcon';
 import { useOverlay } from './useOverlay';
 
 export const TEASER_COPY = "Track what you've read and get personalized picks. Sign in or create a free account.";
 
-/** Signed-out teaser (`on` mode only): the same 44x44 button, opening a popover with sign-in and register links. */
+/** Signed-out teaser (`on` mode only): the same Pin-sized button, opening a popover with sign-in and register links. */
 export function TeaserPopover({ signInHref, registerHref, label = "I've read this" }: { signInHref: string; registerHref: string; label?: string }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLSpanElement>(null);
@@ -30,9 +30,9 @@ export function TeaserPopover({ signInHref, registerHref, label = "I've read thi
         aria-expanded={open}
         aria-pressed={false}
         onClick={() => setOpen((v) => !v)}
-        className="inline-flex h-11 w-11 items-center justify-center rounded-md border border-border text-text-muted hover:border-accent/50 focus:outline-none focus:ring-2 focus:ring-accent/60"
+        className={`${READ_BTN_CLASS} ${READ_BTN_OFF}`}
       >
-        <Check className="h-4 w-4" aria-hidden />
+        <ReadIcon />
       </button>
       {open && (
         <div role="dialog" aria-label="Sign in to track your reading" className="absolute right-0 top-full z-50 mt-1 w-64 rounded-lg border border-border bg-background p-3 text-left text-xs shadow-lg">
