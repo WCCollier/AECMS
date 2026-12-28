@@ -216,26 +216,49 @@ describe('toggle: eligibility, slot and persistence', () => {
 });
 
 describe('pill strip', () => {
-  it('is one segmented track attached to the Focus button (right-aligned, wraps under it on small screens)', async () => {
+  it('is one pill-shaped track attached to the left of the Focus button, inside one right-aligned group', async () => {
     await mount();
     fireEvent.click(toggle());
     const group = screen.getByRole('radiogroup', { name: 'Focus view' });
-    const wrap = group.parentElement!;
-    expect(wrap.className).toContain('basis-full');
-    expect(wrap.className).toContain('justify-end');
-    expect(wrap.className).toContain('sm:order-none');
-    expect(group.className).toContain('rounded-md');
-    expect(group.className).toContain('sm:rounded-r-none');
-    expect(toggle().className).toContain('sm:rounded-l-none');
-    // pills sit directly before the Focus slot in the same right-aligned header group
-    expect(wrap.nextElementSibling).toBe(toggle().parentElement);
-    expect(wrap.parentElement!.className).toContain('justify-end');
+    const box = screen.getByTestId('focus-group');
+    // Focus first in the DOM, laid out right-to-left: pills attach on its left and wrap under it, still right-aligned
+    expect(box.className).toContain('flex-row-reverse');
+    expect(box.className).toContain('flex-wrap');
+    expect(box.firstElementChild).toBe(toggle().parentElement);
+    expect(box.lastElementChild).toBe(group);
+    expect(box.parentElement!.className).toContain('justify-end');
+    expect(box).toHaveAttribute('data-stacked', 'false');
+    expect(group).toHaveAttribute('data-attached', 'true');
+    expect(group.className).toContain('rounded-l-full');
+    expect(group.className).toContain('rounded-r-none');
+    expect(group.className).toContain('border-r-0');
+    expect(toggle().className).toContain('rounded-l-none');
     // four segments in one track, the active one highlighted, zero-count ones disabled
     const segs = within(group).getAllByRole('radio');
     expect(segs).toHaveLength(4);
     expect(segs.filter((r) => r.getAttribute('aria-checked') === 'true')).toHaveLength(1);
     fireEvent.click(toggle());
-    expect(toggle().className).not.toContain('sm:rounded-l-none');
+    expect(screen.queryByTestId('focus-pills')).toBeNull();
+    expect(toggle().className).not.toContain('rounded-l-none');
+  });
+
+  it('when the pills wrap below Focus they become a free-standing pill (still right-aligned) and Focus rounds again', async () => {
+    const rect = (top: number) => ({ top, bottom: top + 28, left: 0, right: 0, width: 0, height: 28, x: 0, y: top, toJSON: () => ({}) }) as DOMRect;
+    const spy = jest.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      return this.getAttribute('data-testid') === 'focus-pills' ? rect(36) : rect(0); // the pills sit lower than Focus
+    });
+    await mount();
+    fireEvent.click(toggle());
+    const group = screen.getByRole('radiogroup', { name: 'Focus view' });
+    expect(screen.getByTestId('focus-group')).toHaveAttribute('data-stacked', 'true');
+    expect(group).toHaveAttribute('data-attached', 'false');
+    expect(group.className).toContain('rounded-full');
+    expect(group.className).not.toContain('border-r-0');
+    expect(toggle().className).not.toContain('rounded-l-none');
+    spy.mockRestore();
+    act(() => { window.dispatchEvent(new Event('resize')); }); // room again: back on one row
+    expect(screen.getByTestId('focus-group')).toHaveAttribute('data-stacked', 'false');
+    expect(screen.getByRole('radiogroup', { name: 'Focus view' })).toHaveAttribute('data-attached', 'true');
   });
 
   it('is a radiogroup with primary-role counts, short labels for small screens, and a horizontal scroller', async () => {
@@ -248,7 +271,7 @@ describe('pill strip', () => {
     expect(radio(/^Next Reads, 4/)).toBeInTheDocument();
     expect(radio(/^My Reads, 2/)).toBeInTheDocument();
     for (const short of ['Matches', 'Next', 'Mine']) expect(within(group).getAllByText(short).length).toBeGreaterThan(0);
-    for (const r of within(group).getAllByRole('radio')) expect(r.className).toContain('min-h-[44px]');
+    for (const r of within(group).getAllByRole('radio')) expect(r.className).toContain('min-h-[40px]');
   });
 
   it('changing the pill persists it and announces it', async () => {

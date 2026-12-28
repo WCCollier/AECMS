@@ -20,7 +20,7 @@ interface Props {
   /** For the "Import to start" prompt: what the member's list holds, so the copy can say why nothing is highlighted. */
   hasOnlyOffGraph: boolean;
   onImport: () => void;
-  /** The segmented pills are attached to the left of the button (sm and up), so it squares its left corners. */
+  /** The segmented pills are joined to the left of the button, so it squares its left corners. */
   attached?: boolean;
 }
 
@@ -62,7 +62,7 @@ export function FocusToggle({ slot, eligible, pressed, onToggle, signInHref, reg
             aria-haspopup={usable ? undefined : 'dialog'}
             aria-expanded={usable ? undefined : prompt}
             onClick={() => (usable ? onToggle() : setPrompt((v) => !v))}
-            className={`${base} ${attached ? 'sm:rounded-l-none' : ''} ${usable && pressed ? 'border-accent bg-accent text-white' : usable ? 'border-border bg-surface hover:border-accent/50' : 'border-border bg-surface text-text-muted hover:border-accent/50'}`}
+            className={`${base} ${attached ? 'rounded-l-none' : ''} ${usable && pressed ? 'border-accent bg-accent text-white' : usable ? 'border-border bg-surface hover:border-accent/50' : 'border-border bg-surface text-text-muted hover:border-accent/50'}`}
           >
             Focus
           </button>

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useLayoutEffect, useRef, useState, type FocusEvent, type PointerEvent as ReactPointerEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FocusEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { Star } from 'lucide-react';
 import type { RecNode } from '@/lib/recommendations';
 import { ReservedSlot } from './ReservedSlot';
@@ -12,12 +12,25 @@ import { ReadIcon, READ_BTN_CLASS, READ_BTN_OFF, READ_BTN_ON } from './ReadIcon'
 /** How long the pointer may be off the button + pop-out before a hover-opened pop-out closes. */
 export const HOVER_LEAVE_MS = 150;
 
+/** The one rating pop-out that is showing right now; opening another closes it, so two are never visible together. */
+let activePopout: (() => void) | null = null;
+
+/** True when the browser would draw a keyboard focus ring on this element (never for a mouse click focus). */
+const focusVisible = (el: Element) => {
+  try {
+    return el.matches(':focus-visible');
+  } catch {
+    return false; // engines without :focus-visible: stay closed rather than guess
+  }
+};
+
 /**
  * "I've read this" with a 1-5 star control (PRD 17, 9.9.0 A). Lives in the reserved slot of a book card.
  * The button has three looks: book + check (unread), book + check in the "on" colours (read), book + N★ (read and rated).
  * Off -> on is one click and opens the rating pop-out at once (the optimistic list update makes the book read in the same
  * render, so the pop-out never waits for the server). Once on, the pop-out opens on hover; a mouse click on the on button
- * does nothing, so a read book can't be un-read by accident. Keyboard and touch activation still toggle it open.
+ * does nothing, so a read book can't be un-read by accident. A pop-out a mouse opened closes when the pointer leaves; one
+ * opened by touch or the keyboard (Enter/Space, or Tab focus onto a read book) stays until dismissed. Only one is visible at once.
  * Needs the node's immutable `uid` (tables mode); without one the slot stays empty.
  */
 export function ReadControl({ node }: { node: RecNode }) {
@@ -38,23 +51,38 @@ export function ReadControl({ node }: { node: RecNode }) {
   // A failed first mark rolls the book back to unread; the pop-out then stays just long enough to say so.
   const visible = (isRead && (open || hover)) || (!isRead && !!error);
 
-  const dismiss = (restoreFocus = false) => {
+  const skipFocusOpen = useRef(false);
+  const dismiss = useCallback((restoreFocus = false) => {
     clearTimeout(leaveTimer.current);
     setOpen(false);
     setHover(false);
     setError('');
-    if (restoreFocus && panel.current?.contains(document.activeElement)) btn.current?.focus();
-  };
+    if (restoreFocus && panel.current?.contains(document.activeElement)) {
+      skipFocusOpen.current = true; // putting focus back after Escape must not reopen the pop-out
+      btn.current?.focus();
+      skipFocusOpen.current = false;
+    }
+  }, []);
 
   // Escape is handled by the explorer's single ordered handler (PRD 17, D21), through the overlay stack.
   useOverlay(visible, () => dismiss(true));
   useEffect(() => () => clearTimeout(leaveTimer.current), []);
+  // One pop-out at a time: when this one shows, the one that was showing closes.
+  useEffect(() => {
+    if (!visible) return;
+    const self = () => dismiss();
+    if (activePopout && activePopout !== self) activePopout();
+    activePopout = self;
+    return () => {
+      if (activePopout === self) activePopout = null;
+    };
+  }, [visible, dismiss]);
   useEffect(() => {
     if (!visible) return;
     const onDown = (e: MouseEvent) => !box.current?.contains(e.target as Node) && dismiss();
     document.addEventListener('mousedown', onDown);
     return () => document.removeEventListener('mousedown', onDown);
-  }, [visible]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [visible, dismiss]);
   // Keep the pop-out inside the viewport: it hangs off the button's right edge, so flip it when that would run off the left.
   useLayoutEffect(() => {
     if (!visible || !panel.current) return;
@@ -78,19 +106,31 @@ export function ReadControl({ node }: { node: RecNode }) {
   const onClick = () => {
     if (!isRead) {
       // Open before awaiting: mark() flips the list optimistically in this same tick, so the pop-out shows immediately.
-      setOpen(true);
+      // A mouse click opens it the hover way (it closes when the pointer leaves); touch and keyboard open it until dismissed.
+      if (lastPointer.current === 'mouse') setHover(true);
+      else setOpen(true);
       void run(async () => {
         try {
           await rl.mark(node);
         } catch (err) {
           setOpen(false);
+          setHover(false);
           throw err;
         }
       });
       return;
     }
-    // On: a mouse click is a no-op (hover owns the pop-out). Keyboard (detail 0) and touch still toggle it.
-    if (lastPointer.current === 'touch' || lastPointer.current === 'key') setOpen((v) => !v);
+    // On: a mouse click is a no-op (hover owns the pop-out). Keyboard (detail 0) and touch toggle what is actually showing.
+    if (lastPointer.current === 'touch' || lastPointer.current === 'key') {
+      if (visible) dismiss();
+      else setOpen(true);
+    }
+  };
+
+  // Tabbing onto a read book's button opens the pop-out (keyboard only: a mouse focus has no :focus-visible).
+  const onFocus = (e: FocusEvent<HTMLButtonElement>) => {
+    if (!isRead || skipFocusOpen.current || visible) return;
+    if (focusVisible(e.currentTarget)) setOpen(true);
   };
 
   const hoverIn = (e: ReactPointerEvent) => {
@@ -124,6 +164,7 @@ export function ReadControl({ node }: { node: RecNode }) {
             data-read-state={!isRead ? 'off' : item?.rating ? 'rated' : 'read'}
             onPointerDown={(e) => { lastPointer.current = e.pointerType === 'touch' ? 'touch' : 'mouse'; }}
             onKeyDown={() => { lastPointer.current = 'key'; }}
+            onFocus={onFocus}
             onClick={(e) => {
               // detail 0 = a click synthesised by Enter/Space (or assistive tech), not a real pointer press
               if (e.detail === 0) lastPointer.current = 'key';

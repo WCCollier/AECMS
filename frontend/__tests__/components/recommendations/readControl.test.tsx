@@ -81,7 +81,7 @@ describe('button look', () => {
     expect(state()).toBe('off');
     expect(button()).toHaveAttribute('aria-pressed', 'false');
     expect(button().className).toContain('border-border');
-    expect(button().querySelector('[data-read-icon="check"] svg')).not.toBeNull();
+    expect(button().querySelector('svg[data-read-icon="check"] [data-read-check]')).not.toBeNull();
   });
 
   it('shows book + check in the on colours when read and unrated', () => {
@@ -94,9 +94,10 @@ describe('button look', () => {
   it('replaces the check with the rating when rated; never both', () => {
     render(<Harness initial={read(4)} />);
     expect(state()).toBe('rated');
-    const icon = button().querySelector('[data-read-icon="rated"]')!;
-    expect(icon).toHaveTextContent('4★');
-    expect(icon.querySelectorAll('svg')).toHaveLength(1); // the book only, no check
+    const icon = button().querySelector('svg[data-read-icon="rated"]')!;
+    expect(icon.querySelector('text')).toHaveTextContent('4');
+    expect(icon.querySelector('[data-rating-star]')).not.toBeNull();
+    expect(icon.querySelector('[data-read-check]')).toBeNull(); // no check beside the rating
     expect(button()).toHaveAttribute('aria-label', expect.stringContaining('rated 4 of 5'));
   });
 });
@@ -115,6 +116,25 @@ describe('off -> on', () => {
     expect(screen.getByRole('button', { name: 'Not read' })).toBeInTheDocument();
     expect(button()).not.toBeDisabled();
     await act(async () => gate!.resolve());
+    expect(dialog()).not.toBeNull();
+  });
+
+  it('a mouse-opened pop-out closes when the pointer leaves; a touch-opened one stays', async () => {
+    const { unmount } = render(<Harness />);
+    fireEvent.pointerDown(button(), { pointerType: 'mouse' });
+    fireEvent.click(button(), { detail: 1 });
+    expect(dialog()).not.toBeNull();
+    hoverOff();
+    act(() => { jest.advanceTimersByTime(HOVER_LEAVE_MS + 10); });
+    expect(dialog()).toBeNull();
+    expect(state()).toBe('read');
+    unmount();
+
+    render(<Harness />);
+    fireEvent.pointerDown(button(), { pointerType: 'touch' });
+    fireEvent.click(button(), { detail: 1 });
+    hoverOff();
+    act(() => { jest.advanceTimersByTime(HOVER_LEAVE_MS + 10); });
     expect(dialog()).not.toBeNull();
   });
 
@@ -218,7 +238,7 @@ describe('rating actions', () => {
     hoverOn();
     await act(async () => { fireEvent.click(screen.getByRole('radio', { name: '5 stars' })); });
     expect(state()).toBe('rated');
-    expect(button()).toHaveTextContent('5★');
+    expect(button().querySelector('svg[data-read-icon="rated"] text')).toHaveTextContent('5');
     expect(screen.getByRole('radio', { name: '5 stars' })).toBeChecked();
   });
 
@@ -247,5 +267,100 @@ describe('slot states', () => {
     const b = screen.getByRole('button', { name: "I've read After Moses" });
     expect(b.className).toContain('h-5');
     expect(b.querySelector('[data-read-icon="check"]')).not.toBeNull();
+  });
+});
+
+describe('one pop-out at a time', () => {
+  const other: RecNode = { id: 'b2', type: 'book', uid: 'uid-b2', name: 'Second Book', indie_status: 'indie', hop: 2 } as RecNode;
+  function Two() {
+    rlImpl = {
+      slot: 'control', signInHref: '/l', registerHref: '/r',
+      byUid: new Map([['uid-b1', { id: 'i1', rating: null, node: { id: 'uid-b1', status: 'active' } }], ['uid-b2', { id: 'i2', rating: 3, node: { id: 'uid-b2', status: 'active' } }]]),
+      mark: async () => undefined, setRating: async () => undefined, remove: async () => undefined,
+    };
+    return <><ReadControl node={node} /><ReadControl node={other} /></>;
+  }
+  const dialogs = () => screen.queryAllByRole('dialog');
+
+  it('hovering a second read book closes the first, even one a touch tap held open', () => {
+    render(<Two />);
+    const [a, b] = [screen.getByRole('button', { name: /You've read After Moses/ }), screen.getByRole('button', { name: /You've read Second Book/ })];
+    fireEvent.pointerDown(a, { pointerType: 'touch' });
+    fireEvent.click(a, { detail: 1 });
+    expect(dialogs()).toHaveLength(1);
+    fireEvent.pointerEnter(b.parentElement!, { pointerType: 'mouse' });
+    expect(dialogs()).toHaveLength(1);
+    expect(screen.getByRole('dialog', { name: 'Rate Second Book' })).toBeInTheDocument();
+    expect(a).toHaveAttribute('aria-expanded', 'false');
+  });
+});
+
+describe('keyboard focus', () => {
+  const realMatches = Element.prototype.matches;
+  let focusVisible = true;
+  beforeEach(() => {
+    focusVisible = true;
+    Element.prototype.matches = function (this: Element, sel: string) {
+      return sel === ':focus-visible' ? focusVisible : realMatches.call(this, sel);
+    } as typeof Element.prototype.matches;
+  });
+  afterEach(() => { Element.prototype.matches = realMatches; });
+
+  it('opens the pop-out when a read book is focused from the keyboard', () => {
+    render(<Harness initial={read(2)} />);
+    act(() => button().focus());
+    expect(dialog()).not.toBeNull();
+  });
+
+  it('does not open on a mouse focus, or on an unread book', () => {
+    focusVisible = false;
+    const a = render(<Harness initial={read()} />);
+    act(() => button().focus());
+    expect(dialog()).toBeNull();
+    a.unmount();
+    focusVisible = true;
+    render(<Harness />);
+    act(() => button().focus());
+    expect(dialog()).toBeNull();
+  });
+
+  it('Escape closes it, returns focus to the button, and the restored focus does not reopen it', () => {
+    render(<Harness initial={read()} />);
+    act(() => button().focus());
+    expect(dialog()).not.toBeNull();
+    screen.getByRole('radio', { name: '2 stars' }).focus();
+    act(() => { closeTopOverlay(); });
+    expect(dialog()).toBeNull();
+    expect(button()).toHaveFocus();
+  });
+
+  it('Enter/Space on a focus-opened pop-out closes it (toggles what is actually showing)', () => {
+    render(<Harness initial={read()} />);
+    act(() => button().focus());
+    expect(dialog()).not.toBeNull();
+    fireEvent.keyDown(button(), { key: 'Enter' });
+    fireEvent.click(button(), { detail: 0 });
+    expect(dialog()).toBeNull();
+    fireEvent.click(button(), { detail: 0 });
+    expect(dialog()).not.toBeNull();
+  });
+
+  it('a hover-opened pop-out is closed, not kept open, by a keyboard toggle', () => {
+    render(<Harness initial={read()} />);
+    hoverOn();
+    expect(dialog()).not.toBeNull();
+    fireEvent.keyDown(button(), { key: ' ' });
+    fireEvent.click(button(), { detail: 0 });
+    expect(dialog()).toBeNull();
+  });
+
+  it('tabbing away from the pop-out closes it', () => {
+    render(<Harness initial={read()} />);
+    act(() => button().focus());
+    const outside = document.createElement('button');
+    document.body.appendChild(outside);
+    act(() => outside.focus());
+    expect(dialog()).toBeNull();
+    outside.remove();
   });
 });

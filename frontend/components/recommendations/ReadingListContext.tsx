@@ -62,7 +62,13 @@ export function ReadingListProvider({ flag, nodes, edges, children }: { flag: Ex
   const { user, isLoading: authLoading } = useAuth();
   const pathname = usePathname() ?? '/';
   const userId = user?.id ?? null;
-  const [list, setList] = useState<ReadingListResponse | null>(null);
+  const [list, setListState] = useState<ReadingListResponse | null>(null);
+  // The latest list, updated synchronously with every change, so queued writes never act on a stale render's snapshot.
+  const listRef = useRef<ReadingListResponse | null>(null);
+  const setList = useCallback((next: ReadingListResponse | null) => {
+    listRef.current = next;
+    setListState(next);
+  }, []);
   const [overlay, setOverlay] = useState<'idle' | 'loading' | 'ok' | 'hidden'>('idle');
   const [{ filter, explicit }, setFilterState] = useState<{ filter: ReadFilter; explicit: boolean }>({ filter: 'liked', explicit: false });
   const [importOpen, setImportOpen] = useState(false);
@@ -81,7 +87,7 @@ export function ReadingListProvider({ flag, nodes, edges, children }: { flag: Ex
         if (userId) rememberOff(userId, flag); // only written for an owner render; never for `on`
       } else setOverlay('hidden');
     }
-  }, [flag, userId]);
+  }, [flag, userId, setList]);
 
   // One overlay call per page view for a signed-in user, unless a remembered 404 (owner mode, under 10 min) suppresses it.
   useEffect(() => {
@@ -100,7 +106,7 @@ export function ReadingListProvider({ flag, nodes, edges, children }: { flag: Ex
     }
     setOverlay('loading');
     void reload();
-  }, [authLoading, userId, flag, reload]);
+  }, [authLoading, userId, flag, reload, setList]);
 
   // Hygiene on every load of the page (D23): idle records and other users' records leave the device.
   useEffect(() => {
@@ -159,64 +165,93 @@ export function ReadingListProvider({ flag, nodes, edges, children }: { flag: Ex
 
   const uidOf = (node: RecNode) => node.uid;
 
-  /** Optimistic with rollback on 4xx/5xx. */
-  const apply = useCallback(
-    async (optimistic: (items: ListItem[]) => ListItem[], call: () => Promise<void>) => {
-      const before = list;
-      if (list) setList({ ...list, items: optimistic(list.items) });
-      try {
-        await call();
-      } catch (err) {
-        if (before) setList(before);
-        throw err;
-      }
-    },
-    [list],
-  );
-
   const fresh = (node: RecNode, over: Partial<ListItem> = {}): ListItem => ({
     id: `tmp-${node.uid}`, node: { id: node.uid as string, slug: node.id, name: node.name, author: node.author ?? null, status: 'active', archived_in_wave: null },
     rating: null, rating_source: null, read_at: null, source: 'manual', match_method: 'manual', created_at: new Date().toISOString(), updated_at: new Date().toISOString(), ...over,
   });
 
+  const patchItems = useCallback((fn: (items: ListItem[]) => ListItem[]) => {
+    const l = listRef.current;
+    if (l) setList({ ...l, items: fn(l.items) });
+  }, [setList]);
+  /** Put the server's version of one book into the list (or take it out when the server no longer has it). */
+  const settle = useCallback((uid: string, item: ListItem | null) => {
+    patchItems((items) => {
+      const at = items.findIndex((i) => i.node?.id === uid);
+      if (!item) return at < 0 ? items : items.filter((_, k) => k !== at);
+      return at < 0 ? [item, ...items] : items.map((i, k) => (k === at ? item : i));
+    });
+  }, [patchItems]);
+
+  /**
+   * Per-book write queue (PRD 17, 9.9.0). Every change shows at once (optimistic), but its request waits for the book's
+   * earlier requests, so a star pressed while the first "mark read" is still in flight is sent after it, "Not read" deletes
+   * the real saved id (not the temporary one), and responses can never land out of order. `confirmed` is what the server is
+   * known to hold. A failed write rolls the book back to it once nothing newer is waiting; newer queued writes still run.
+   */
+  const lanes = useRef(new Map<string, { tail: Promise<void>; pending: number; confirmed: ListItem | null }>());
+  const enqueue = useCallback(
+    (uid: string, optimistic: (items: ListItem[]) => ListItem[], send: (confirmed: ListItem | null) => Promise<ListItem | null>): Promise<void> => {
+      let lane = lanes.current.get(uid);
+      if (!lane) {
+        lane = { tail: Promise.resolve(), pending: 0, confirmed: null };
+        lanes.current.set(uid, lane);
+      }
+      const l = lane;
+      if (l.pending === 0) l.confirmed = listRef.current?.items.find((i) => i.node?.id === uid) ?? null;
+      l.pending++;
+      patchItems(optimistic);
+      const done = l.tail.then(async () => {
+        try {
+          const saved = await send(l.confirmed);
+          l.confirmed = saved;
+          l.pending--;
+          if (l.pending === 0) settle(uid, saved);
+          else if (saved) patchItems((items) => items.map((i) => (i.node?.id === uid ? { ...i, id: saved.id } : i))); // keep the newer optimistic fields, adopt the real id
+        } catch (err) {
+          l.pending--;
+          if (l.pending === 0) settle(uid, l.confirmed);
+          throw err;
+        }
+      });
+      l.tail = done.catch(() => undefined);
+      return done;
+    },
+    [patchItems, settle],
+  );
+
   const mark = useCallback(
     async (node: RecNode) => {
       const uid = uidOf(node);
-      if (!uid || byUid.has(uid)) return;
-      let saved: ListItem | null = null;
-      await apply((items) => [fresh(node), ...items], async () => {
-        saved = (await putItem(uid, {})).item;
-      });
-      if (saved) setList((l) => (l ? { ...l, items: l.items.map((i) => (i.id === `tmp-${uid}` ? saved! : i)) } : l));
+      if (!uid || listRef.current?.items.some((i) => i.node?.id === uid)) return;
+      await enqueue(uid, (items) => [fresh(node), ...items], async () => (await putItem(uid, {})).item);
     },
-    [apply, byUid], // eslint-disable-line react-hooks/exhaustive-deps
+    [enqueue], // eslint-disable-line react-hooks/exhaustive-deps
   );
 
   const setRating = useCallback(
     async (node: RecNode, rating: number | null) => {
       const uid = uidOf(node);
       if (!uid) return;
-      let saved: ListItem | null = null;
+      const source = rating === null ? null : ('manual' as const);
       const patch = (items: ListItem[]) =>
-        byUid.has(uid) ? items.map((i) => (i.node?.id === uid ? { ...i, rating, rating_source: rating === null ? null : ('manual' as const) } : i)) : [fresh(node, { rating, rating_source: rating === null ? null : 'manual' }), ...items];
-      await apply(patch, async () => {
-        saved = (await putItem(uid, { rating })).item;
-      });
-      if (saved) setList((l) => (l ? { ...l, items: l.items.map((i) => (i.node?.id === uid ? saved! : i)) } : l));
+        items.some((i) => i.node?.id === uid) ? items.map((i) => (i.node?.id === uid ? { ...i, rating, rating_source: source } : i)) : [fresh(node, { rating, rating_source: source }), ...items];
+      await enqueue(uid, patch, async () => (await putItem(uid, { rating })).item);
     },
-    [apply, byUid], // eslint-disable-line react-hooks/exhaustive-deps
+    [enqueue], // eslint-disable-line react-hooks/exhaustive-deps
   );
 
   const remove = useCallback(
     async (node: RecNode) => {
       const uid = uidOf(node);
-      const item = uid ? byUid.get(uid) : undefined;
-      if (!item) return;
-      await apply((items) => items.filter((i) => i.id !== item.id), async () => {
-        if (!item.id.startsWith('tmp-')) await deleteItem(item.id);
+      if (!uid || !listRef.current?.items.some((i) => i.node?.id === uid)) return;
+      await enqueue(uid, (items) => items.filter((i) => i.node?.id !== uid), async (confirmed) => {
+        // Nothing to delete if the server never got the book (its first save failed); otherwise delete the saved id.
+        if (confirmed && !confirmed.id.startsWith('tmp-')) await deleteItem(confirmed.id);
+        return null;
       });
     },
-    [apply, byUid],
+    [enqueue],
   );
 
   const resolveReview = useCallback(
