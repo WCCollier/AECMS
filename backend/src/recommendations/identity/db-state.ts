@@ -10,6 +10,48 @@ export async function lockGraph(tx: Tx): Promise<void> {
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('recommendations_graph'))`;
 }
 
+export const GRAPH_STATE_KEY = 'graph';
+
+export interface GraphStateRow {
+  revision: number;
+  last_publish_revision: number;
+  last_dataset_id: string | null;
+}
+
+/** The one-row graph state (monotonic revision). Initialized on first use if the migration's seed row is missing. */
+export async function readGraphState(client: Tx | any): Promise<GraphStateRow> {
+  const row = await client.recommendationGraphState.findUnique({ where: { key: GRAPH_STATE_KEY } });
+  if (row) return { revision: row.revision, last_publish_revision: row.last_publish_revision, last_dataset_id: row.last_dataset_id ?? null };
+  const init = { key: GRAPH_STATE_KEY, revision: 0, last_publish_revision: 0, last_dataset_id: null };
+  await client.recommendationGraphState.upsert({ where: { key: GRAPH_STATE_KEY }, create: init, update: {} });
+  return { revision: 0, last_publish_revision: 0, last_dataset_id: null };
+}
+
+/**
+ * Bumps the graph revision by one and returns the new value. MUST be called inside a transaction that already holds
+ * the graph advisory lock (so the read-increment-write cannot interleave). A publish also records itself as the
+ * latest publish (`last_publish_revision`, `last_dataset_id`).
+ */
+export async function bumpRevision(tx: Tx | any, opts: { publishedDatasetId?: string } = {}): Promise<number> {
+  const cur = await readGraphState(tx);
+  const revision = cur.revision + 1;
+  const data = opts.publishedDatasetId
+    ? { revision, last_publish_revision: revision, last_dataset_id: opts.publishedDatasetId }
+    : { revision };
+  await tx.recommendationGraphState.upsert({
+    where: { key: GRAPH_STATE_KEY },
+    create: { key: GRAPH_STATE_KEY, revision, last_publish_revision: opts.publishedDatasetId ? revision : cur.last_publish_revision, last_dataset_id: opts.publishedDatasetId ?? cur.last_dataset_id },
+    update: data,
+  });
+  return revision;
+}
+
+/** The wave the NEXT publish will be assigned: the highest wave ever published, plus one. */
+export async function nextPublishWave(client: Tx | any): Promise<number> {
+  const prev = await client.recommendationDataset.findFirst({ where: { published_at: { not: null } }, orderBy: { wave: 'desc' }, select: { wave: true } });
+  return (prev?.wave ?? 0) + 1;
+}
+
 /** Loads every graph table in a few queries (sequentially: one connection inside a transaction). */
 export async function loadState(tx: Tx | any): Promise<GraphState> {
   const nodes = await tx.recommendationNode.findMany({ orderBy: { sort_order: 'asc' } });

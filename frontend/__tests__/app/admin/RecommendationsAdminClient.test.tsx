@@ -188,18 +188,82 @@ describe('RecommendationsAdminClient', () => {
   });
 });
 
+describe('dataset versioning in the datasets table', () => {
+  const row = (over: any = {}) => ({ ...draft, label: 'wave 9', graph_revision: 7, base_revision: 7, base_status: 'current', summary: null, ...over });
+  const load = (rows: any[]) => {
+    mockGet.mockImplementation(async (url: string) => (url.includes('/admin/datasets') ? { data: rows } : { data: {} }));
+    mockPost.mockResolvedValue({ data: {} });
+    return render(<SWRConfig value={{ provider: () => new Map() }}><RecommendationsAdminClient /></SWRConfig>);
+  };
+
+  it('shows label, short id, base -> live revisions and the summary, and names the draft in the confirm dialog', async () => {
+    const confirm = jest.spyOn(window, 'confirm').mockReturnValue(true);
+    load([row({ id: 'abcdef12-0000', label: 'Chang Terhune prune', base_revision: 5, graph_revision: 7, base_status: 'stale_soft', summary: 'drops 4 nodes' })]);
+    expect(await screen.findByText('Chang Terhune prune')).toBeInTheDocument();
+    expect(screen.getByText('abcdef12')).toBeInTheDocument();
+    expect(screen.getByText(/base r5 → live r7/)).toBeInTheDocument();
+    expect(screen.getByText(/needs acknowledgement/)).toBeInTheDocument();
+    expect(screen.getByText('drops 4 nodes')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Publish' }));
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('"Chang Terhune prune" (abcdef12)'));
+    expect(confirm.mock.calls[0][0]).not.toMatch(/Publish wave/);
+    await waitFor(() => expect(mockPost).toHaveBeenCalledWith('/recommendations/admin/datasets/abcdef12-0000/publish'));
+  });
+
+  it('names the draft in the delete dialog, and falls back to "wave N" for older rows without a label', async () => {
+    const confirm = jest.spyOn(window, 'confirm').mockReturnValue(false);
+    load([row({ id: '99999999-aaaa', label: null, base_revision: null, base_status: 'unknown' })]);
+    expect(await screen.findByText(/base unknown/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    expect(confirm).toHaveBeenCalledWith('Delete the draft "wave 3" (99999999)?');
+  });
+
+  it('warns about twin drafts when more than one is open, and not for a single draft', async () => {
+    const { unmount } = load([row({ id: 'aaaaaaaa-1' })]);
+    await screen.findByText('aaaaaaaa');
+    expect(screen.queryByText(/possible twins/)).not.toBeInTheDocument();
+    unmount();
+    load([row({ id: 'aaaaaaaa-1', label: 'one' }), row({ id: 'bbbbbbbb-2', label: 'two' })]);
+    expect(await screen.findByText('2 open drafts: possible twins')).toBeInTheDocument();
+  });
+
+  it('collapses superseded drafts behind a toggle and gives them no publish or delete button', async () => {
+    load([row({ id: 'aaaaaaaa-1', label: 'newer' }), row({ id: 'cccccccc-3', label: 'older twin', status: 'superseded' })]);
+    await screen.findByText('newer');
+    expect(screen.queryByText('older twin')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Show 1 superseded draft' }));
+    expect(screen.getByText('older twin')).toBeInTheDocument();
+    expect(screen.getByText(/kept for its rehearsal record/)).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: 'Publish' })).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Hide 1 superseded draft' }));
+    expect(screen.queryByText('older twin')).not.toBeInTheDocument();
+  });
+
+  it('disables Publish for a hard-stale draft (another dataset was published since its base)', async () => {
+    load([row({ base_revision: 2, base_status: 'stale_hard' })]);
+    expect(await screen.findByRole('button', { name: 'Publish' })).toBeDisabled();
+    expect(screen.getByText(/cannot be published/)).toBeInTheDocument();
+  });
+
+  it('shows the server-assigned wave and published revision for the live dataset', async () => {
+    load([row({ id: 'dddddddd-4', status: 'published', wave: 12, label: 'wave 9', published_revision: 8, base_revision: null, base_status: null, published_at: '2026-12-01T00:00:00Z' })]);
+    expect(await screen.findByText('12')).toBeInTheDocument();
+    expect(screen.getByText('published at r8')).toBeInTheDocument();
+  });
+});
+
 describe('RecommendationsAdminClient graph tools (Phase 32 PR 0)', () => {
   beforeEach(() => jest.clearAllMocks());
 
   it('reviews a plan, saves decisions, and rehearses without publishing', async () => {
     const summary = { created: 1, updated: 0, renamed: 0, reactivated: 0, archived: 0, merged: 0, edges_added: 2, edges_updated: 0, edges_retired: 0, identifiers_added: 0, shortlist_changed: 0 };
     mockGet.mockImplementation(async (url: string) => {
-      if (url.endsWith('/plan')) return { data: { dataset_id: draft.id, import_plan: { version: 1, nodes: {}, ack: { merges: [], mass_archive: false, reclaim_merged_alias: [] }, saved_at: null, saved_by: null }, apply_plan: { blocking: true, blocking_items: [{ code: 'slug_collision', slug: 'old-book', options: ['reactivate', 'new_work_rename'] }], warnings: [], summary } } };
+      if (url.endsWith('/plan')) return { data: { dataset_id: draft.id, import_plan: { version: 1, nodes: {}, ack: { merges: [], mass_archive: false, reclaim_merged_alias: [], stale_base: false }, saved_at: null, saved_by: null }, apply_plan: { blocking: true, blocking_items: [{ code: 'slug_collision', slug: 'old-book', options: ['reactivate', 'new_work_rename'] }], warnings: [], summary } } };
       if (url.includes('/admin/datasets')) return { data: [{ ...draft, plan_summary: summary, plan_blocking: true, plan_confirmed: false }] };
       return { data: {} };
     });
     mockPost.mockImplementation(async (url: string) => {
-      if (url.endsWith('/resolve')) return { data: { import_plan: { version: 1, nodes: {}, ack: { merges: [], mass_archive: false, reclaim_merged_alias: [] }, saved_at: '2026-12-01T00:00:00.000Z', saved_by: 'u1' }, apply_plan: { blocking: false, blocking_items: [], warnings: [], summary } } };
+      if (url.endsWith('/resolve')) return { data: { import_plan: { version: 1, nodes: {}, ack: { merges: [], mass_archive: false, reclaim_merged_alias: [], stale_base: false }, saved_at: '2026-12-01T00:00:00.000Z', saved_by: 'u1' }, apply_plan: { blocking: false, blocking_items: [], warnings: [], summary } } };
       if (url.endsWith('/rehearse')) return { data: { rehearsal: { counts: summary, roundtrip_equal: true } } };
       return { data: {} };
     });

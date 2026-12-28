@@ -1082,7 +1082,7 @@ model RecommendationDataset {
   id           String    @id @default(uuid())
   wave         Int
   generated_at DateTime
-  status       String    @default("draft") // draft | published | archived
+  status       String    @default("draft") // draft | published | archived | superseded
   payload      Json
   stats        Json?
   created_by   String?
@@ -1091,11 +1091,32 @@ model RecommendationDataset {
   applied_at    DateTime?
   import_plan   Json? // operator decisions for the wave apply (Phase 32)
   import_report Json? // result of the last apply or rehearsal (Phase 32)
+  // Dataset versioning (Phase A). `wave` is a label until publish, when the server assigns it (prev published wave + 1).
+  label              String?   // human label (defaults to "wave N" from the client wave)
+  content_hash       String?   @db.VarChar(64) // sha256 of the canonical payload minus generated_at and wave
+  base_revision      Int?      // graph revision the snapshot was built from (null = legacy / unknown)
+  base_dataset_id    String?
+  supersedes_id      String?   // the draft this one replaced
+  published_revision Int?      // graph revision right after this dataset's publish
+  summary            String?
+  client_run_id      String?   @db.VarChar(120)
   created_at   DateTime  @default(now())
   updated_at   DateTime  @updatedAt
 
   @@index([status, published_at])
+  @@index([content_hash])
   @@map("recommendation_datasets")
+}
+
+/// One row (key 'graph'): the monotonic graph revision, bumped inside the graph advisory lock on every graph mutation.
+model RecommendationGraphState {
+  key                   String   @id @default("graph")
+  revision              Int      @default(0)
+  last_publish_revision Int      @default(0)
+  last_dataset_id       String?
+  updated_at            DateTime @default(now()) @updatedAt
+
+  @@map("recommendation_graph_state")
 }
 
 model RecommendationSuggestion {

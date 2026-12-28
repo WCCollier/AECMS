@@ -4,8 +4,8 @@ import { SettingsService } from '../settings/settings.service';
 import { Dataset } from './dataset.schema';
 import { ApplyFailedError, ApplyResult, PlanBlockedError, applyDataset } from './identity/apply-dataset';
 import { StoredImportPlan, readStoredPlan } from './identity/import-plan';
-import { Tx, buildReadModels, loadState, writeReadModels } from './identity/db-state';
-import { ApplyMode, ApplyPlan, DefaultedDecision, PlanSummary, planApply } from './identity/plan-apply';
+import { Tx, buildReadModels, bumpRevision, loadState, nextPublishWave, writeReadModels } from './identity/db-state';
+import { ApplyMode, ApplyPlan, DefaultedDecision, PlanSummary, changeCount, planApply } from './identity/plan-apply';
 import { toPublicPayload } from './identity/public-payload';
 import { RECOMMENDATION_NODE_HOOKS, RecommendationNodeHook } from './identity/types';
 
@@ -134,27 +134,38 @@ export class GraphEngine {
     }
   }
 
-  /** Dry-run plan against the current tables (read-only). */
-  async previewPlan(dataset: Dataset, importPlan: unknown, mode: ApplyMode = 'strict'): Promise<ApplyPlan> {
+  /**
+   * Dry-run plan against the current tables (read-only). The wave defaults to the one the next publish would
+   * assign (never the client's number), so previews and rehearsals stamp exactly what a real publish stamps.
+   */
+  async previewPlan(dataset: Dataset, importPlan: unknown, mode: ApplyMode = 'strict', wave?: number): Promise<ApplyPlan> {
     const state = await loadState(this.prisma);
-    return planApply({ dataset, importPlan: readStoredPlan(importPlan), state, mode });
+    const stampWave = wave ?? (await nextPublishWave(this.prisma));
+    return planApply({ dataset: { ...dataset, wave: stampWave }, importPlan: readStoredPlan(importPlan), state, mode });
   }
 
   /**
    * Applies a dataset row to the tables inside `tx`, regenerates both read models, and records
-   * applied_at + import_report on the row. The caller owns the transaction.
+   * applied_at + import_report on the row. The caller owns the transaction. Stamps `row.wave` (the server-assigned
+   * wave for a published row), bumps the graph revision (a publish also becomes the latest publish) unless
+   * `bump: false`, and returns the new revision.
    */
   async applyRow(
     tx: Tx,
     row: { id: string; wave: number; payload: unknown; import_plan: unknown; import_report?: unknown },
     kind: 'publish' | 'backfill' | 'reapply',
     mode: ApplyMode,
-  ): Promise<{ report: ImportReport; result: ApplyResult }> {
+    opts: { bump?: boolean } = {},
+  ): Promise<{ report: ImportReport; result: ApplyResult; revision: number | null }> {
     const dataset = row.payload as Dataset;
     const importPlan: StoredImportPlan = readStoredPlan(row.import_plan);
-    const result = await applyDataset(tx, dataset, { mode, importPlan, hooks: this.hooks });
+    const result = await applyDataset(tx, dataset, { mode, importPlan, hooks: this.hooks, wave: row.wave });
+    // A publish always bumps (and becomes the latest publish). A backfill / reapply only bumps when it actually changed
+    // the graph: a no-op re-apply is not a mutation and must not make every open draft look stale.
+    const mutated = kind === 'publish' || changeCount(result.summary) > 0;
+    const revision = opts.bump === false || !mutated ? null : await bumpRevision(tx, kind === 'publish' ? { publishedDatasetId: row.id } : {});
     const state = await loadState(tx);
-    const built = buildReadModels(state, { schema_version: 1, generated_at: dataset.generated_at, wave: dataset.wave });
+    const built = buildReadModels(state, { schema_version: 1, generated_at: dataset.generated_at, wave: row.wave });
     await writeReadModels(tx, row.id, row.wave, built);
     const now = new Date();
     const prev = (row.import_report ?? null) as Partial<ImportReport> | null;
@@ -162,7 +173,7 @@ export class GraphEngine {
       last_backfill_at: kind === 'backfill' ? now.toISOString() : kind === 'reapply' ? prev?.last_backfill_at ?? null : null,
     });
     await tx.recommendationDataset.update({ where: { id: row.id }, data: { applied_at: now, import_report: report as any } });
-    return { report, result };
+    return { report, result, revision };
   }
 
   /** Persists a failed apply outside the (rolled back) transaction. Never throws. */

@@ -20,7 +20,7 @@ const summary = (o: Record<string, number> = {}) => ({
   edges_added: 0, edges_updated: 0, edges_retired: 0, identifiers_added: 0, shortlist_changed: 0, ...o,
 });
 // Exactly what GraphAdminService.plan()/resolve() return.
-const unsaved = { version: 1, nodes: {}, ack: { merges: [], mass_archive: false, reclaim_merged_alias: [] }, saved_at: null, saved_by: null };
+const unsaved = { version: 1, nodes: {}, ack: { merges: [], mass_archive: false, reclaim_merged_alias: [], stale_base: false }, saved_at: null, saved_by: null };
 const planResponse = (over: Record<string, unknown> = {}, apply: Record<string, unknown> = {}) => ({
   dataset_id: 'd1',
   import_plan: unsaved,
@@ -73,6 +73,66 @@ describe('PlanPanel', () => {
     expect(await screen.findByText(/round-trip matches/)).toHaveTextContent('Rehearsal: 1 new nodes · 2 edges added · public payload round-trip matches');
     expect(api.post).toHaveBeenLastCalledWith('/recommendations/admin/datasets/d1/rehearse');
     expect(onChanged).toHaveBeenCalledTimes(2);
+  });
+
+  describe('explicit archive confirmation', () => {
+    const archiveItem = (over: Record<string, unknown> = {}) => ({ code: 'mass_archive', archive_count: 1, threshold: 20, large: false, sample: ['book-d'], options: ['ack.mass_archive'], ...over });
+
+    it('asks for an explicit, counted confirmation even for ONE archived node, and posts ack.mass_archive', async () => {
+      get({ [PLAN]: planResponse({}, { blocking: true, blocking_items: [archiveItem()], summary: summary({ archived: 1 }) }) });
+      wrap(<PlanPanel datasetId="d1" onChanged={jest.fn()} />);
+      expect(await screen.findByText('book-d')).toBeInTheDocument();
+      expect(screen.queryByText(/Large share of the graph/)).not.toBeInTheDocument();
+      const box = screen.getByRole('checkbox', { name: 'I confirm that 1 node will be archived' });
+      expect(box).not.toBeChecked();
+      fireEvent.click(box);
+      api.post.mockResolvedValueOnce({ data: { import_plan: { ...unsaved, ack: { ...unsaved.ack, mass_archive: true }, saved_at: 'x', saved_by: 'u' }, apply_plan: { blocking: false, blocking_items: [], warnings: [], summary: summary({ archived: 1 }) } } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save decisions' }));
+      expect(await screen.findByText('Plan confirmed.')).toBeInTheDocument();
+      expect(api.post).toHaveBeenCalledWith('/recommendations/admin/datasets/d1/resolve', { import_plan: expect.objectContaining({ ack: expect.objectContaining({ mass_archive: true }) }) });
+    });
+
+    it('shows a stronger warning, the count and the sample when it is a large share', async () => {
+      get({ [PLAN]: planResponse({}, { blocking: true, blocking_items: [archiveItem({ archive_count: 29, large: true, sample: ['b-1', 'b-2'] })] }) });
+      wrap(<PlanPanel datasetId="d1" onChanged={jest.fn()} />);
+      expect(await screen.findByRole('alert')).toHaveTextContent('Large share of the graph: 29 nodes would be archived (the usual limit is 20)');
+      expect(screen.getByText(/b-1, b-2, … and 27 more/)).toBeInTheDocument();
+      expect(screen.getByRole('checkbox', { name: 'I confirm that 29 nodes will be archived (a large share of the graph)' })).toBeInTheDocument();
+    });
+  });
+
+  describe('stale base', () => {
+    const base = (status: string) => ({ base_revision: 3, graph_revision: 5, last_publish_revision: status === 'stale_hard' ? 4 : 3, base_status: status });
+
+    it('hard stale: a blocking explanation and NO acknowledgement checkbox', async () => {
+      get({ [PLAN]: planResponse({ base: base('stale_hard') }) });
+      wrap(<PlanPanel datasetId="d1" onChanged={jest.fn()} />);
+      expect(await screen.findByText('Stale base: this draft cannot be published')).toBeInTheDocument();
+      expect(screen.getByText(/no acknowledgement overrides this/)).toBeInTheDocument();
+      expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+    });
+
+    it('soft stale: an explicit acknowledgement that is saved as ack.stale_base', async () => {
+      get({ [PLAN]: planResponse({ base: base('stale_soft') }) });
+      wrap(<PlanPanel datasetId="d1" onChanged={jest.fn()} />);
+      const box = await screen.findByRole('checkbox', { name: /reviewed the changes since r3/ });
+      expect(screen.getByText(/live is now r5/)).toBeInTheDocument();
+      fireEvent.click(box);
+      api.post.mockResolvedValueOnce({ data: { import_plan: { ...unsaved, saved_at: 'x', saved_by: 'u' }, apply_plan: { blocking: false, blocking_items: [], warnings: [], summary: summary() } } });
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm plan' }));
+      await waitFor(() => expect(api.post).toHaveBeenCalledWith('/recommendations/admin/datasets/d1/resolve', { import_plan: expect.objectContaining({ ack: expect.objectContaining({ stale_base: true }) }) }));
+    });
+
+    it('current base and legacy base show no checkbox; legacy says it cannot be checked', async () => {
+      get({ [PLAN]: planResponse({ base: { ...base('current'), base_revision: 5 } }) });
+      const { unmount } = wrap(<PlanPanel datasetId="d1" onChanged={jest.fn()} />);
+      await screen.findByText('Apply plan:', { exact: false });
+      expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+      unmount();
+      get({ [PLAN]: planResponse({ base: { ...base('unknown'), base_revision: null } }) });
+      wrap(<PlanPanel datasetId="d1" onChanged={jest.fn()} />);
+      expect(await screen.findByText(/without a base revision/)).toBeInTheDocument();
+    });
   });
 
   it('Confirm plan with no blocking items posts the empty plan and enables Rehearse', async () => {
@@ -206,6 +266,17 @@ describe('GraphHealth', () => {
     api.put.mockResolvedValueOnce({ data: { graph_source: 'tables' } });
     fireEvent.click(screen.getByRole('button', { name: 'Switch to tables' }));
     await waitFor(() => expect(api.put).toHaveBeenCalledWith('/recommendations/admin/flags', { graph_source: 'tables' }));
+  });
+
+  it('after the cutover, explains that the payload comparison is informational and shows the revision', async () => {
+    get({
+      '/recommendations/admin/flags': { graph_source: 'tables' },
+      '/recommendations/admin/graph/verify': { ...verifyOk, mode: 'tables_integrity', graph_revision: 9, changes_since_publish: 2, read_model_matches_tables: true, payload_comparison_informational: true },
+    });
+    wrap(<GraphHealth />);
+    await screen.findByText('tables');
+    fireEvent.click(screen.getByRole('button', { name: 'Verify' }));
+    expect(await screen.findByText(/Live graph r9 · 2 changes \(merges, identifier edits\) since the last publish/)).toHaveTextContent('Public read model matches the tables');
   });
 
   it('shows the not-ready verify result and a cutover gate error', async () => {

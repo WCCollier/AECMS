@@ -51,6 +51,8 @@ suite('graph on a real Postgres', () => {
     await pool.query('UPDATE "recommendation_nodes" SET merged_into_id = NULL, status = \'active\'');
     await pool.query('DELETE FROM "recommendation_nodes"');
     await pool.query('DELETE FROM "recommendation_datasets"');
+    await pool.query("INSERT INTO \"recommendation_graph_state\" (key, revision, last_publish_revision) VALUES ('graph', 0, 0) ON CONFLICT (key) DO NOTHING");
+    await pool.query("UPDATE \"recommendation_graph_state\" SET revision = 0, last_publish_revision = 0, last_dataset_id = NULL");
     await pool.query("DELETE FROM \"audit_logs\" WHERE event_type LIKE 'recommendations.%'").catch(() => undefined);
   };
   const dump = async () => {
@@ -89,6 +91,15 @@ suite('graph on a real Postgres', () => {
       await pool.query(sql);
       const after = (await pool.query("SELECT count(*)::int AS n FROM pg_constraint WHERE conrelid::regclass::text LIKE 'recommendation_%'")).rows[0].n;
       expect(after).toBe(before);
+    });
+
+    it('the dataset-versioning migration is additive, idempotent and seeds exactly one state row', async () => {
+      const vsql = fs.readFileSync(path.join(__dirname, '../../prisma/migrations/20261228100000_recommendation_dataset_versioning/migration.sql'), 'utf8');
+      await pool.query(vsql);
+      await pool.query(vsql);
+      expect((await pool.query('SELECT count(*)::int AS n FROM recommendation_graph_state')).rows[0].n).toBe(1);
+      const cols = (await pool.query("SELECT column_name FROM information_schema.columns WHERE table_name = 'recommendation_datasets'")).rows.map((r) => r.column_name);
+      expect(cols).toEqual(expect.arrayContaining(['label', 'content_hash', 'base_revision', 'base_dataset_id', 'supersedes_id', 'published_revision', 'summary', 'client_run_id']));
     });
 
     it('the DB itself enforces the CHECKs and unique keys', async () => {
@@ -209,6 +220,89 @@ suite('graph on a real Postgres', () => {
       const v: any = await h.admin.verify();
       expect(v.ok).toBe(true);
       expect(v.payload_checksum.equal).toBe(true);
+    });
+  });
+  describe('dataset versioning on real tables', () => {
+    const plus = (wave: number, slug: string) =>
+      ds({ wave, seeds: ['rev-z', 'rev-a'], nodes: [...base().nodes, node(slug)], edges: [...base().edges, edge(`x-${slug}`, 'rev-a', slug)], shortlist: base().shortlist });
+    const stateRow = async () => (await pool.query('SELECT * FROM recommendation_graph_state')).rows[0];
+
+    it('assigns the wave and revision at publish, stamps the server wave and records published_revision', async () => {
+      const h = boot('tables');
+      await addPublished(h, base());
+      await h.admin.backfill(true, 'u');
+      const r0 = (await stateRow()).revision;
+      const d: any = await h.service.createDraft(plus(9, 'book-e'), 'u', { base_revision: r0 });
+      const res: any = await h.service.publish(d.id, 'u');
+      expect(res).toMatchObject({ wave: 2, published_revision: r0 + 1 });
+      const row = await prisma.recommendationDataset.findUniqueOrThrow({ where: { id: d.id } });
+      expect(row).toMatchObject({ wave: 2, label: 'wave 9', published_revision: r0 + 1, status: 'published' });
+      expect(await prisma.recommendationNode.findUniqueOrThrow({ where: { slug: 'book-e' } })).toMatchObject({ first_wave: 2, last_wave: 2 });
+      expect(await stateRow()).toMatchObject({ revision: r0 + 1, last_publish_revision: r0 + 1, last_dataset_id: d.id });
+      const v: any = await h.admin.verify();
+      expect(v.ok).toBe(true);
+    });
+
+    it('two drafts built on the same base race to publish: exactly one wins, the other is hard-blocked stale_base', async () => {
+      const h = boot('tables');
+      await addPublished(h, base());
+      await h.admin.backfill(true, 'u');
+      const r0 = (await stateRow()).revision;
+      const a: any = await h.service.createDraft(plus(2, 'book-e'), 'u', { base_revision: r0 });
+      const b: any = await h.service.createDraft(plus(2, 'book-f'), 'u', { base_revision: r0 });
+      const results = await Promise.allSettled([h.service.publish(a.id, 'u'), h.service.publish(b.id, 'u')]);
+      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+      const lost = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
+      expect(codeOf(lost.reason)).toBe('stale_base');
+      expect(await prisma.recommendationDataset.count({ where: { status: 'published' } })).toBe(1);
+      expect((await stateRow()).revision).toBe(r0 + 1);
+    });
+
+    it('an identifier edit waits for the graph lock, bumps the revision and makes an older draft soft-stale', async () => {
+      const h = boot('tables');
+      await addPublished(h, base());
+      await h.admin.backfill(true, 'u');
+      const r0 = (await stateRow()).revision;
+      const d: any = await h.service.createDraft(plus(2, 'book-e'), 'u', { base_revision: r0 });
+      const node = await prisma.recommendationNode.findUniqueOrThrow({ where: { slug: 'book-d' } });
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      const holder = prisma.$transaction(async (tx) => {
+        await lockGraph(tx as any);
+        await gate;
+      }, { timeout: 30_000 });
+      await sleep(150);
+      let done = false;
+      const op = h.admin.addIdentifier(node.id, { kind: 'asin', value: 'B00ABC1234' }, 'u').then(() => (done = true));
+      await sleep(500);
+      expect(done).toBe(false);
+      release();
+      await holder;
+      await op;
+      expect((await stateRow()).revision).toBe(r0 + 1);
+      expect(codeOf(await rejectsWith(h.service.publish(d.id, 'u')))).toBe('stale_base_ack_required');
+      await h.admin.resolve(d.id, { import_plan: { ack: { stale_base: true } } }, 'u');
+      expect(((await h.service.publish(d.id, 'u')) as any).status).toBe('published');
+    });
+
+    it('a merge bumps the revision; export lists the tombstone; verify stays green in tables mode', async () => {
+      const h = boot('tables');
+      await addPublished(h, base());
+      await h.admin.backfill(true, 'u');
+      const r0 = (await stateRow()).revision;
+      const [c, dd] = await Promise.all(['book-c', 'book-d'].map((slug) => prisma.recommendationNode.findUniqueOrThrow({ where: { slug } })));
+      await h.admin.merge(c.id, { loser_id: dd.id, acknowledge: true }, 'u');
+      expect((await stateRow()).revision).toBe(r0 + 1);
+      const ex: any = await h.admin.exportGraph();
+      expect(ex.merged_nodes).toEqual([expect.objectContaining({ uid: dd.id, slug: 'book-d', merged_into_id: c.id })]);
+      expect(ex.graph_revision).toBe(r0 + 1);
+      expect(((await h.admin.verify()) as any)).toMatchObject({ ok: true, mode: 'tables_integrity' });
+    });
+
+    it('archived rows can no longer be re-published', async () => {
+      const h = boot('tables');
+      const old = await addRow(h, base(), { status: 'archived', published_at: new Date() });
+      expect(codeOf(await rejectsWith(h.service.publish(old.id, 'u')))).toBe('archived_not_publishable');
     });
   });
 });

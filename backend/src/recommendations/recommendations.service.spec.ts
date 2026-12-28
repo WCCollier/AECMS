@@ -7,7 +7,8 @@ function make(published: any = null) {
   const prisma: any = {
     recommendationDataset: {
       create: jest.fn(async ({ data }: any) => ({ id: 'd1', ...data })),
-      findFirst: jest.fn().mockResolvedValue(published),
+      // the published row for the published / wave lookups; no draft twin unless a test says so
+      findFirst: jest.fn(async ({ where }: any = {}) => (where?.status === 'draft' ? null : published)),
       findMany: jest.fn().mockResolvedValue([]),
       findUnique: jest.fn(),
       update: jest.fn().mockResolvedValue({}),
@@ -26,7 +27,7 @@ function make(published: any = null) {
     capability: { findUnique: jest.fn().mockResolvedValue({ id: 'c' }) },
     roleCapability: { findMany: jest.fn().mockResolvedValue([]) },
     user: { findMany: jest.fn().mockResolvedValue([{ email: 'o@x.test' }]) },
-    $transaction: jest.fn(async (ops: any[]) => Promise.all(ops)),
+    $transaction: jest.fn(async (arg: any) => (typeof arg === 'function' ? arg(prisma) : Promise.all(arg))),
   };
   const audit: any = { log: jest.fn().mockResolvedValue(undefined) };
   const email: any = { send: jest.fn().mockResolvedValue({ success: true }) };
@@ -76,7 +77,13 @@ describe('RecommendationsService', () => {
     await expect(service.publish('x', 'u')).rejects.toThrow(NotFoundException);
     await expect(service.deleteDraft('x')).rejects.toThrow(NotFoundException);
     prisma.recommendationDataset.findUnique.mockResolvedValue({ id: 'p', status: 'published' });
-    await expect(service.publish('p', 'u')).rejects.toThrow(BadRequestException);
+    // only a draft can be published: published, archived and superseded rows are 409s with a stable code
+    for (const [status, code] of [['published', 'already_published'], ['archived', 'archived_not_publishable'], ['superseded', 'draft_superseded']]) {
+      prisma.recommendationDataset.findUnique.mockResolvedValue({ id: 'p', status });
+      await expect(service.publish('p', 'u')).rejects.toMatchObject({ status: 409, response: expect.objectContaining({ code }) });
+    }
+    expect(prisma.recommendationDataset.update).not.toHaveBeenCalled();
+    prisma.recommendationDataset.findUnique.mockResolvedValue({ id: 'p', status: 'published' });
     await expect(service.deleteDraft('p')).rejects.toThrow('Only drafts');
     prisma.recommendationDataset.findUnique.mockResolvedValue({ id: 'd', status: 'draft' });
     await service.deleteDraft('d');

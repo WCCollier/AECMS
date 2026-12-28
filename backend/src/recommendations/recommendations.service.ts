@@ -8,12 +8,74 @@ import { Dataset, DatasetDiff, DatasetNode, computeStats, diffDatasets, parseDat
 import { ALL_SUGGESTION_STATUSES, CreateSuggestionDto } from './dto';
 import { normalizeUrlForCompare, sanitizePlainText, validateAndNormalizeReferenceUrl } from './url-hygiene';
 import { ApplyFailedError } from './identity/apply-dataset';
-import { loadState, lockGraph } from './identity/db-state';
+import { GraphStateRow, bumpRevision, loadState, lockGraph, nextPublishWave, readGraphState } from './identity/db-state';
+import { StoredImportPlan, readStoredPlan } from './identity/import-plan';
+import { datasetContentHash } from './dataset-hash';
 import { planApply } from './identity/plan-apply';
 import { toPublicPayload } from './identity/public-payload';
 import { GraphEngine, apiError, publicPlan } from './graph-engine.service';
 
 export const MODULE_KEY = 'recommendations';
+
+/** Optional versioning metadata a client may send with a dataset (all additive; `{ dataset }` alone still works). */
+export interface DraftMeta {
+  label?: string | null;
+  summary?: string | null;
+  base_revision?: number | null;
+  base_dataset_id?: string | null;
+  supersedes_draft_id?: string | null;
+  client_run_id?: string | null;
+}
+
+export type BaseStatus = 'current' | 'stale_soft' | 'stale_hard' | 'unknown';
+
+/** `unknown` = legacy draft (no base). `stale_hard` = another publish happened since the base. `stale_soft` = only merges / identifier edits / backfills. */
+export function baseStatusOf(base: number | null | undefined, state: { revision: number; last_publish_revision: number }): BaseStatus {
+  if (base === null || base === undefined) return 'unknown';
+  if (base < state.last_publish_revision) return 'stale_hard';
+  if (base < state.revision) return 'stale_soft';
+  return 'current';
+}
+
+/** Only a draft can be published. Restoring an archived dataset is an explicit, forward-only Phase B action. */
+export function assertPublishable(status: string): void {
+  if (status === 'draft') return;
+  const why: Record<string, [string, string]> = {
+    published: ['already_published', 'Dataset is already published'],
+    archived: ['archived_not_publishable', 'An archived dataset cannot be published again. Submit it as a new draft instead.'],
+    superseded: ['draft_superseded', 'This draft was superseded by a newer draft and cannot be published.'],
+  };
+  const [code, message] = why[status] ?? ['not_a_draft', `Only a draft can be published (this dataset is ${status})`];
+  throw apiError(409, code, message);
+}
+
+const trimOrNull = (v: unknown, max: number, field: string): string | null => {
+  if (v === undefined || v === null) return null;
+  if (typeof v !== 'string') throw new BadRequestException(`${field} must be a string`);
+  const t = v.trim();
+  if (!t) return null;
+  if (t.length > max) throw new BadRequestException(`${field} must be at most ${max} characters`);
+  if (HTML_TAG.test(t)) throw new BadRequestException(`${field} must be plain text (no HTML)`);
+  return t;
+};
+
+export function validateDraftMeta(m: DraftMeta): {
+  label: string | null; summary: string | null; base_revision: number | null; base_dataset_id: string | null; supersedes_draft_id: string | null; client_run_id: string | null;
+} {
+  let base_revision: number | null = null;
+  if (m.base_revision !== undefined && m.base_revision !== null) {
+    if (!Number.isInteger(m.base_revision) || m.base_revision < 0) throw new BadRequestException('base_revision must be a non-negative integer');
+    base_revision = m.base_revision;
+  }
+  return {
+    label: trimOrNull(m.label, 120, 'label'),
+    summary: trimOrNull(m.summary, 2000, 'summary'),
+    base_revision,
+    base_dataset_id: trimOrNull(m.base_dataset_id, 64, 'base_dataset_id'),
+    supersedes_draft_id: trimOrNull(m.supersedes_draft_id, 64, 'supersedes_draft_id'),
+    client_run_id: trimOrNull(m.client_run_id, 120, 'client_run_id'),
+  };
+}
 export const RATE_LIMIT_MAX = 5;
 export const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
 
@@ -154,34 +216,119 @@ export class RecommendationsService {
 
   // ── Datasets (admin / MCP) ────────────────────────────────────────────────
 
-  /** Validates and stores a draft. Accepts an object or a JSON string. */
-  async createDraft(input: unknown, userId?: string) {
+  /**
+   * Validates and stores a draft. Accepts an object or a JSON string.
+   *
+   * Versioning (Phase A): `wave` stays accepted (the schema requires it) but is only a label here; the server assigns
+   * the real wave at publish. The server hashes the validated content (without generated_at / wave); an identical
+   * open draft is returned instead of a twin (`deduplicated: true`). `supersedes_draft_id` retires a prior draft
+   * (soft: status `superseded`, row kept) and carries its decisions over, unconfirmed.
+   *
+   * Dedup vs supersede: a hash match never swallows the supersede intent. If the matching draft IS the one named in
+   * `supersedes_draft_id` there is nothing to replace (returned as deduplicated, no change). If it is a different
+   * draft, the named draft is still superseded, by the existing matching draft (link recorded on it).
+   */
+  async createDraft(input: unknown, userId?: string, meta: DraftMeta = {}) {
     const parsed = parseDataset(input);
     if (!parsed.ok) throw new BadRequestException({ message: 'Invalid dataset', errors: parsed.errors });
     const data = parsed.data;
+    const m = validateDraftMeta(meta);
     const stats = computeStats(data);
-    const row = await this.prisma.recommendationDataset.create({
-      data: {
-        wave: data.wave,
-        generated_at: new Date(data.generated_at),
-        status: 'draft',
-        payload: data as any,
-        stats: stats as any,
-        created_by: userId ?? null,
-      },
-    });
-    await this.audit.log({
-      event_type: 'recommendations.dataset_submitted',
-      user_id: userId,
-      resource_type: 'recommendation_dataset',
-      resource_id: row.id,
-      metadata: { wave: data.wave, ...stats },
-    });
+    const content_hash = datasetContentHash(data);
+    const label = m.label ?? `wave ${data.wave}`;
+
+    const gstate = this.engine ? await readGraphState(this.prisma) : { revision: 0, last_publish_revision: 0, last_dataset_id: null };
+    if (m.base_revision !== null && m.base_revision > gstate.revision) {
+      throw new BadRequestException({ message: `base_revision ${m.base_revision} is ahead of the live graph revision ${gstate.revision}`, code: 'base_revision_ahead' });
+    }
+    const base_status = baseStatusOf(m.base_revision, gstate);
+
+    const supersedeTarget = m.supersedes_draft_id ? await this.prisma.recommendationDataset.findUnique({ where: { id: m.supersedes_draft_id } }) : null;
+    if (m.supersedes_draft_id) {
+      if (!supersedeTarget) throw apiError(404, 'supersede_target_not_found', 'The draft named in supersedes_draft_id does not exist');
+      if (supersedeTarget.status !== 'draft') {
+        throw apiError(409, 'supersede_invalid', `Only an open draft can be superseded (that dataset is ${supersedeTarget.status})`);
+      }
+    }
+
     const published = await this.findPublished();
+    const publishedHash = published ? (published as any).content_hash ?? datasetContentHash(published.payload as any) : null;
+    const already_live = !!publishedHash && publishedHash === content_hash;
+
+    const twin = await this.prisma.recommendationDataset.findFirst({ where: { status: 'draft', content_hash }, orderBy: { created_at: 'asc' } });
+
+    let row: any;
+    let deduplicated = false;
+    let superseded_draft_id: string | null = null;
+    let carried: { kept: number; dropped: string[] } | null = null;
+
+    if (twin) {
+      deduplicated = true;
+      row = twin;
+      if (supersedeTarget && supersedeTarget.id !== twin.id) {
+        // The same content is already an open draft: link it as the successor of the named draft.
+        const res = await this.prisma.$transaction(async (tx: any) => {
+          const target = await tx.recommendationDataset.findUnique({ where: { id: supersedeTarget.id } });
+          if (!target || target.status !== 'draft') throw apiError(409, 'supersede_invalid', 'The draft to supersede is no longer an open draft');
+          const plan = (twin as any).import_plan ? null : await this.carryDecisions(tx, target.import_plan, data);
+          await tx.recommendationDataset.update({ where: { id: target.id }, data: { status: 'superseded' } });
+          const patch: Record<string, unknown> = { supersedes_id: (twin as any).supersedes_id ?? target.id };
+          if (plan?.plan) patch.import_plan = plan.plan as any;
+          await tx.recommendationDataset.update({ where: { id: twin.id }, data: patch });
+          return plan;
+        });
+        superseded_draft_id = supersedeTarget.id;
+        carried = res ? { kept: res.kept, dropped: res.dropped } : null;
+        await this.auditSupersede(userId, supersedeTarget.id, twin.id);
+      }
+    } else {
+      const res = await this.prisma.$transaction(async (tx: any) => {
+        let carry: Awaited<ReturnType<RecommendationsService['carryDecisions']>> | null = null;
+        if (supersedeTarget) {
+          const target = await tx.recommendationDataset.findUnique({ where: { id: supersedeTarget.id } });
+          if (!target || target.status !== 'draft') throw apiError(409, 'supersede_invalid', 'The draft to supersede is no longer an open draft');
+          carry = await this.carryDecisions(tx, target.import_plan, data);
+          await tx.recommendationDataset.update({ where: { id: target.id }, data: { status: 'superseded' } });
+        }
+        const created = await tx.recommendationDataset.create({
+          data: {
+            wave: data.wave,
+            generated_at: new Date(data.generated_at),
+            status: 'draft',
+            payload: data as any,
+            stats: stats as any,
+            created_by: userId ?? null,
+            label,
+            content_hash,
+            base_revision: m.base_revision,
+            base_dataset_id: m.base_dataset_id,
+            supersedes_id: supersedeTarget?.id ?? null,
+            summary: m.summary,
+            client_run_id: m.client_run_id,
+            ...(carry?.plan ? { import_plan: carry.plan as any } : {}),
+          },
+        });
+        return { created, carry };
+      });
+      row = res.created;
+      if (supersedeTarget) {
+        superseded_draft_id = supersedeTarget.id;
+        carried = res.carry ? { kept: res.carry.kept, dropped: res.carry.dropped } : null;
+      }
+      await this.audit.log({
+        event_type: 'recommendations.dataset_submitted',
+        user_id: userId,
+        resource_type: 'recommendation_dataset',
+        resource_id: row.id,
+        metadata: { wave: data.wave, label, content_hash, base_revision: m.base_revision, supersedes: superseded_draft_id, client_run_id: m.client_run_id, ...stats },
+      });
+      if (superseded_draft_id) await this.auditSupersede(userId, superseded_draft_id, row.id);
+    }
+
     let apply_plan: ReturnType<typeof publicPlan> | null = null;
     if (this.engine) {
       try {
-        apply_plan = publicPlan(await this.engine.previewPlan(data, null));
+        apply_plan = publicPlan(await this.engine.previewPlan(row.payload as Dataset, row.import_plan ?? null));
       } catch (err) {
         this.logger.warn(`apply_plan unavailable: ${err instanceof Error ? err.message : String(err)}`);
       }
@@ -189,11 +336,67 @@ export class RecommendationsService {
     return {
       id: row.id,
       wave: row.wave,
+      label: row.label ?? label,
       status: 'draft' as const,
-      stats,
+      stats: deduplicated ? row.stats ?? stats : stats,
+      deduplicated,
+      idempotent: deduplicated,
+      already_live,
+      superseded_draft_id,
+      carried_decisions: carried,
+      content_hash,
+      base_revision: row.base_revision ?? null,
+      base_status,
+      graph_revision: gstate.revision,
       diff_vs_published: diffDatasets(data, published ? (published.payload as unknown as Dataset) : null),
       apply_plan,
     };
+  }
+
+  private async auditSupersede(userId: string | undefined, supersededId: string, byId: string) {
+    await this.audit.log({
+      event_type: 'recommendations.dataset_superseded',
+      user_id: userId,
+      resource_type: 'recommendation_dataset',
+      resource_id: supersededId,
+      metadata: { superseded_by: byId },
+    });
+  }
+
+  /**
+   * The decisions of a superseded draft, re-validated against the new snapshot: entries for slugs no longer in it, or
+   * pointing at nodes that no longer exist, are dropped. Never confirmed (saved_at / saved_by cleared) and the
+   * archive / stale-base acknowledgements are never carried: they described a different snapshot and base.
+   */
+  private async carryDecisions(tx: any, prevRaw: unknown, data: Dataset): Promise<{ plan: StoredImportPlan | null; kept: number; dropped: string[] }> {
+    const prev = readStoredPlan(prevRaw);
+    const slugs = new Set(data.nodes.map((n) => n.id));
+    const dropped: string[] = [];
+    const entries = Object.entries(prev.nodes).filter(([slug]) => {
+      if (slugs.has(slug)) return true;
+      dropped.push(slug);
+      return false;
+    });
+    const uids = new Set<string>();
+    for (const [, d] of entries) {
+      if (d.uid) uids.add(d.uid);
+      if (d.merge_into) uids.add(d.merge_into);
+    }
+    const have = new Set<string>();
+    if (uids.size) for (const f of await tx.recommendationNode.findMany({ where: { id: { in: [...uids] } }, select: { id: true } })) have.add(f.id);
+    const nodes: StoredImportPlan['nodes'] = {};
+    for (const [slug, d] of entries) {
+      if ((d.uid && !have.has(d.uid)) || (d.merge_into && !have.has(d.merge_into))) dropped.push(slug);
+      else nodes[slug] = d;
+    }
+    const ack = {
+      merges: prev.ack.merges.filter((s) => slugs.has(s)),
+      reclaim_merged_alias: prev.ack.reclaim_merged_alias.filter((s) => slugs.has(s)),
+      mass_archive: false,
+      stale_base: false,
+    };
+    const kept = Object.keys(nodes).length + ack.merges.length + ack.reclaim_merged_alias.length;
+    return { plan: kept ? { version: 1, nodes, ack, saved_at: null, saved_by: null } : null, kept, dropped };
   }
 
   async listDatasets() {
@@ -210,6 +413,15 @@ export class RecommendationsService {
         this.logger.warn(`plan_summary unavailable: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
+    let gstate: GraphStateRow | null = null;
+    if (this.engine) {
+      try {
+        gstate = await readGraphState(this.prisma);
+      } catch (err) {
+        this.logger.warn(`graph revision unavailable: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    const wave = this.engine && rows.some((r) => r.status === 'draft') ? await nextPublishWave(this.prisma).catch(() => null) : null;
     return rows.map((r) => {
       const diff: DatasetDiff | null =
         r.status === 'draft'
@@ -219,7 +431,8 @@ export class RecommendationsService {
       let plan_blocking: boolean | null = null;
       if (state && r.status === 'draft') {
         try {
-          const plan = planApply({ dataset: r.payload as unknown as Dataset, importPlan: (r as any).import_plan, state, mode: 'strict' });
+          const dataset = wave ? { ...(r.payload as unknown as Dataset), wave } : (r.payload as unknown as Dataset);
+          const plan = planApply({ dataset, importPlan: (r as any).import_plan, state, mode: 'strict' });
           plan_summary = plan.summary;
           plan_blocking = plan.blocking;
         } catch {
@@ -227,59 +440,129 @@ export class RecommendationsService {
         }
       }
       const plan = ((r as any).import_plan ?? null) as { saved_at?: string | null } | null;
+      const x = r as any;
       return {
         id: r.id,
         wave: r.wave,
+        label: x.label ?? null,
         status: r.status,
         generated_at: r.generated_at,
         published_at: r.published_at,
         stats: r.stats,
         created_at: r.created_at,
+        content_hash: x.content_hash ?? null,
+        base_revision: x.base_revision ?? null,
+        base_dataset_id: x.base_dataset_id ?? null,
+        supersedes_id: x.supersedes_id ?? null,
+        published_revision: x.published_revision ?? null,
+        summary: x.summary ?? null,
+        client_run_id: x.client_run_id ?? null,
+        graph_revision: gstate?.revision ?? null,
+        base_status: r.status === 'draft' && gstate ? baseStatusOf(x.base_revision ?? null, gstate) : null,
         diff_vs_published: diff,
         plan_summary,
         plan_blocking,
         plan_confirmed: !!plan?.saved_at,
-        applied_at: (r as any).applied_at ?? null,
-        import_report: (r as any).import_report ?? null,
+        applied_at: x.applied_at ?? null,
+        import_report: x.import_report ?? null,
       };
     });
   }
 
+  /**
+   * Publishes a DRAFT. Only `draft` rows qualify: `published`, `archived` and `superseded` rows are rejected (an explicit
+   * forward-only restore is Phase B). The server assigns the wave (highest published wave + 1) inside the graph lock.
+   */
   async publish(id: string, userId: string) {
     const row = await this.prisma.recommendationDataset.findUnique({ where: { id } });
     if (!row) throw new NotFoundException('Dataset not found');
-    if (row.status === 'published') throw new BadRequestException('Dataset is already published');
+    assertPublishable(row.status);
     const tables = !!this.engine && (await this.engine.getGraphSource()) === 'tables';
     if (this.engine) await this.engine.warmUp();
     return tables ? this.publishTables(row, userId) : this.publishDataset(row, userId);
   }
 
-  /** Mode `dataset`: today's exact transaction, then a separate, never-fatal shadow apply (PRD 17, 8.6). */
+  /**
+   * The checks every publish makes INSIDE the graph lock: the row must still be a draft, and its base must not be stale.
+   *   - competing PUBLISH since base_revision  -> hard block (409 stale_base); nothing overrides it
+   *   - only admin merges / identifier edits / backfills since base_revision -> needs `ack.stale_base` in the draft's plan
+   *   - base_revision null (legacy draft) -> allowed, with a note
+   * A backfill or reapply bumps the revision but is not a publish, so it grades like an admin edit (soft): it re-applies
+   * the already-published dataset and cannot revert anything a draft was built on.
+   */
+  private async guardPublish(tx: any, fresh: any): Promise<{ base_status: BaseStatus; notes: string[]; wave: number }> {
+    assertPublishable(fresh.status);
+    const st = await readGraphState(tx);
+    const base_status = baseStatusOf(fresh.base_revision ?? null, st);
+    const notes: string[] = [];
+    if (base_status === 'stale_hard') {
+      throw apiError(409, 'stale_base', `Another dataset was published after this draft's base (draft built on revision ${fresh.base_revision}, last publish at ${st.last_publish_revision}). Re-pull the live graph and submit a new snapshot.`, {
+        base_revision: fresh.base_revision, graph_revision: st.revision, last_publish_revision: st.last_publish_revision,
+      });
+    }
+    if (base_status === 'stale_soft') {
+      if (!readStoredPlan(fresh.import_plan).ack.stale_base) {
+        throw apiError(409, 'stale_base_ack_required', `The graph changed (merges or identifier edits) after this draft's base: revision ${fresh.base_revision} -> ${st.revision}. Review and acknowledge, or submit a fresh snapshot.`, {
+          base_revision: fresh.base_revision, graph_revision: st.revision, last_publish_revision: st.last_publish_revision, options: ['ack.stale_base'],
+        });
+      }
+      notes.push('stale_base_acknowledged');
+    }
+    if (base_status === 'unknown') notes.push('legacy_draft_without_base_revision');
+    return { base_status, notes, wave: await nextPublishWave(tx) };
+  }
+
+  /** Mode `dataset`: today's exact flip (now under the graph lock, with the guard), then a separate, never-fatal shadow apply (PRD 17, 8.6). */
   private async publishDataset(row: any, userId: string) {
     const id: string = row.id;
     const now = new Date();
-    await this.prisma.$transaction([
-      this.prisma.recommendationDataset.updateMany({ where: { status: 'published' }, data: { status: 'archived' } }),
-      this.prisma.recommendationDataset.update({
-        where: { id },
-        data: { status: 'published', published_at: now, published_by: userId },
-      }),
-    ]);
+    let wave: number;
+    let published_revision: number | null = null;
+    let guard: { base_status: BaseStatus; notes: string[] } = { base_status: 'unknown', notes: [] };
+    let fresh: any = row;
+    if (this.engine) {
+      const engine = this.engine;
+      const res = await engine.runInTx(async (tx) => {
+        await lockGraph(tx);
+        const f = await tx.recommendationDataset.findUnique({ where: { id } });
+        if (!f) throw new NotFoundException('Dataset not found');
+        const g = await this.guardPublish(tx, f);
+        const revision = await bumpRevision(tx, { publishedDatasetId: id });
+        await tx.recommendationDataset.updateMany({ where: { status: 'published' }, data: { status: 'archived' } });
+        const updated = await tx.recommendationDataset.update({
+          where: { id },
+          data: { status: 'published', published_at: now, published_by: userId, wave: g.wave, published_revision: revision },
+        });
+        return { g, revision, updated };
+      });
+      wave = res.g.wave;
+      published_revision = res.revision;
+      guard = res.g;
+      fresh = res.updated;
+    } else {
+      wave = await nextPublishWave(this.prisma);
+      await this.prisma.$transaction([
+        this.prisma.recommendationDataset.updateMany({ where: { status: 'published' }, data: { status: 'archived' } }),
+        this.prisma.recommendationDataset.update({ where: { id }, data: { status: 'published', published_at: now, published_by: userId, wave } }),
+      ]);
+    }
     await this.audit.log({
       event_type: 'recommendations.dataset_published',
       user_id: userId,
       resource_type: 'recommendation_dataset',
       resource_id: id,
-      metadata: { wave: row.wave },
+      metadata: { wave, label: row.label ?? null, client_wave: row.wave, published_revision, base_revision: row.base_revision ?? null, base_status: guard.base_status, notes: guard.notes },
     });
-    if (!this.engine) return { id, status: 'published', published_at: now };
-    return { id, status: 'published', published_at: now, table_apply: await this.shadowApply(row, userId) };
+    const out = { id, status: 'published', published_at: now, wave, published_revision, base_status: guard.base_status, notes: guard.notes };
+    if (!this.engine) return out;
+    return { ...out, table_apply: await this.shadowApply({ ...fresh, wave }, userId) };
   }
 
   private async shadowApply(row: any, userId: string): Promise<'ok' | 'applied_with_defaults' | 'failed'> {
     const engine = this.engine!;
     try {
-      const { report } = await engine.runInTx((tx) => engine.applyRow(tx, row, 'publish', 'shadow'));
+      // The publish flip already bumped the revision; the shadow apply must not bump it a second time.
+      const { report } = await engine.runInTx((tx) => engine.applyRow(tx, row, 'publish', 'shadow', { bump: false }));
       this.logger.log(`Shadow apply of wave ${row.wave}: ${JSON.stringify(report.counts)} defaults=${report.defaulted_decisions.length} in ${report.duration_ms}ms`);
       await this.audit.log({
         event_type: 'recommendations.graph_applied',
@@ -304,32 +587,40 @@ export class RecommendationsService {
     }
   }
 
-  /** Mode `tables`: ONE transaction; any blocking item, error or timeout rolls the whole publish back. */
+  /** Mode `tables`: ONE transaction; any blocking item, stale base, error or timeout rolls the whole publish back. */
   private async publishTables(row: any, userId: string) {
     const engine = this.engine!;
     const id: string = row.id;
     const now = new Date();
-    const { report } = await engine.runInTx(async (tx) => {
+    const done = await engine.runInTx(async (tx) => {
       await lockGraph(tx);
       const fresh = await tx.recommendationDataset.findUnique({ where: { id } });
       if (!fresh) throw new NotFoundException('Dataset not found');
-      if (fresh.status === 'published') throw new BadRequestException('Dataset is already published');
-      const applied = await engine.applyRow(tx, fresh as any, 'publish', 'strict');
+      const guard = await this.guardPublish(tx, fresh);
+      // The server owns the sequence: the stamped wave is the previous published wave + 1, whatever the client sent.
+      const applied = await engine.applyRow(tx, { ...(fresh as any), wave: guard.wave }, 'publish', 'strict');
       await tx.recommendationDataset.updateMany({ where: { status: 'published' }, data: { status: 'archived' } });
-      await tx.recommendationDataset.update({ where: { id }, data: { status: 'published', published_at: now, published_by: userId } });
-      return applied;
+      await tx.recommendationDataset.update({
+        where: { id },
+        data: { status: 'published', published_at: now, published_by: userId, wave: guard.wave, published_revision: applied.revision },
+      });
+      return { applied, guard, label: (fresh as any).label ?? null, client_wave: fresh.wave, base_revision: (fresh as any).base_revision ?? null };
     }).catch((err) => {
       if (err instanceof ApplyFailedError) throw apiError(409, err.code, `The apply failed: ${err.code}`);
       throw err;
     });
+    const { applied, guard } = done;
     await this.audit.log({
       event_type: 'recommendations.dataset_published',
       user_id: userId,
       resource_type: 'recommendation_dataset',
       resource_id: id,
-      metadata: { wave: row.wave, apply: { mode: 'strict', counts: report.counts } },
+      metadata: {
+        wave: guard.wave, label: done.label, client_wave: done.client_wave, published_revision: applied.revision, base_revision: done.base_revision,
+        base_status: guard.base_status, notes: guard.notes, apply: { mode: 'strict', counts: applied.report.counts },
+      },
     });
-    return { id, status: 'published', published_at: now, table_apply: 'ok' as const };
+    return { id, status: 'published', published_at: now, wave: guard.wave, published_revision: applied.revision, base_status: guard.base_status, notes: guard.notes, table_apply: 'ok' as const };
   }
 
   async deleteDraft(id: string, userId?: string) {

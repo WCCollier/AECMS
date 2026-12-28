@@ -25,19 +25,25 @@ interface ApplyPlan { blocking: boolean; blocking_items: BlockingItem[]; warning
 interface StoredPlan {
   version: 1;
   nodes: Record<string, { action?: string; uid?: string; merge_into?: string; slug_collision?: string; rename_to?: string; skip_identifiers?: string[] }>;
-  ack: { merges: string[]; mass_archive: boolean; reclaim_merged_alias: string[] };
+  ack: { merges: string[]; mass_archive: boolean; reclaim_merged_alias: string[]; stale_base: boolean };
   /** Server-set audit fields; null/absent until the operator has saved decisions. */
   saved_at?: string | null;
   saved_by?: string | null;
 }
 /** GET /plan and POST /resolve: resolve omits dataset_id. */
-interface PlanResponse { dataset_id?: string; import_plan: StoredPlan; apply_plan: ApplyPlan }
+interface PlanResponse {
+  dataset_id?: string;
+  import_plan: StoredPlan;
+  apply_plan: ApplyPlan;
+  /** GET /plan only, drafts only: where the draft's base stands against the live graph. */
+  base?: { base_revision: number | null; graph_revision: number; last_publish_revision: number; base_status: 'current' | 'stale_soft' | 'stale_hard' | 'unknown' } | null;
+}
 
-const emptyPlan = (): StoredPlan => ({ version: 1, nodes: {}, ack: { merges: [], mass_archive: false, reclaim_merged_alias: [] } });
+const emptyPlan = (): StoredPlan => ({ version: 1, nodes: {}, ack: { merges: [], mass_archive: false, reclaim_merged_alias: [], stale_base: false } });
 const hydratePlan = (p: StoredPlan | null | undefined): StoredPlan => ({
   version: 1,
   nodes: p?.nodes ?? {},
-  ack: { merges: p?.ack?.merges ?? [], mass_archive: p?.ack?.mass_archive ?? false, reclaim_merged_alias: p?.ack?.reclaim_merged_alias ?? [] },
+  ack: { merges: p?.ack?.merges ?? [], mass_archive: p?.ack?.mass_archive ?? false, reclaim_merged_alias: p?.ack?.reclaim_merged_alias ?? [], stale_base: p?.ack?.stale_base ?? false },
 });
 
 const SUMMARY_LABELS: [keyof PlanSummary, string][] = [
@@ -54,10 +60,36 @@ const BLOCK_HELP: Record<string, string> = {
   slug_collision: 'This slug belongs to a retired node. Choose what the dataset entry means.',
   identifier_conflict: 'A strong identifier (ISBN, ASIN, …) already belongs to another node.',
   uid_mismatch: 'The uid in the dataset does not match the node found by slug.',
-  mass_archive: 'This wave would archive an unusually large share of the graph.',
+  mass_archive: 'Nodes missing from this snapshot will be archived (hidden from the live graph, kept in the database).',
   kind_change_with_readers: 'A node changes kind while readers have it saved.',
   merge_unacknowledged: 'A merge needs your acknowledgement. Merging cannot be undone.',
 };
+
+/** Explicit, counted confirmation that nodes absent from the snapshot get archived. Required for even one node. */
+function ArchiveConfirm({ item, checked, onChange }: { item: BlockingItem; checked: boolean; onChange: (v: boolean) => void }) {
+  const n = Number(item.archive_count ?? 0);
+  const threshold = Number(item.threshold ?? 0);
+  const sample = Array.isArray(item.sample) ? (item.sample as string[]) : [];
+  const large = item.large === true;
+  return (
+    <div className="space-y-1">
+      {large && (
+        <p role="alert" className="font-semibold text-red-700">
+          Large share of the graph: {n} nodes would be archived (the usual limit is {threshold}). This is often a partial or filtered snapshot. Check the file before confirming.
+        </p>
+      )}
+      {sample.length > 0 && (
+        <p>
+          Would be archived: <span className="font-mono">{sample.join(', ')}{n > sample.length ? `, … and ${n - sample.length} more` : ''}</span>
+        </p>
+      )}
+      <label className="flex items-center gap-2">
+        <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+        I confirm that {n} node{n === 1 ? '' : 's'} will be archived{large ? ' (a large share of the graph)' : ''}
+      </label>
+    </div>
+  );
+}
 
 /** Decisions for one draft: shows the dry-run plan, saves operator decisions, rehearses. Nothing here publishes. */
 export function PlanPanel({ datasetId, onChanged }: { datasetId: string; onChanged: () => void }) {
@@ -123,6 +155,25 @@ export function PlanPanel({ datasetId, onChanged }: { datasetId: string; onChang
       {warnings.map((w, i) => (
         <p key={i} className="text-amber-700">{w.message}</p>
       ))}
+      {data.base?.base_status === 'stale_hard' && (
+        <div role="alert" className="rounded border border-red-500/40 bg-red-500/10 p-2">
+          <p className="font-semibold">Stale base: this draft cannot be published</p>
+          <p>Another dataset was published after this draft was built (draft base r{data.base.base_revision}, last publish r{data.base.last_publish_revision}). Publishing it would silently revert that work. Ask for a fresh snapshot built on the live graph; no acknowledgement overrides this.</p>
+        </div>
+      )}
+      {data.base?.base_status === 'stale_soft' && (
+        <div className="rounded border border-amber-500/40 bg-amber-500/10 p-2 space-y-1">
+          <p className="font-semibold">The graph changed since this draft&apos;s base</p>
+          <p>Merges or identifier edits happened after r{data.base.base_revision} (live is now r{data.base.graph_revision}). No other dataset was published, and the planner keeps those edits, but check the plan below.</p>
+          <label className="flex items-center gap-2">
+            <input type="checkbox" checked={plan.ack.stale_base} onChange={(e) => setPlan((p) => ({ ...p, ack: { ...p.ack, stale_base: e.target.checked } }))} />
+            I have reviewed the changes since r{data.base.base_revision} and want to publish anyway
+          </label>
+        </div>
+      )}
+      {data.base?.base_status === 'unknown' && (
+        <p className="text-text-muted">This draft was uploaded without a base revision, so it cannot be checked against later changes.</p>
+      )}
       {blockingItems.map((b, i) => (
         <div key={`${b.code}-${b.slug ?? i}`} className="rounded border border-red-500/40 bg-red-500/10 p-2 space-y-1">
           <p className="font-semibold">{b.code.replace(/_/g, ' ')}{b.slug ? <span className="font-mono"> · {b.slug}</span> : null}</p>
@@ -142,10 +193,7 @@ export function PlanPanel({ datasetId, onChanged }: { datasetId: string; onChang
             <input aria-label={`New slug for ${b.slug}`} value={plan.nodes[b.slug]?.rename_to ?? ''} onChange={(e) => setNode(b.slug!, { rename_to: e.target.value })} className="ml-2 rounded border border-border bg-background p-1 font-mono" placeholder="new-slug" />
           )}
           {b.code === 'mass_archive' && (
-            <label className="flex items-center gap-2">
-              <input type="checkbox" checked={plan.ack.mass_archive} onChange={(e) => setPlan((p) => ({ ...p, ack: { ...p.ack, mass_archive: e.target.checked } }))} />
-              I understand this wave archives many nodes
-            </label>
+            <ArchiveConfirm item={b} checked={plan.ack.mass_archive} onChange={(v) => setPlan((p) => ({ ...p, ack: { ...p.ack, mass_archive: v } }))} />
           )}
           {b.code === 'merge_unacknowledged' && b.slug && (
             <label className="flex items-center gap-2">
@@ -298,7 +346,7 @@ export function Nodes() {
   );
 }
 
-interface Verify { ok: boolean; error?: string; counts: Record<string, number>; blocking_items?: number; defaulted_decisions?: number; second_apply_changes?: number; rehearsal: { recorded: boolean; kind: string | null; at: string | null } }
+interface Verify { ok: boolean; error?: string; counts: Record<string, number>; blocking_items?: number; defaulted_decisions?: number; second_apply_changes?: number; mode?: 'dataset_parity' | 'tables_integrity'; graph_revision?: number; changes_since_publish?: number; payload_comparison_informational?: boolean; read_model_matches_tables?: boolean; rehearsal: { recorded: boolean; kind: string | null; at: string | null } }
 
 export function GraphHealth() {
   const { data: flags, mutate: mutateFlags } = useSWR<{ graph_source: 'dataset' | 'tables' }>('/recommendations/admin/flags', fetcher);
@@ -344,6 +392,11 @@ export function GraphHealth() {
           <p className="font-semibold">{verify.ok ? 'Verify: all checks pass' : `Verify: not ready${verify.error ? ` (${verify.error})` : ''}`}</p>
           <p className="text-xs">{verify.counts.nodes_active} active nodes · {verify.counts.edges_active} active edges · {verify.counts.seeds} seeds</p>
           <p className="text-xs">Blocking items: {verify.blocking_items ?? 0} · Defaulted decisions: {verify.defaulted_decisions ?? 0}</p>
+          {verify.mode === 'tables_integrity' && (
+            <p className="text-xs">
+              Live graph r{verify.graph_revision ?? '?'} · {verify.changes_since_publish ?? 0} change{verify.changes_since_publish === 1 ? '' : 's'} (merges, identifier edits) since the last publish. Comparison with the published file is informational: the tables are the live truth. Public read model {verify.read_model_matches_tables ? 'matches' : 'DOES NOT MATCH'} the tables.
+            </p>
+          )}
           <p className="text-xs">Rehearsal: {verify.rehearsal.recorded ? `recorded (${verify.rehearsal.kind}) ${verify.rehearsal.at ?? ''}` : 'none recorded since the last backfill'}</p>
         </div>
       )}

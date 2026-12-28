@@ -19,6 +19,7 @@ const NEW_ROUTES: [string, string, number][] = [
   ['rehearse', 'admin/datasets/:id/rehearse', 1],
   ['reapply', 'admin/datasets/:id/reapply', 1],
   ['exportGraph', 'admin/graph/export', 0],
+  ['graphStatus', 'admin/graph/status', 0],
   ['backfill', 'admin/graph/backfill', 1],
   ['verify', 'admin/graph/verify', 0],
   ['nodes', 'admin/nodes', 0],
@@ -39,6 +40,16 @@ describe('graph admin routes (PRD 17, 8.9)', () => {
     expect(Reflect.getMetadata(PUBLIC_CACHE_KEY, proto[m])).toBeUndefined();
   });
 
+  it('the upload route accepts a bare dataset or an { dataset, ...versioning } envelope', async () => {
+    const svc: any = { createDraft: jest.fn().mockResolvedValue({ id: 'd' }) };
+    const ctrl = new RecommendationsController(svc, {} as any, {} as any, {} as any);
+    const req = { user: { id: 'u9' } };
+    await ctrl.upload({ schema_version: 1, nodes: [], edges: [] }, req);
+    expect(svc.createDraft).toHaveBeenLastCalledWith({ schema_version: 1, nodes: [], edges: [] }, 'u9');
+    await ctrl.upload({ dataset: { nodes: [] }, label: 'L', base_revision: 4, supersedes_draft_id: 'old' }, req);
+    expect(svc.createDraft).toHaveBeenLastCalledWith({ nodes: [] }, 'u9', expect.objectContaining({ label: 'L', base_revision: 4, supersedes_draft_id: 'old' }));
+  });
+
   it('has no match-index route in PR 0 (it ships in PR 1)', () => {
     const paths = Object.getOwnPropertyNames(proto)
       .filter((n) => n !== 'constructor' && typeof Object.getOwnPropertyDescriptor(proto, n)?.value === 'function')
@@ -54,7 +65,7 @@ describe('graph admin routes (PRD 17, 8.9)', () => {
   });
 
   it('delegates with the acting user id', async () => {
-    const g: any = Object.fromEntries(['plan', 'resolve', 'rehearse', 'reapply', 'backfill', 'merge', 'setFlags', 'addIdentifier'].map((k) => [k, jest.fn().mockResolvedValue({ k })]));
+    const g: any = Object.fromEntries(['plan', 'resolve', 'rehearse', 'reapply', 'backfill', 'merge', 'setFlags', 'addIdentifier', 'removeIdentifier'].map((k) => [k, jest.fn().mockResolvedValue({ k })]));
     const ctrl = new RecommendationsController({} as any, {} as any, {} as any, g);
     const req = { user: { id: 'u9' } };
     await ctrl.rehearse('d1', req);
@@ -71,6 +82,8 @@ describe('graph admin routes (PRD 17, 8.9)', () => {
     expect(g.merge).toHaveBeenCalledWith('s', { loser_id: 'l', acknowledge: true }, 'u9');
     await ctrl.setFlags({ graph_source: 'dataset' }, req);
     expect(g.setFlags).toHaveBeenCalledWith({ graph_source: 'dataset' }, 'u9');
+    await ctrl.removeIdentifier('n1', 'i1', req);
+    expect(g.removeIdentifier).toHaveBeenCalledWith('n1', 'i1', 'u9');
   });
 });
 

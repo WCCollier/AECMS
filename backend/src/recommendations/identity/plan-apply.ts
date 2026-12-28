@@ -139,7 +139,7 @@ export function planApply(input: PlanInput): ApplyPlan {
   const { dataset, state, mode } = input;
   const importPlan = input.importPlan ?? emptyImportPlan();
   const decisions = importPlan.nodes ?? {};
-  const ack = importPlan.ack ?? { merges: [], mass_archive: false, reclaim_merged_alias: [] };
+  const ack = importPlan.ack ?? { merges: [], mass_archive: false, reclaim_merged_alias: [], stale_base: false };
   const readers = input.readers ?? new Map<string, number>();
   const newId = input.newId ?? crypto.randomUUID;
   const wave = dataset.wave;
@@ -630,9 +630,17 @@ export function planApply(input: PlanInput): ApplyPlan {
   const archives = state.nodes.filter((n) => n.status === 'active' && !boundIds.has(n.id) && !loserIds.has(n.id)).map((n) => n.id);
   const activeCount = state.nodes.filter((n) => n.status === 'active').length;
   const threshold = Math.max(20, Math.floor(activeCount * 0.1));
-  if (archives.length > threshold) {
-    if (shadow) defaulted.push({ code: 'mass_archive', slug: '*', applied: 'applied' });
-    else if (!ack.mass_archive) blocking.push({ code: 'mass_archive', archive_count: archives.length, threshold, options: ['ack.mass_archive'] });
+  // Archiving is never silent: ANY archived node needs the operator's explicit acknowledgement (strict mode).
+  // `large` marks the old mass-archive case (more than max(20, 10%) of the active graph) so the UI can warn harder.
+  // Shadow mode cannot block (it is the legacy dataset-mode path), so it still only records the large case.
+  if (archives.length > 0) {
+    const large = archives.length > threshold;
+    if (shadow) {
+      if (large) defaulted.push({ code: 'mass_archive', slug: '*', applied: 'applied' });
+    } else if (!ack.mass_archive) {
+      const sample = archives.slice(0, 20).map((id) => nodeById.get(id)?.slug ?? id);
+      blocking.push({ code: 'mass_archive', archive_count: archives.length, threshold, large, sample, options: ['ack.mass_archive'] });
+    }
   }
   summary.archived = archives.length;
   // seeds are reset on every node that is not incoming (archived or not)

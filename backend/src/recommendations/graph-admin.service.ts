@@ -5,11 +5,12 @@ import { SettingsService } from '../settings/settings.service';
 import { Dataset, analyzeReachability } from './dataset.schema';
 import { ApplyFailedError, applyDataset } from './identity/apply-dataset';
 import { assemblePayload, buildMatchIndex } from './identity/assemble';
-import { Tx, countReaders, loadState, lockGraph } from './identity/db-state';
+import { Tx, bumpRevision, countReaders, loadState, lockGraph, nextPublishWave, readGraphState } from './identity/db-state';
 import { ImportPlanSchema, readStoredPlan } from './identity/import-plan';
 import { MergeInvalidError, mergeNodes } from './identity/merge';
 import { STRONG_IDENTIFIER_KINDS, normalizeIdentifier } from './identity/normalize';
 import { ApplyPlan, changeCount, planApply } from './identity/plan-apply';
+import { baseStatusOf } from './recommendations.service';
 import { checksumOf, toPublicPayload, withoutUid } from './identity/public-payload';
 import { GRAPH_SOURCE_KEY, GraphEngine, GraphSource, ImportReport, apiError, buildReport, publicPlan, toCounts } from './graph-engine.service';
 
@@ -124,13 +125,20 @@ export class GraphAdminService {
 
   async plan(id: string) {
     const row = await this.dataset(id);
-    const plan = await this.engine.previewPlan(row.payload as unknown as Dataset, row.import_plan);
-    return { dataset_id: id, import_plan: readStoredPlan(row.import_plan), apply_plan: publicPlan(plan) };
+    // A draft previews with the wave a publish would assign; any other row with the wave it was published under.
+    const plan = await this.engine.previewPlan(row.payload as unknown as Dataset, row.import_plan, 'strict', row.status === 'draft' ? undefined : row.wave);
+    const st = row.status === 'draft' ? await readGraphState(this.prisma) : null;
+    return {
+      dataset_id: id,
+      import_plan: readStoredPlan(row.import_plan),
+      apply_plan: publicPlan(plan),
+      base: st ? { base_revision: (row as any).base_revision ?? null, graph_revision: st.revision, last_publish_revision: st.last_publish_revision, base_status: baseStatusOf((row as any).base_revision ?? null, st) } : null,
+    };
   }
 
   async resolve(id: string, body: any, userId: string) {
     const row = await this.dataset(id);
-    if (row.status === 'archived') throw new BadRequestException('An archived dataset cannot be resolved');
+    if (row.status === 'archived' || row.status === 'superseded') throw new BadRequestException(`A ${row.status} dataset cannot be resolved`);
     // saved_at / saved_by are server-set; anything the client sends for them is ignored.
     const { saved_at: _a, saved_by: _b, ...input } = (body?.import_plan ?? {}) as Record<string, unknown>;
     const parsed = ImportPlanSchema.safeParse(input);
@@ -154,7 +162,7 @@ export class GraphAdminService {
     if (errors.length) throw new BadRequestException({ message: 'Invalid import_plan', errors });
     const stored = { ...parsed.data, saved_at: new Date().toISOString(), saved_by: userId };
     await this.prisma.recommendationDataset.update({ where: { id }, data: { import_plan: stored as any } });
-    const plan = await this.engine.previewPlan(dataset, stored);
+    const plan = await this.engine.previewPlan(dataset, stored, 'strict', row.status === 'draft' ? undefined : row.wave);
     return { import_plan: stored, apply_plan: publicPlan(plan) };
   }
 
@@ -195,7 +203,9 @@ export class GraphAdminService {
       await this.engine.runInTx(async (tx) => {
         await lockGraph(tx);
         const started = Date.now();
-        const res = await applyDataset(tx, dataset, { mode: 'strict', importPlan, hooks: this.engine.nodeHooks });
+        // The wave a real publish would assign. A rehearsal never bumps the stored revision (it rolls back anyway).
+        const wave = await nextPublishWave(tx);
+        const res = await applyDataset(tx, dataset, { mode: 'strict', importPlan, hooks: this.engine.nodeHooks, wave });
         const state = await loadState(tx);
         const assembled = assemblePayload(state, { schema_version: 1, generated_at: dataset.generated_at, wave: dataset.wave });
         const equal =
@@ -248,7 +258,7 @@ export class GraphAdminService {
     const over = this.overLimit(dataset);
     if (!apply) {
       const state = await loadState(this.prisma);
-      const plan = planApply({ dataset, importPlan: d.import_plan as any, state, mode: 'strict' });
+      const plan = planApply({ dataset: { ...dataset, wave: d.wave }, importPlan: d.import_plan as any, state, mode: 'strict' });
       return {
         dry_run: true,
         dataset_id: d.id,
@@ -279,9 +289,18 @@ export class GraphAdminService {
     return { dry_run: false, dataset_id: d.id, wave: d.wave, import_report: report };
   }
 
+  /**
+   * Graph health. Before the cutover (`dataset` mode) the tables must equal the published payload exactly (strict parity).
+   * After it (`tables` mode) the tables ARE the truth and published rows are history: an admin merge or identifier edit
+   * legitimately makes them differ from the frozen payload, so the payload comparisons are reported (informational)
+   * but do not fail `ok`; instead the checks are table integrity, the read model == the tables, and the state of the
+   * last publish (applied, no error, no defaulted decisions).
+   */
   async verify() {
     const d = await this.published();
     const state = await loadState(this.prisma);
+    const gstate = await readGraphState(this.prisma);
+    const tablesMode = (await this.engine.getGraphSource()) === 'tables';
     const active = state.nodes.filter((n) => n.status === 'active');
     const counts = {
       nodes_active: active.length,
@@ -301,7 +320,8 @@ export class GraphAdminService {
       } as VerifyReport;
     }
     const dataset = d.payload as unknown as Dataset;
-    const assembled = assemblePayload(state, { schema_version: 1, generated_at: dataset.generated_at, wave: d.wave });
+    // Compare content, not stamps: the payload's own wave/generated_at on both sides.
+    const assembled = assemblePayload(state, { schema_version: 1, generated_at: dataset.generated_at, wave: dataset.wave });
     const assembledPublic = withoutUid(toPublicPayload(assembled, 'tables')) as unknown as Dataset;
     const storedPublic = withoutUid(toPublicPayload(dataset, 'dataset')) as Dataset;
     const checksum = { assembled: checksumOf(assembledPublic), stored: checksumOf(storedPublic), equal: false };
@@ -315,33 +335,89 @@ export class GraphAdminService {
     const a = analyzeReachability(assembledPublic, null);
     const b = analyzeReachability(storedPublic, null);
     const reachability_equal = sameSet(a.unreachable_node_ids, b.unreachable_node_ids) && sameSet(assembledPublic.seeds, storedPublic.seeds);
-    const plan = planApply({ dataset, importPlan: d.import_plan as any, state, mode: 'strict' });
+    const plan = planApply({ dataset: { ...dataset, wave: d.wave }, importPlan: d.import_plan as any, state, mode: 'strict' });
     const nodeSlugs = new Set(state.nodes.map((n) => n.slug));
     const slug_namespace_ok = state.aliases.every((al) => !nodeSlugs.has(al.slug));
     const active_public_id_unique = new Set(activeEdges.map((e) => e.public_id)).size === activeEdges.length;
     const mi = await this.prisma.recommendationPublishedGraph.findUnique({ where: { key: 'match_index' } });
     const match_index_present = !!mi && mi.dataset_id === d.id && mi.etag === buildMatchIndex(state, d.wave).etag;
+    // The materialized public graph must be exactly what the tables assemble to right now.
+    const gm = await this.prisma.recommendationPublishedGraph.findUnique({ where: { key: 'graph' } });
+    const read_model_matches_tables =
+      !!gm && gm.dataset_id === d.id && gm.etag === checksumOf(assemblePayload(state, { schema_version: 1, generated_at: dataset.generated_at, wave: d.wave }));
     const report = (d.import_report ?? null) as Partial<ImportReport> | null;
     const deduped = plan.edges.deduped;
     const defaulted = report?.defaulted_decisions?.length ?? 0;
     const last_shadow_apply = { error: report?.error ?? null, dataset_id: d.id, matches_published: !!d.applied_at };
     const second_apply_changes = changeCount(plan.summary);
-    const ok =
-      counts.nodes_active > 0 &&
-      checksum.equal && slugs_equal && edge_public_ids_equal && edges_have_active_endpoints && reachability_equal &&
-      second_apply_changes === 0 && slug_namespace_ok && active_public_id_unique && match_index_present &&
-      deduped.length === 0 && defaulted === 0 && plan.blocking_items.length === 0 && last_shadow_apply.error === null;
+    const changes_since_publish = Math.max(0, gstate.revision - gstate.last_publish_revision);
+    const common =
+      counts.nodes_active > 0 && edges_have_active_endpoints && slug_namespace_ok && active_public_id_unique && match_index_present &&
+      defaulted === 0 && last_shadow_apply.error === null;
+    const parity =
+      checksum.equal && slugs_equal && edge_public_ids_equal && reachability_equal && second_apply_changes === 0 && deduped.length === 0 && plan.blocking_items.length === 0;
+    const ok = tablesMode ? common && read_model_matches_tables : common && parity;
     return {
       ok, counts, payload_checksum: checksum, slugs_equal, edge_public_ids_equal, edges_have_active_endpoints, reachability_equal,
       second_apply_changes, slug_namespace_ok, active_public_id_unique, match_index_present, deduped_edges: deduped,
       blocking_items: plan.blocking_items.length, defaulted_decisions: defaulted, last_shadow_apply, rehearsal,
+      mode: tablesMode ? 'tables_integrity' : 'dataset_parity',
+      read_model_matches_tables,
+      graph_revision: gstate.revision,
+      last_publish_revision: gstate.last_publish_revision,
+      changes_since_publish,
+      payload_comparison_informational: tablesMode,
     } as VerifyReport;
   }
 
-  /** The live graph as a v1 dataset including uid and identifiers: the next wave starts from authoritative ids. */
+  /** Live revision, what is published, counts, the graph source and every open draft (so twins are visible). */
+  async getStatus() {
+    const [gstate, d, source] = await Promise.all([readGraphState(this.prisma), this.published(), this.engine.getGraphSource()]);
+    const count = (where: Record<string, unknown>) => this.prisma.recommendationNode.count({ where });
+    const [active, archived, merged, edgesActive, seeds, drafts, superseded] = await Promise.all([
+      count({ status: 'active' }),
+      count({ status: 'archived' }),
+      count({ status: 'merged' }),
+      this.prisma.recommendationEdge.count({ where: { status: 'active' } }),
+      count({ status: 'active', is_seed: true }),
+      this.prisma.recommendationDataset.findMany({ where: { status: 'draft' }, orderBy: { created_at: 'desc' }, take: 50 }),
+      this.prisma.recommendationDataset.count({ where: { status: 'superseded' } }),
+    ]);
+    return {
+      graph_revision: gstate.revision,
+      last_publish_revision: gstate.last_publish_revision,
+      published_dataset_id: d?.id ?? null,
+      published_wave: d?.wave ?? null,
+      published_label: (d as any)?.label ?? (d ? `wave ${d.wave}` : null),
+      published_at: d?.published_at ?? null,
+      graph_source: source,
+      counts: { nodes_active: active, nodes_archived: archived, nodes_merged: merged, edges_active: edgesActive, seeds },
+      drafts: drafts.map((r: any) => ({
+        id: r.id,
+        label: r.label ?? `wave ${r.wave}`,
+        created_at: r.created_at,
+        base_revision: r.base_revision ?? null,
+        base_status: baseStatusOf(r.base_revision ?? null, gstate),
+        content_hash: r.content_hash ?? null,
+        summary: r.summary ?? null,
+        supersedes_id: r.supersedes_id ?? null,
+        plan_confirmed: !!(r.import_plan as any)?.saved_at,
+      })),
+      superseded_drafts: superseded,
+      twin_warning: drafts.length > 1,
+    };
+  }
+
+  /**
+   * The live graph as a v1 dataset including uid and identifiers: the next snapshot starts from authoritative ids.
+   * Additive extras (outside the dataset schema, which strips unknown keys): the live revision to cite as
+   * `base_revision`, the published dataset, and the merge / archive tombstones so a consumer can see WHY nodes vanished.
+   * `wave` here is advisory only (the server assigns the real one at publish).
+   */
   async exportGraph() {
     const d = await this.published();
     const state = await loadState(this.prisma);
+    const gstate = await readGraphState(this.prisma);
     const generated_at = new Date().toISOString();
     const wave = (d?.wave ?? 0) + 1;
     const payload = assemblePayload(state, { schema_version: 1, generated_at, wave });
@@ -352,7 +428,39 @@ export class GraphAdminService {
       idents.set(i.node_id, l);
     }
     const nodes = payload.nodes.map((n: any) => (idents.get(n.uid)?.length ? { ...n, identifiers: idents.get(n.uid) } : n));
-    return { ...payload, nodes };
+    const byId = new Map(state.nodes.map((n) => [n.id, n]));
+    const aliasesOf = new Map<string, string[]>();
+    for (const al of state.aliases) aliasesOf.set(al.node_id, [...(aliasesOf.get(al.node_id) ?? []), al.slug]);
+    const MERGED_SUFFIX = /~merged-[0-9a-f]{8}$/;
+    const merged_nodes = state.nodes
+      .filter((n) => n.status === 'merged')
+      .map((n) => {
+        const into = n.merged_into_id ? byId.get(n.merged_into_id) : undefined;
+        const original = n.slug.replace(MERGED_SUFFIX, '');
+        return {
+          uid: n.id,
+          slug: original,
+          name: n.name,
+          merged_into_id: n.merged_into_id,
+          merged_into_slug: into?.slug ?? null,
+          merged_at: n.merged_at,
+          // the slugs that now resolve to the survivor (the loser's retired slug among them)
+          retired_slug_aliases: (aliasesOf.get(n.merged_into_id ?? '') ?? []).filter((a) => a === original || a.startsWith(original.slice(0, 100))),
+        };
+      });
+    const archived_nodes = state.nodes
+      .filter((n) => n.status === 'archived')
+      .map((n) => ({ uid: n.id, slug: n.slug, name: n.name, type: n.kind, archived_in_wave: n.archived_in_wave, archived_at: n.archived_at }));
+    return {
+      ...payload,
+      nodes,
+      graph_revision: gstate.revision,
+      last_publish_revision: gstate.last_publish_revision,
+      published_dataset_id: d?.id ?? null,
+      published_wave: d?.wave ?? null,
+      merged_nodes,
+      archived_nodes,
+    };
   }
 
   // ── Nodes and identifiers ──────────────────────────────────────────────
@@ -401,31 +509,57 @@ export class GraphAdminService {
     }
   }
 
+  /** Identifier edits take the graph lock and bump the revision in the same transaction, so a publish cannot interleave. */
   async addIdentifier(nodeId: string, body: { kind: string; value: string }, userId: string) {
     await this.getNode(nodeId);
     const norm = normalizeIdentifier(body.kind, body.value);
     if (!norm) throw new BadRequestException('That identifier value is not valid for its kind (for example an ISBN with a bad checksum)');
-    if (STRONG_IDENTIFIER_KINDS.includes(norm.kind)) {
-      const other = await this.prisma.recommendationIdentifier.findFirst({
-        where: { kind: norm.kind, value_norm: norm.value_norm, node_id: { not: nodeId }, node: { status: 'active' } },
-        include: { node: { select: { id: true, slug: true, name: true } } },
-      });
-      if (other) throw apiError(409, 'identifier_conflict', 'That identifier already belongs to another active node. Merge the nodes or reject the identifier.', { owner: other.node });
-    }
-    const existing = await this.prisma.recommendationIdentifier.findFirst({ where: { node_id: nodeId, kind: norm.kind, value_norm: norm.value_norm } });
-    const row =
-      existing ??
-      (await this.prisma.recommendationIdentifier.create({
+    await this.engine.warmUp();
+    const { row, created, revision } = await this.engine.runInTx(async (tx) => {
+      await lockGraph(tx);
+      if (STRONG_IDENTIFIER_KINDS.includes(norm.kind)) {
+        const other = await tx.recommendationIdentifier.findFirst({
+          where: { kind: norm.kind, value_norm: norm.value_norm, node_id: { not: nodeId }, node: { status: 'active' } },
+          include: { node: { select: { id: true, slug: true, name: true } } },
+        });
+        if (other) throw apiError(409, 'identifier_conflict', 'That identifier already belongs to another active node. Merge the nodes or reject the identifier.', { owner: (other as any).node });
+      }
+      const existing = await tx.recommendationIdentifier.findFirst({ where: { node_id: nodeId, kind: norm.kind, value_norm: norm.value_norm } });
+      if (existing) return { row: existing, created: false, revision: null as number | null };
+      const made = await tx.recommendationIdentifier.create({
         data: { node_id: nodeId, kind: norm.kind, value_norm: norm.value_norm, value_raw: norm.value_raw, source: 'manual', created_by: userId },
-      }));
-    await this.refreshReadModels();
+      });
+      return { row: made, created: true, revision: await bumpRevision(tx) };
+    });
+    if (created) {
+      await this.audit.log({
+        event_type: 'recommendations.identifier_added',
+        user_id: userId,
+        resource_type: 'recommendation_node',
+        resource_id: nodeId,
+        metadata: { kind: norm.kind, value_norm: norm.value_norm, identifier_id: row.id, graph_revision: revision },
+      });
+      await this.refreshReadModels();
+    }
     return row;
   }
 
-  async removeIdentifier(nodeId: string, identifierId: string) {
-    const row = await this.prisma.recommendationIdentifier.findFirst({ where: { id: identifierId, node_id: nodeId } });
-    if (!row) throw new NotFoundException('Identifier not found');
-    await this.prisma.recommendationIdentifier.delete({ where: { id: identifierId } });
+  async removeIdentifier(nodeId: string, identifierId: string, userId?: string) {
+    await this.engine.warmUp();
+    const { row, revision } = await this.engine.runInTx(async (tx) => {
+      await lockGraph(tx);
+      const found = await tx.recommendationIdentifier.findFirst({ where: { id: identifierId, node_id: nodeId } });
+      if (!found) throw new NotFoundException('Identifier not found');
+      await tx.recommendationIdentifier.delete({ where: { id: identifierId } });
+      return { row: found, revision: await bumpRevision(tx) };
+    });
+    await this.audit.log({
+      event_type: 'recommendations.identifier_removed',
+      user_id: userId,
+      resource_type: 'recommendation_node',
+      resource_id: nodeId,
+      metadata: { kind: row.kind, value_norm: row.value_norm, identifier_id: identifierId, graph_revision: revision },
+    });
     await this.refreshReadModels();
   }
 
@@ -435,9 +569,12 @@ export class GraphAdminService {
     await this.getNode(body.loser_id);
     await this.engine.warmUp();
     let result;
+    let revision: number | null = null;
     try {
       result = await this.engine.runInTx(async (tx) => {
+        await lockGraph(tx);
         const r = await mergeNodes(tx, survivorId, body.loser_id, this.engine.nodeHooks);
+        revision = await bumpRevision(tx);
         await this.refreshReadModels(tx);
         return r;
       });
@@ -456,6 +593,7 @@ export class GraphAdminService {
         repointed_edge_ids: result.repointed_edge_ids,
         retired_edge_ids: result.retired_edge_ids,
         flattened_child_ids: result.flattened_child_ids,
+        graph_revision: revision,
       },
     });
     return result;
@@ -480,4 +618,10 @@ export interface VerifyReport {
   defaulted_decisions: number;
   last_shadow_apply?: { error: string | null; dataset_id: string; matches_published: boolean };
   rehearsal: ReturnType<typeof deriveRehearsal>;
+  mode?: 'dataset_parity' | 'tables_integrity';
+  read_model_matches_tables?: boolean;
+  graph_revision?: number;
+  last_publish_revision?: number;
+  changes_since_publish?: number;
+  payload_comparison_informational?: boolean;
 }

@@ -46,6 +46,10 @@ export function ds(opts: { wave?: number; seeds?: string[]; nodes: any[]; edges?
 
 export const plan = (p: Partial<StoredImportPlan> = {}): StoredImportPlan => ({ ...emptyImportPlan(), saved_at: '2026-12-27T00:00:00.000Z', saved_by: 'u', ...p });
 
+/** A plan that explicitly acknowledges the archive of every node absent from the snapshot (required whenever any would be). */
+export const archiveOk = (p: Partial<StoredImportPlan> = {}): StoredImportPlan =>
+  plan({ ...p, ack: { ...emptyImportPlan().ack, ...(p.ack ?? {}), mass_archive: true } });
+
 /** Applies inside a (rollback-capable) fake transaction. */
 export async function applyTo(prisma: any, dataset: Dataset, opts: { mode?: ApplyMode; importPlan?: StoredImportPlan | null; hooks?: RecommendationNodeHook[] } = {}) {
   return prisma.$transaction((tx: any) => applyDataset(tx, dataset, { mode: opts.mode ?? 'strict', importPlan: opts.importPlan ?? null, hooks: opts.hooks }));
