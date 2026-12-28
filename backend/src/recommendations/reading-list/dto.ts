@@ -1,5 +1,5 @@
 import { Type } from 'class-transformer';
-import { ArrayMaxSize, IsArray, IsBoolean, IsIn, IsInt, IsObject, IsOptional, IsString, IsUUID, Matches, Max, MaxLength, Min, ValidateNested } from 'class-validator';
+import { ArrayMaxSize, IsArray, IsBoolean, IsIn, IsInt, IsObject, IsOptional, IsString, IsUUID, Matches, Max, MaxLength, Min, ValidateIf, ValidateNested } from 'class-validator';
 import { IMPORT_MAX_ITEMS } from './reading-list.constants';
 
 export const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -33,4 +33,14 @@ export class UpdateItemDto {
 
 export class ProfileDto {
   @IsBoolean() keep_unmatched: boolean;
+}
+
+/** `node_id: null` unlinks; anything else must be a node id (a missing field is a 400). */
+export class SelfNodeDto {
+  @ValidateIf((o: SelfNodeDto) => o.node_id !== null) @IsString() @IsUUID() node_id: string | null;
+}
+
+/** Optional explicit list of self-node book ids; without it the action covers every book currently offered. */
+export class SelfBooksDto {
+  @IsOptional() @IsArray() @ArrayMaxSize(1000) @IsUUID('all', { each: true }) node_ids?: string[];
 }

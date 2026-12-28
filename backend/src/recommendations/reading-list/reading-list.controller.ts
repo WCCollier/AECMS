@@ -4,7 +4,7 @@ import { Throttle } from '@nestjs/throttler';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { UserThrottlerGuard } from '../../common/user-throttler.guard';
 import { RecommendationsService } from '../recommendations.service';
-import { ImportDto, ProfileDto, UpdateItemDto } from './dto';
+import { ImportDto, ProfileDto, SelfBooksDto, SelfNodeDto, UpdateItemDto } from './dto';
 import { READING_LIST_IMPORT_PATH } from './reading-list.constants';
 import { readingListError } from './reading-list.errors';
 import { ReadingListGateGuard } from './reading-list.gate.guard';
@@ -65,6 +65,30 @@ export class ReadingListController {
   profile(@Body() dto: ProfileDto, @Request() req: any, @Res({ passthrough: true }) res?: any) {
     noStore(res);
     return this.list.setProfile(req.user.id, dto.keep_unmatched);
+  }
+
+  /** "This is me": link (or, with `node_id: null`, unlink) the member's own reviewer/author node. Private; grants nothing. */
+  @Put('me/reading-list/self-node')
+  @Throttle({ default: { limit: 30, ttl: MIN } })
+  setSelfNode(@Body() dto: SelfNodeDto, @Request() req: any, @Res({ passthrough: true }) res?: any) {
+    noStore(res);
+    return this.list.setSelfNode(req.user.id, dto.node_id);
+  }
+
+  @Post('me/reading-list/self-node/mark-read')
+  @HttpCode(200)
+  @Throttle({ default: { limit: 30, ttl: MIN } })
+  markSelfBooksRead(@Body() dto: SelfBooksDto, @Request() req: any, @Res({ passthrough: true }) res?: any) {
+    noStore(res);
+    return this.list.markSelfBooksRead(req.user.id, dto.node_ids);
+  }
+
+  @Post('me/reading-list/self-node/dismiss')
+  @HttpCode(200)
+  @Throttle({ default: { limit: 30, ttl: MIN } })
+  dismissSelfBooks(@Body() dto: SelfBooksDto, @Request() req: any, @Res({ passthrough: true }) res?: any) {
+    noStore(res);
+    return this.list.dismissSelfBooks(req.user.id, dto.node_ids);
   }
 
   @Delete('me/reading-list')

@@ -1199,6 +1199,7 @@ model RecommendationNode {
   shortlist_items RecommendationShortlistItem[]
   suggestions     RecommendationSuggestion[]
   reading_items   UserReadingItem[]
+  self_profiles   UserReadingProfile[]          @relation("SelfNode")
 
   @@index([status, kind])
   @@index([match_key])
@@ -1386,9 +1387,15 @@ model UserReadingProfile {
   consented_at       DateTime?
   last_import_at     DateTime?
   last_import_source String?   @db.VarChar(16)
+  // "This is me" (private, unverified): the reviewer/author node the member says they are. Only shapes their own view.
+  self_node_id            String?
+  // Self-node books the member said "Not now" to in the seeding prompt; reset whenever the link changes.
+  self_node_dismissed_ids String[] @default([])
   created_at         DateTime  @default(now())
   updated_at         DateTime  @updatedAt
   user               User      @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  self_node          RecommendationNode? @relation("SelfNode", fields: [self_node_id], references: [id], onDelete: SetNull)
 
+  @@index([self_node_id])
   @@map("user_reading_profiles")
 }

@@ -7,13 +7,16 @@ jest.mock('@/lib/recommendations', () => ({ getRecommendationsGraph: jest.fn().m
 jest.mock('@/components/recommendations/ImportDrawer', () => ({ ImportDrawer: () => null, PRIVACY_STATEMENT: 'privacy words' }));
 const clearDevice = jest.fn();
 jest.mock('@/lib/readingList/localStore', () => ({ clearReadingListDevice: () => clearDevice() }));
-const api = { getReadingList: jest.fn(), putItem: jest.fn(), deleteItem: jest.fn(), purgeReadingList: jest.fn(), setKeepUnmatched: jest.fn() };
+const api = { getReadingList: jest.fn(), putItem: jest.fn(), deleteItem: jest.fn(), purgeReadingList: jest.fn(), setKeepUnmatched: jest.fn(), setSelfNode: jest.fn(), markSelfBooksRead: jest.fn(), dismissSelfBooks: jest.fn() };
 jest.mock('@/lib/readingList/api', () => ({
   getReadingList: (...a: unknown[]) => api.getReadingList(...a),
   putItem: (...a: unknown[]) => api.putItem(...a),
   deleteItem: (...a: unknown[]) => api.deleteItem(...a),
   purgeReadingList: (...a: unknown[]) => api.purgeReadingList(...a),
   setKeepUnmatched: (...a: unknown[]) => api.setKeepUnmatched(...a),
+  setSelfNode: (...a: unknown[]) => api.setSelfNode(...a),
+  markSelfBooksRead: (...a: unknown[]) => api.markSelfBooksRead(...a),
+  dismissSelfBooks: (...a: unknown[]) => api.dismissSelfBooks(...a),
 }));
 
 const node = (id: string, name: string, status: 'active' | 'archived' = 'active') => ({ id, slug: id, name, author: 'Auth', status, archived_in_wave: status === 'archived' ? 3 : null });
@@ -93,4 +96,46 @@ it('shows the privacy statement and the keep-unmatched toggle', async () => {
   await screen.findByText('privacy words');
   fireEvent.click(screen.getByRole('checkbox'));
   await waitFor(() => expect(api.setKeepUnmatched).toHaveBeenCalledWith(true));
+});
+
+describe('linked as you', () => {
+  const me = { id: 's1', slug: 'rev', name: 'Reviewer A', kind: 'reviewer', status: 'active' };
+  const books = [{ id: 'bk1', slug: 'bk1', name: 'Graphed One', author: 'X' }, { id: 'bk2', slug: 'bk2', name: 'Graphed Two', author: null }];
+
+  it('nothing shows when not linked', async () => {
+    api.getReadingList.mockResolvedValue(body([item('1', 'Alpha')]));
+    render(<ReadingListClient />);
+    await screen.findByText('Alpha');
+    expect(screen.queryByText(/Linked as you/)).toBeNull();
+  });
+
+  it('shows the linked node with Unlink and the unmarked-books prompt; Mark all sends the ids and reloads', async () => {
+    api.getReadingList.mockResolvedValue({ ...body([item('1', 'Alpha')]), self_node: me, unmarked_self_books: books });
+    api.markSelfBooksRead.mockResolvedValue({});
+    render(<ReadingListClient />);
+    await screen.findByText(/Linked as you:/);
+    expect(screen.getByText(/You have 2 graphed reviews under/)).toBeInTheDocument();
+    api.getReadingList.mockResolvedValue({ ...body([item('1', 'Alpha')]), self_node: me, unmarked_self_books: [] });
+    fireEvent.click(screen.getByRole('button', { name: 'Mark all as read' }));
+    await waitFor(() => expect(api.markSelfBooksRead).toHaveBeenCalledWith(['bk1', 'bk2']));
+    await waitFor(() => expect(screen.queryByText(/You have 2 graphed reviews/)).toBeNull());
+  });
+
+  it('Unlink calls the API with null and reloads', async () => {
+    api.getReadingList.mockResolvedValue({ ...body([]), self_node: me, unmarked_self_books: [] });
+    api.setSelfNode.mockResolvedValue({});
+    render(<ReadingListClient />);
+    api.getReadingList.mockResolvedValue({ ...body([]), self_node: null, unmarked_self_books: [] });
+    fireEvent.click(await screen.findByRole('button', { name: /Unlink Reviewer A/ }));
+    await waitFor(() => expect(api.setSelfNode).toHaveBeenCalledWith(null));
+    await waitFor(() => expect(screen.queryByText(/Linked as you:/)).toBeNull());
+  });
+
+  it('an inactive linked node shows with Unlink and offers no prompt', async () => {
+    api.getReadingList.mockResolvedValue({ ...body([]), self_node: { ...me, status: 'archived' }, unmarked_self_books: [] });
+    render(<ReadingListClient />);
+    await screen.findByText(/no longer in the graph/);
+    expect(screen.getByRole('button', { name: /Unlink Reviewer A/ })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Mark all as read' })).toBeNull();
+  });
 });

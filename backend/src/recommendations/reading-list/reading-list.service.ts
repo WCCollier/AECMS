@@ -103,6 +103,7 @@ export class ReadingListService {
         last_import_source: profile?.last_import_source ?? null,
       },
       recommendations_path: await this.recommendationsPath(),
+      ...(await this.selfState(this.prisma, profile)),
     };
     if (includeUnmatched && profile?.keep_unmatched) {
       body.unmatched = unmatchedRows.map((r) => ({ id: r.id, match_state: r.match_state, title: r.title, author: r.author, rating: r.rating, read_at: dayString(r.read_at), source: r.source }));
@@ -122,6 +123,137 @@ export class ReadingListService {
       last_import_at: profile?.last_import_at?.toISOString() ?? null,
       recommendations_path: await this.recommendationsPath(),
     };
+  }
+
+  // ── "This is me" (self node) ───────────────────────────────────────────────
+
+  /**
+   * The books a person recommended or reviewed: their ACTIVE endorsement edges (reviewed-positively, recommends, blurbed) to
+   * ACTIVE books. Authorship / co-publishes edges are deliberately left out: a book someone wrote is not a book they read
+   * and reviewed, so it is never offered for seeding (the client still keeps their own books out of their Next Reads).
+   */
+  private async selfBooks(db: Tx | PrismaService, selfNodeId: string): Promise<NodeLite[]> {
+    const edges = await db.recommendationEdge.findMany({
+      where: {
+        source_node_id: selfNodeId,
+        status: 'active',
+        relation: { not: 'co-publishes' },
+        edge_type: { not: 'authorship' },
+        target: { kind: 'book', status: 'active' },
+      },
+      select: { target: { select: NODE_SELECT } },
+    });
+    const byId = new Map<string, NodeLite>();
+    for (const e of edges) byId.set(e.target.id, e.target as NodeLite);
+    return [...byId.values()].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+  }
+
+  /** `self_node` and `unmarked_self_books` for the list response and every self-node action. */
+  private async selfState(db: Tx | PrismaService, profile: { user_id: string; self_node_id: string | null; self_node_dismissed_ids: string[] } | null) {
+    if (!profile?.self_node_id) return { self_node: null, unmarked_self_books: [] as { id: string; slug: string; name: string; author: string | null }[] };
+    const node = await this.resolveNode(db, profile.self_node_id);
+    if (!node) return { self_node: null, unmarked_self_books: [] };
+    const self_node = { id: node.id, slug: node.slug, name: node.name, kind: node.kind, status: node.status };
+    // A linked node that is no longer active (archived) is shown as such and offers nothing.
+    if (node.status !== 'active') return { self_node, unmarked_self_books: [] };
+    const [books, have] = await Promise.all([
+      this.selfBooks(db, node.id),
+      db.userReadingItem.findMany({ where: { user_id: profile.user_id, match_state: 'matched', node_id: { not: null } }, select: { node_id: true } }),
+    ]);
+    const haveIds = new Set(have.map((h) => h.node_id));
+    const dismissed = new Set(profile.self_node_dismissed_ids);
+    const unmarked_self_books = books.filter((b) => !haveIds.has(b.id) && !dismissed.has(b.id)).map((b) => ({ id: b.id, slug: b.slug, name: b.name, author: b.author_name }));
+    return { self_node, unmarked_self_books };
+  }
+
+  /** PUT: link, switch or (null) unlink. The graph lock keeps a concurrent merge from racing the validation. */
+  async setSelfNode(userId: string, nodeId: string | null) {
+    const profile = await this.prisma.$transaction(async (tx) => {
+      await lockGraphShared(tx);
+      if (nodeId === null) {
+        // Unlinking keeps every reading-list row; a user without a profile row has nothing to clear.
+        await tx.userReadingProfile.updateMany({ where: { user_id: userId }, data: { self_node_id: null, self_node_dismissed_ids: [] } });
+        return tx.userReadingProfile.findUnique({ where: { user_id: userId } });
+      }
+      const node = await this.resolveNode(tx, nodeId); // a merged id resolves to its survivor, as everywhere else in the reading list
+      if (!node) throw readingListError(404, 'node_not_found', 'Node not found');
+      if (node.kind !== 'reviewer' && node.kind !== 'author') throw readingListError(400, 'not_a_person', 'Only a reviewer or an author can be linked as you');
+      if (node.status !== 'active') throw readingListError(409, 'node_changed', 'This node is no longer in the graph', { status: node.status });
+      const prev = await tx.userReadingProfile.findUnique({ where: { user_id: userId }, select: { self_node_id: true } });
+      const same = prev?.self_node_id === node.id;
+      return tx.userReadingProfile.upsert({
+        where: { user_id: userId },
+        create: { user_id: userId, self_node_id: node.id, self_node_dismissed_ids: [] },
+        // Re-linking the same node keeps the "Not now" list; a different node starts clean.
+        update: { self_node_id: node.id, ...(same ? {} : { self_node_dismissed_ids: [] }) },
+      });
+    }, IN_TX);
+    await this.audit.log({
+      event_type: nodeId === null ? 'recommendations.self_node_unlinked' : 'recommendations.self_node_linked',
+      user_id: userId,
+      resource_type: 'user_reading_list',
+      resource_id: userId,
+      metadata: { node_id: profile?.self_node_id ?? null },
+    });
+    return this.selfState(this.prisma, profile);
+  }
+
+  /**
+   * Seeds the unmarked self-node books as read. Create-if-absent only: an existing row (and its rating) is never touched,
+   * and a concurrent request that wins the unique index just makes this one skip the book. Rows use source/method `manual`,
+   * exactly like the per-book "I've read this" control, so nothing that reads `source` needs to know a new value.
+   */
+  async markSelfBooksRead(userId: string, nodeIds?: string[]) {
+    const out = await this.prisma.$transaction(async (tx) => {
+      await lockGraphShared(tx);
+      const profile = await tx.userReadingProfile.findUnique({ where: { user_id: userId } });
+      if (!profile?.self_node_id) throw readingListError(409, 'no_self_node', 'Link yourself to a node first');
+      const node = await this.resolveNode(tx, profile.self_node_id);
+      if (!node || node.status !== 'active') throw readingListError(409, 'node_changed', 'The node you linked is no longer in the graph', { status: node?.status ?? 'missing' });
+      const books = await this.selfBooks(tx, node.id);
+      let wanted: NodeLite[];
+      let rejected = 0;
+      if (nodeIds) {
+        const eligible = new Map(books.map((b) => [b.id, b]));
+        const ids = [...new Set(nodeIds)];
+        wanted = ids.flatMap((id) => (eligible.has(id) ? [eligible.get(id) as NodeLite] : []));
+        rejected = ids.length - wanted.length; // not a book this person recommended: never seeded
+      } else {
+        const dismissed = new Set(profile.self_node_dismissed_ids);
+        wanted = books.filter((b) => !dismissed.has(b.id));
+      }
+      const created = wanted.length
+        ? (
+            await tx.userReadingItem.createMany({
+              data: wanted.map((b) => ({ user_id: userId, node_id: b.id, source_key: `n:${b.id}`, status: 'read', source: 'manual', match_method: 'manual', match_state: 'matched' })),
+              skipDuplicates: true,
+            })
+          ).count
+        : 0;
+      return { created, already_present: wanted.length - created, rejected, profile };
+    }, IN_TX);
+    await this.audit.log({
+      event_type: 'recommendations.self_node_books_marked_read',
+      user_id: userId,
+      resource_type: 'user_reading_list',
+      resource_id: userId,
+      metadata: { created: out.created, already_present: out.already_present, rejected: out.rejected },
+    });
+    return { created: out.created, already_present: out.already_present, rejected: out.rejected, ...(await this.selfState(this.prisma, out.profile)) };
+  }
+
+  /** "Not now": remembers the books on offer so the prompt stays quiet; books added in a later wave are not in the set and still surface. */
+  async dismissSelfBooks(userId: string, nodeIds?: string[]) {
+    const profile = await this.prisma.$transaction(async (tx) => {
+      const p = await tx.userReadingProfile.findUnique({ where: { user_id: userId } });
+      if (!p?.self_node_id) throw readingListError(409, 'no_self_node', 'Link yourself to a node first');
+      const state = await this.selfState(tx, p);
+      const offered = new Set(state.unmarked_self_books.map((b) => b.id));
+      const ids = nodeIds ? nodeIds.filter((id) => offered.has(id)) : [...offered];
+      if (!ids.length) return p;
+      return tx.userReadingProfile.update({ where: { user_id: userId }, data: { self_node_dismissed_ids: [...new Set([...p.self_node_dismissed_ids, ...ids])] } });
+    }, IN_TX);
+    return this.selfState(this.prisma, profile);
   }
 
   // ── Single item ────────────────────────────────────────────────────────────

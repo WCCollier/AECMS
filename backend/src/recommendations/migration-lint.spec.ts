@@ -56,4 +56,14 @@ describe('migration lint', () => {
     expect(sql).not.toMatch(/role_capabilities/i);
     expect(sql).toMatch(/REFERENCES "recommendation_nodes"\("id"\) ON DELETE RESTRICT/);
   });
+  it('the self-node migration sorts after the dataset-versioning migrations, is additive, guarded and nullable (live-safe)', () => {
+    expect('20261228160000_user_reading_profile_self_node' > '20261228140000_recommendation_dataset_versioning_phase_b').toBe(true);
+    const sql = fs.readFileSync(path.join(MIGRATIONS, '20261228160000_user_reading_profile_self_node/migration.sql'), 'utf8');
+    expect(sql).not.toMatch(/ADD COLUMN (?!IF NOT EXISTS)/);
+    expect(sql).not.toMatch(/CREATE (UNIQUE )?INDEX (?!IF NOT EXISTS)/);
+    expect(sql).toMatch(/"self_node_id" TEXT;/); // nullable, no default needed
+    expect(sql).toMatch(/ON DELETE SET NULL/);
+    expect(sql.match(/ADD CONSTRAINT/g)?.length).toBe(1);
+    expect(sql.match(/EXCEPTION WHEN duplicate_object THEN NULL/g)?.length).toBe(1);
+  });
 });
