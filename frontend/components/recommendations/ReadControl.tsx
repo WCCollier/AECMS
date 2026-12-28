@@ -6,6 +6,7 @@ import type { RecNode } from '@/lib/recommendations';
 import { ReservedSlot } from './ReservedSlot';
 import { TeaserPopover } from './TeaserPopover';
 import { useReadingList } from './ReadingListContext';
+import { useOverlay } from './useOverlay';
 
 /**
  * "I've read this" with a 1-5 star control (PRD 17, 9.9.0 A). Lives in the reserved slot of a book card.
@@ -19,16 +20,13 @@ export function ReadControl({ node }: { node: RecNode }) {
   const [error, setError] = useState('');
   const box = useRef<HTMLSpanElement>(null);
 
+  // Escape is handled by the explorer's single ordered handler (PRD 17, D21), through the overlay stack.
+  useOverlay(open, () => setOpen(false));
   useEffect(() => {
     if (!open) return;
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
     const onDown = (e: MouseEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
-    document.addEventListener('keydown', onKey);
     document.addEventListener('mousedown', onDown);
-    return () => {
-      document.removeEventListener('keydown', onKey);
-      document.removeEventListener('mousedown', onDown);
-    };
+    return () => document.removeEventListener('mousedown', onDown);
   }, [open]);
 
   if (!rl) return null;

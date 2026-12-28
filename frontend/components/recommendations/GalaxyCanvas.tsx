@@ -20,6 +20,8 @@ import {
   yawToFront,
   type Projected,
 } from '@/lib/recommendationsGalaxy';
+import { isVouchingEdge, type FocusRole } from '@/lib/readingList/focusSets';
+import { AMBIENT_MARKER_ALPHA, MARKER_COLOR, drawMarker, markerPulse } from '@/lib/recommendationsMarkers';
 
 export interface ReadoutInfo {
   name: string;
@@ -43,7 +45,17 @@ interface Props {
   pinned?: boolean;
   /** A click on a node (id) or on empty space (null). */
   onCanvasClick: (id: string | null) => void;
+  /** Graph Focus on: the emphasized set is lit, everything else dims, and picking prefers emphasized nodes. */
+  focusEnabled?: boolean;
+  /**
+   * Role per node id. Ambient: every personalized node (markers at reduced opacity, no dimming).
+   * Focus: the emphasized set of the current pill. Absent for signed-out viewers and when the reading list is off.
+   */
+  focusRoles?: Map<string, FocusRole>;
 }
+
+const ROLE_CODE: Record<FocusRole, number> = { read: 1, match: 2, next: 3 };
+const CODE_ROLE: FocusRole[] = ['read', 'read', 'match', 'next'];
 
 const EDGE_AU = 0; // authorship
 const EDGE_PM = 1; // passing mention
@@ -73,7 +85,7 @@ const toggleBtn = (size: number) => ({
  * The 3D galaxy: golden-angle disk around the core, northern-hemisphere camera, one isotropic scale.
  * Hovering a node only semi-highlights it; clicking reports to the parent, which pins it and spins it to the front.
  */
-export default function GalaxyCanvas({ nodes, edges, seeds, activeId, readout, height, visible, pinned = false, onCanvasClick }: Props) {
+export default function GalaxyCanvas({ nodes, edges, seeds, activeId, readout, height, visible, pinned = false, onCanvasClick, focusEnabled = false, focusRoles }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [showReadout, setShowReadout] = useState(true);
@@ -84,6 +96,7 @@ export default function GalaxyCanvas({ nodes, edges, seeds, activeId, readout, h
   pinnedRef.current = pinned;
   const hoverRef = useRef<number>(-1); // canvas-only hover: semi-highlight, never selection
   const hitRef = useRef<{ sx: Float32Array; sy: Float32Array; sz: Float32Array; pr: Float32Array } | null>(null);
+  const hasRoles = !!focusRoles && focusRoles.size > 0;
 
   // Flat, index-based copies of the data so the frame loop allocates almost nothing.
   const model = useMemo(() => {
@@ -107,6 +120,7 @@ export default function GalaxyCanvas({ nodes, edges, seeds, activeId, readout, h
     const ea: number[] = [];
     const eb: number[] = [];
     const ek: number[] = [];
+    const ev: boolean[] = []; // endorsement (not authorship / co-publishing): can be a vouching edge in Focus
     const adj: number[][] = nodes.map(() => []);
     for (const e of edges) {
       const a = index.get(e.from);
@@ -117,6 +131,7 @@ export default function GalaxyCanvas({ nodes, edges, seeds, activeId, readout, h
       ea.push(a);
       eb.push(b);
       ek.push(k);
+      ev.push(isVouchingEdge(e));
       adj[a].push(id);
       adj[b].push(id);
     }
@@ -124,7 +139,7 @@ export default function GalaxyCanvas({ nodes, edges, seeds, activeId, readout, h
       const rand = mulberry32(99173);
       return Array.from({ length: 85 }, () => ({ x: rand(), y: rand(), s: 0.6 + rand() * 1.1, a: 0.12 + rand() * 0.35 }));
     })();
-    return { layout, index, lx, ly, lz, lr, color, ea, eb, ek, adj, stars, maxDisk: maxDiskRadius(layout.values()) };
+    return { layout, index, lx, ly, lz, lr, color, ea, eb, ek, ev, adj, stars, maxDisk: maxDiskRadius(layout.values()) };
   }, [nodes, edges, seeds]);
 
   // The active node, its neighbours and its edges, resolved once per change (not per frame).
@@ -145,6 +160,32 @@ export default function GalaxyCanvas({ nodes, edges, seeds, activeId, readout, h
       cam.current.targetYaw = null;
     }
   }, [activeId, model, nodes.length]);
+
+  // Per-change (not per-frame) Focus data: role codes per node index, the emphasized flags, and the vouching edges to draw.
+  const focusData = useRef<{ role: Uint8Array; emph: Uint8Array; edges: number[]; on: boolean }>({ role: new Uint8Array(0), emph: new Uint8Array(0), edges: [], on: false });
+  useEffect(() => {
+    const role = new Uint8Array(nodes.length);
+    const emph = new Uint8Array(nodes.length);
+    if (focusRoles) {
+      for (const [id, r] of focusRoles) {
+        const i = model.index.get(id);
+        if (i === undefined) continue;
+        role[i] = ROLE_CODE[r];
+        if (focusEnabled) emph[i] = 1;
+      }
+    }
+    const fe: number[] = [];
+    if (focusEnabled) {
+      for (let e = 0; e < model.ea.length; e++) {
+        if (!model.ev[e]) continue;
+        const a = model.ea[e];
+        const b = model.eb[e];
+        // person (match) to the book (read or next) it vouches for, both emphasized
+        if (emph[a] && emph[b] && role[a] === ROLE_CODE.match && role[b] !== ROLE_CODE.match) fe.push(e);
+      }
+    }
+    focusData.current = { role, emph, edges: fe, on: focusEnabled };
+  }, [focusRoles, focusEnabled, model, nodes.length]);
 
   useEffect(() => {
     if (!visible) return;
@@ -259,12 +300,15 @@ export default function GalaxyCanvas({ nodes, edges, seeds, activeId, readout, h
       const { id: active, nb, edges: litEdges } = lit.current;
       const dim = active >= 0;
 
-      // Dim background edges, batched by kind and quantised depth alpha.
+      const fd = focusData.current;
+      const focusOn = fd.on;
+
+      // Dim background edges, batched by kind and quantised depth alpha. In Focus only emphasized edges are drawn (below).
       for (let k = 0; k < 2; k++) {
         batch[k] = [];
         for (let b = 0; b < BUCKETS; b++) batch[k][b] = new Path2D();
       }
-      for (let e = 0; e < E; e++) {
+      for (let e = 0; !focusOn && e < E; e++) {
         const a = model.ea[e];
         const b = model.eb[e];
         if (dim && (a === active || b === active)) continue;
@@ -282,6 +326,18 @@ export default function GalaxyCanvas({ nodes, edges, seeds, activeId, readout, h
           ctx.strokeStyle = k === 0 ? `rgba(167, 139, 250, ${alpha})` : `rgba(125, 211, 252, ${alpha})`;
           ctx.stroke(batch[k][b]);
         }
+      }
+
+      // Focus: vouching edges between emphasized nodes (match to the books it recommended).
+      if (focusOn && fd.edges.length) {
+        ctx.beginPath();
+        for (const e of fd.edges) {
+          ctx.moveTo(sx[model.ea[e]], sy[model.ea[e]]);
+          ctx.lineTo(sx[model.eb[e]], sy[model.eb[e]]);
+        }
+        ctx.strokeStyle = 'rgba(226, 232, 240, 0.42)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
       }
 
       // Highlighted edges.
@@ -306,7 +362,9 @@ export default function GalaxyCanvas({ nodes, edges, seeds, activeId, readout, h
         const isActive = i === active;
         const isNb = dim && nb[i] === 1;
         const depthFade = Math.max(0.32, Math.min(1, (sz[i] + 1.35) / 2.2));
-        const alpha = dim ? (isActive ? 1 : isNb ? 0.95 : depthFade * 0.22) : depthFade;
+        const isEmph = focusOn && fd.emph[i] === 1;
+        // Focus dims everything outside the emphasized set to the same alpha the pinned neighbourhood uses for non-neighbours.
+        const alpha = dim ? (isActive ? 1 : isNb ? 0.95 : isEmph ? 0.8 : depthFade * 0.22) : focusOn ? (isEmph ? 1 : depthFade * 0.22) : depthFade;
         const r = pr[i];
 
         if (isActive) {
@@ -331,6 +389,14 @@ export default function GalaxyCanvas({ nodes, edges, seeds, activeId, readout, h
           ctx.stroke();
         }
         ctx.globalAlpha = 1;
+
+        // Role marker: shape-coded (circle + check / diamond / square). Ambient: reduced opacity, no dimming.
+        const roleCode = fd.role[i];
+        if (roleCode && (!focusOn || isEmph)) {
+          ctx.globalAlpha = Math.min(1, (focusOn ? 0.9 + 0.1 * markerPulse(ts, reducedMotion) : AMBIENT_MARKER_ALPHA) * Math.max(0.35, alpha));
+          drawMarker(ctx, CODE_ROLE[roleCode], sx[i], sy[i], r);
+          ctx.globalAlpha = 1;
+        }
 
         // Canvas hover: a soft translucent ring and a slight brighten. No selection, no rotation change.
         if (i === hover && !isActive) {
@@ -408,7 +474,8 @@ export default function GalaxyCanvas({ nodes, edges, seeds, activeId, readout, h
     if (!canvas || !h) return -1;
     const rect = canvas.getBoundingClientRect();
     const { id, nb } = lit.current;
-    return pickNode({ x: clientX - rect.left, y: clientY - rect.top, sx: h.sx, sy: h.sy, sz: h.sz, pr: h.pr, active: id, nb, pointerType });
+    const fd = focusData.current;
+    return pickNode({ x: clientX - rect.left, y: clientY - rect.top, sx: h.sx, sy: h.sy, sz: h.sz, pr: h.pr, active: id, nb, focus: fd.on ? fd.emph : undefined, pointerType });
   }, []);
 
   const onPointerDown = useCallback((e: PointerEvent<HTMLCanvasElement>) => {
@@ -562,6 +629,7 @@ export default function GalaxyCanvas({ nodes, edges, seeds, activeId, readout, h
             padding: showLegend ? '2px 4px 2px 6px' : '1px 5px',
             fontSize: 9,
             lineHeight: '12px',
+            ...(hasRoles && showLegend ? { flexWrap: 'wrap' as const, justifyContent: 'flex-end' as const, maxWidth: '60%', gap: '2px 6px' } : {}),
           }}
         >
           {showLegend &&
@@ -577,6 +645,7 @@ export default function GalaxyCanvas({ nodes, edges, seeds, activeId, readout, h
                 {label}
               </span>
             ))}
+          {showLegend && hasRoles && <RoleLegend />}
           <button
             type="button"
             aria-label={showLegend ? 'Hide legend' : 'Show legend'}
@@ -589,5 +658,28 @@ export default function GalaxyCanvas({ nodes, edges, seeds, activeId, readout, h
         </div>
       </div>
     </div>
+  );
+}
+
+const glyph = { width: 7, height: 7, display: 'inline-block', border: `1.2px solid ${MARKER_COLOR}`, boxSizing: 'border-box' as const };
+
+/** The three shape markers, text-labelled so the role never rests on colour alone. */
+function RoleLegend() {
+  return (
+    <>
+      <span data-testid="legend-read" style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+        <span aria-hidden style={{ ...glyph, borderRadius: '50%' }} />
+        <span aria-hidden>✓</span>
+        My read
+      </span>
+      <span data-testid="legend-match" style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+        <span aria-hidden style={{ ...glyph, width: 6, height: 6, transform: 'rotate(45deg)' }} />
+        Taste match
+      </span>
+      <span data-testid="legend-next" style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+        <span aria-hidden style={glyph} />
+        Next read
+      </span>
+    </>
   );
 }

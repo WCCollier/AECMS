@@ -1,6 +1,6 @@
 # PRD 17 — Recommendations Relational Graph, Reading List and Graph Focus
 
-**Phase 32 · Status: 🚧 IN PROGRESS** (PRD v3 signed off 2026-12-27; **PR 0 and PR 1 built locally, not deployed**; PR 2 not started)
+**Phase 32 · Status: 🚧 IN PROGRESS** (PRD v3 signed off 2026-12-27; **PR 0, PR 1 and PR 2 built locally, not deployed**; PR 2 is frontend only and is stacked on PR 1)
 **Requested:** 2026-12-27
 **Deployed:** —
 **Plan:** `docs/phases/PHASE_32_PLAN.md`
@@ -19,7 +19,7 @@
   - PRD v1 was drafted from the blueprint.
   - QA round 1 produced v2.
   - QA round 2 produced this v3.
-- **State.** Signed off by Boss on 2026-12-27 and promoted to Phase 32. PR 0 is being built; PR 1 and PR 2 have not started. The remaining open items at the end of section 13 keep their stated defaults unless Boss overrides them.
+- **State.** Signed off by Boss on 2026-12-27 and promoted to Phase 32. PR 0, PR 1 and PR 2 are built locally and not yet deployed. The remaining open items at the end of section 13 keep their stated defaults unless Boss overrides them.
 - **Assumptions that remain open.** Each is tracked in section 13 and gated by a build-time check, not by further review:
   1. **Goodreads and StoryGraph CSV headers (R1).** Goodreads is now **[V]** against a real export (9.0, 9.6). StoryGraph stays **[U]** and its adapter is deferred.
   2. **body-parser 2.2.2 skip behaviour [U] (R16).** The route-scoped 1 MB JSON parser relies on it. Two e2e tests pin the behaviour (12.2).
@@ -44,6 +44,7 @@ Today the recommendations graph is one JSON document per published dataset, and 
 | 2026-12-27 | draft | PRD v3: QA round 2 applied (rehearsal without publishing, re-cutover gate, owner-mode gap, off-memory expiry, Goodreads `detect()` subset, consistency sweep, review status) |
 | 2026-12-27 | in development | Boss promoted the whole 3-PR spec to Phase 32 ("Call the whole thing a new phase and start on 0"); filed as PRD 17. PR 0 build started. |
 | 2026-12-27 | in development | PR 1 (reading list) built locally on `feat/phase-recommendations-graph-pr1`; Goodreads header verified against a real export (9.0, 9.6); not deployed. |
+| 2026-12-27 | in development | PR 2 (Graph Focus and picking, frontend only) built locally on `feat/phase-recommendations-graph-pr2`, stacked on PR 1; not deployed. No backend, Prisma or migration change. |
 
 ---
 
@@ -1535,11 +1536,11 @@ Each item is checkable by an automated test unless tagged **(manual)**.
 - [ ] Worked examples 1, 2 and 3 in 9.8 are reproduced by the unit tests to 3 decimals, and the tests run over both weight sets (the default set is the negative one).
 
 **PR 2**
-- [ ] Focus is off by default, persists per browser, and is enabled only when the My Reads set is non-empty.
-- [ ] Pills are 12 / 20 / 40-capped, and a pill change clears a pin that is outside the new set.
-- [ ] Every state-machine row in 10.3 is covered by a test, including Esc: with an overlay open Esc closes only the overlay; with a pin Esc clears only the pin; with neither Esc exits Focus to Ambient and removes `rec.focus`; Esc in an input, during IME composition, or when `defaultPrevented` does nothing; a suggest form open together with a pin closes the form on the first Esc and clears the pin on the second; with Focus off Esc changes nothing.
-- [ ] `pickNode` with `focus` omitted passes every existing test. The new cases pass for touch 28, pen 22 and mouse 18.
-- [ ] Each of the three roles maps to a distinct marker geometry (unit test on the draw routine) and the aria-live region announces "Focus on: …" and "Focus off". Markers are static under `prefers-reduced-motion` (unit test on the animation flag). **(manual)** grayscale screenshot review.
+- [x] Focus is off by default, persists per browser, and is enabled only when the My Reads set is non-empty.
+- [x] Pills are 12 / 20 / 40-capped, and a pill change clears a pin that is outside the new set.
+- [x] Every state-machine row in 10.3 is covered by a test, including Esc: with an overlay open Esc closes only the overlay; with a pin Esc clears only the pin; with neither Esc exits Focus to Ambient and removes `rec.focus`; Esc in an input, during IME composition, or when `defaultPrevented` does nothing; a suggest form open together with a pin closes the form on the first Esc and clears the pin on the second; with Focus off Esc changes nothing.
+- [x] `pickNode` with `focus` omitted passes every existing test. The new cases pass for touch 28, pen 22 and mouse 18.
+- [x] Each of the three roles maps to a distinct marker geometry (unit test on the draw routine) and the aria-live region announces "Focus on: …" and "Focus off". Markers are static under `prefers-reduced-motion` (unit test on the animation flag). **(manual, still open)** grayscale screenshot review.
 - [ ] **(manual or browser runner)** At 375×667 the sticky drawer plus strip leaves card scrolling correct, with ≥44 px targets and no horizontal page scroll.
 
 ### 12.3 Test matrix
@@ -1670,9 +1671,44 @@ Each item is checkable by an automated test unless tagged **(manual)**.
 - The Goodreads sample had 3 rows, so performance on large exports is covered by synthetic tests only.
 - Manual browser walkthrough (Testing Guide below) was not performed in a real browser.
 
+### PR 2 (Graph Focus and picking): built on `feat/phase-recommendations-graph-pr2`, stacked on PR 1, not pushed, not deployed
+
+**Status:** the code, tests and docs are complete locally. **Frontend only**: nothing under `backend/`, no Prisma schema or migration, no database access. Focus exists only while the public flag `features.reading_list` is not `off` (same key as PR 1), so a deploy with the key unset changes nothing visible.
+
+**What was built**
+- **`pickNode`** (`frontend/lib/recommendationsGalaxy.ts`): optional `focus?: ArrayLike<number>` on `PickInput`. Resolution order is exactly 10.4: selected node's tight hit; nearest highlighted neighbour in the widened radius; **new** nearest emphasized `focus` node in the widened radius (touch 28 / pen 22 / mouse 18, exclusive bound, ranked by distance over radius, ties to larger `sz`, with or without a selection, only when no neighbour matched); then the tight rule across all nodes. With `focus` omitted the code path is untouched, so every earlier case passes.
+- **Sets** (`frontend/lib/readingList/focusSets.ts`): `buildFocusModel` turns the PR 1 scoring output into capped roles (12 / 20 / 40), per-pill primary-role counts, and `emphasizedRoles(model, pill)` per the D20 table; also pill fallback, pin survival, announcement text, and the guarded `localStorage` helpers for `rec.focus` and `rec.focusPill`.
+- **Canvas** (`GalaxyCanvas.tsx`): new props `focusEnabled`, `focusRoles`. Ambient: shape markers at reduced opacity, no dimming. Focus: emphasized nodes lit, all others at `depthFade * 0.22`, only vouching edges (a Taste Match to the read or next book it recommended) drawn between emphasized nodes, and a `Uint8Array` of emphasized nodes passed to `pickNode`. Three legend entries, shown only when the viewer has markers.
+- **Markers** (`frontend/lib/recommendationsMarkers.ts`): My Read = circle ring with a check, Taste Match = diamond ring, Next Read = square ring; ring radius `max(nodeRadius + 6, 9)`; static under `prefers-reduced-motion` (`markerPulse` is a constant 0); at most 72 per frame by construction of the caps.
+- **UI**: `FocusToggle` (button with `aria-pressed`, fixed-size reserved slot in the sticky header, teaser or "Import to start" prompt when ineligible) and `FocusPills` (radiogroup, roving tabindex, arrow/Home/End keys, shortened labels below 640 px, horizontal scroll, zero-count pills disabled). The strip is hidden while the drawer is collapsed.
+- **State and Esc** (`RecommendationsExplorer.tsx`): every row of the 10.3 state machine. **One** window `keydown` listener runs the ordered Esc handler (rule 0 editable/IME/handled guard, 1 topmost overlay, 2 clear pin, 3 exit Focus with "Focus off", 4 nothing). The suggest form, import drawer, teaser popover, rating popover and Focus prompt register in a small overlay stack (`frontend/lib/overlayStack.ts`, `useOverlay`) so the handler can close the topmost one.
+- **Live region**: "Focus on: 12 taste matches, 20 next reads" on toggle and pill change (pill-specific wording), "Focus off" on exit, plus the existing pin message.
+
+**Verification (Node 22)**
+- Frontend `npm test`: **63 suites, 753 tests passed, 0 failed** (PR 1 baseline 60 suites, 672 tests; PR 2 adds 3 suites and 81 tests). Of those, the Esc ordering and every state-machine row are in `__tests__/components/recommendations/focus.test.tsx`, the pick cases in `recommendationsGalaxy.test.ts`, the sets/caps/persistence in `focusSets.test.ts`, marker geometry and the animation flag in `recommendationsMarkers.test.ts`.
+- `npx tsc --noEmit`: no errors outside `__tests__` (those lack jest types, pre-existing).
+- `npm run build` and `eslint` on the changed files pass.
+- `git diff --stat feat/phase-recommendations-graph-pr1..HEAD` touches only `frontend/` and the docs (`CLAUDE.md`, this PRD, `docs/phases/PHASE_32_PLAN.md`).
+
+**Deviations from design**
+- **Overlay registry.** 10.3 rule 1 needs to know which overlays are open, but each popover owns its state and had its own `document` Esc listener. They now register in a shared stack and the explorer's single handler closes the topmost. The local Esc listeners in `TeaserPopover` and `ReadControl` were removed (the import drawer keeps its in-dialog `onKeyDown`, because it is also used on `/account/reading-list`, which has no explorer).
+- **Rule 0 and dialogs.** An editable target inside a `role="dialog"` does not block the handler. Without this the suggest form (whose fields are inputs) would no longer close on Esc, a regression from today's behaviour. Fields outside dialogs (the catalogue search) still own Esc.
+- **Overlay list.** There is no confirm dialog on the Recommendations page, and the "Is this the same book?" review is inline (For You panel, or inside the import drawer), not a separate drawer; the stack covers all the real overlays and any future one.
+- **Selected node.** The new focus widening skips the selected node itself, so a loose tap near the pinned node does not unpin it (the tight hit still does).
+- **Edges.** Drawn from the roles, not stored per pill: a Taste Match to the read or next book it recommends, when both ends are emphasized. For the Next Reads pill that includes every edge from the two top vouchers to the next reads, not only the edges for which they are among the top two. A pinned node's own lit edges still draw in Focus; background edges do not.
+- **Pinned node in Focus.** Emphasized nodes outside the pinned neighbourhood stay lit at 0.8 instead of dimming, so the next node stays easy to pick.
+- **Toggle when collapsed.** The toggle hides with the drawer ("Hide 3D Web"), like "Tall view"; the strip hides too.
+- **Preference vs eligibility.** `rec.focus` stays stored while the viewer is ineligible (signed out, or auth/overlay still loading) and applies again when eligible; only the toggle or Esc removes it.
+- **Pill strip layout.** The strip sits between the header and the canvas inside the sticky drawer. A persisted Focus appears after auth resolves, which grows the drawer; only the toggle slot is reserved (the PRD reserves only that).
+- **Catalogue sync** (optional in 10.6) was not done: the For You tab already lists the same people and books, with Pin buttons.
+
+**Known limitations and open items**
+- The manual checks below (375x667, touch, reduced motion, grayscale, keyboard in a real browser) were not performed; jsdom cannot measure layout.
+- No visual regression run; marker size and legend wrapping at 375 px are unverified on a device.
+
 ## Testing Guide
 
-> The acceptance criteria in 12.2 and the matrix in 12.3 remain the source of truth. Scenarios below cover PR 0 and PR 1; PR 2 scenarios are written when that PR is built.
+> The acceptance criteria in 12.2 and the matrix in 12.3 remain the source of truth. Scenarios below cover PR 0, PR 1 and PR 2.
 
 **Prerequisites:** a staging instance with a published wave, `recommendations.graph_source` left at `dataset`, a Backstage login with `recommendations.publish`, and a Backstage login without it.
 
@@ -1710,6 +1746,26 @@ Each item is checkable by an automated test unless tagged **(manual)**.
 **H. Admin.** Merge two nodes that both have readers: reader rows repoint to the survivor, with collisions resolved to a single row. The Nodes tab shows reader counts only (no per-user list).
 
 **Automated:** `cd backend && npm test`; with the throwaway Postgres only, `RL_TEST_DATABASE_URL=postgresql://postgres:throwaway@127.0.0.1:55433/recs_pr1 npx jest src/recommendations/reading-list/reading-list.int.spec.ts --runInBand`; `cd frontend && npm test`.
+
+### PR 2 scenarios
+
+**Prerequisites:** PR 1 live with `recommendations.reading_list = owner` or `on`; a signed-in member with at least two in-graph read books (some rated 4-5 stars) in a wave with reviewer edges; a second account with an empty list; a signed-out window.
+
+**A. Toggle and eligibility.** Signed out (`on`): "Focus" sits at the end of the drawer header buttons; click it for the sign-in popover. In `owner` mode a non-owner sees an empty reserved gap, no toggle. Signed in with an empty list: click gives "Import to start"; with a list that holds only archived books the copy says none are in the graph. With reads: the button is enabled, `aria-pressed` flips, `rec.focus` is `1` in localStorage; reload keeps it; sign out keeps the key but shows Ambient. With the key unset (`off`) there is no toggle and the page is unchanged.
+
+**B. Ambient and Focus.** Ambient: small ring markers on your reads (circle with check), taste matches (diamond) and next reads (square), nothing dims, signed-out sees none. Focus: those nodes are lit, everything else is dim, and only lines from a taste match to the read or next book it recommended are drawn. Legend shows the three shapes with text.
+
+**C. Pills.** All / Taste Matches / Next Reads / My Reads with counts; zero-count pills are disabled; arrow keys move and select, Tab leaves the group; the choice persists in `rec.focusPill`. A member with one read book and no matches can still use Focus (All and My Reads). Changing the pill clears a pin that falls outside the new set. A screen reader hears "Focus on: N taste matches, N next reads" and "Focus off".
+
+**D. Picking.** Desktop mouse: hover ring unchanged, click picks within 18 px. Phone (touch): in Focus, a tap within 28 px of a lit node pins it even with a dim star closer; a clean tap on a dim star still selects it; empty tap clears the pin and stays in Focus.
+
+**E. Esc.** With the suggest form open and a pin set: Esc closes the form, a second Esc clears the pin, a third leaves Focus. Esc in the catalogue search clears the search only. Esc while typing in an input or composing text does nothing else. Ambient Esc does nothing.
+
+**F. 375x667.** Sticky drawer plus pill strip stays within `--rec-scroll-offset`; revealed cards clear it; the strip scrolls sideways; buttons and pills are at least 44 px tall; no horizontal page scroll; legend wraps without covering the readout.
+
+**G. Reduced motion and grayscale.** With `prefers-reduced-motion` the markers do not pulse and the camera does not drift. In a grayscale screenshot the three roles are still distinguishable by shape, and Focus-dimmed nodes by brightness.
+
+**Automated:** `cd frontend && npm test` (focus, picking, sets, markers).
 
 ## Outstanding Issues
 
