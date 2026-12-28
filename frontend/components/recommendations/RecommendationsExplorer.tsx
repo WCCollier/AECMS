@@ -9,7 +9,7 @@ import { SuggestionForm } from './SuggestionForm';
 import { ReadingListProvider, useReadingList } from './ReadingListContext';
 import { ImportDrawer } from './ImportDrawer';
 import { FocusToggle } from './FocusToggle';
-import { FocusPills } from './FocusPills';
+import { FocusGroup, FocusPills } from './FocusPills';
 import { useOverlay } from './useOverlay';
 import { closeTopOverlay } from '@/lib/overlayStack';
 import {
@@ -232,20 +232,26 @@ function ExplorerBody({ title, payload, callouts, turnstileSiteKey, wave }: Omit
               {payload.nodes.length} nodes, {payload.edges.length} connections
             </span>
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
             {lockedId && (
               <button type="button" onClick={() => setLockedId(null)} className={hdrBtn(false)}>Unpin</button>
             )}
             {rl && !collapsed && (
-              <FocusToggle
-                slot={rl.slot}
-                eligible={!!eligible}
-                pressed={focusOn}
-                onToggle={toggleFocus}
-                signInHref={rl.signInHref}
-                registerHref={rl.registerHref}
-                hasOnlyOffGraph={!!rl.list && (rl.list.items.length > 0 || rl.list.counts.archived > 0 || rl.list.counts.unmatched > 0)}
-                onImport={() => rl.setImportOpen(true)}
+              <FocusGroup
+                pills={focusOn && focusModel ? (attached) => <FocusPills value={pill} counts={focusModel.counts} onChange={choosePill} attached={attached} /> : null}
+                toggle={(attached) => (
+                  <FocusToggle
+                    attached={attached}
+                    slot={rl.slot}
+                    eligible={!!eligible}
+                    pressed={focusOn}
+                    onToggle={toggleFocus}
+                    signInHref={rl.signInHref}
+                    registerHref={rl.registerHref}
+                    hasOnlyOffGraph={!!rl.list && (rl.list.items.length > 0 || rl.list.counts.archived > 0 || rl.list.counts.unmatched > 0)}
+                    onImport={() => rl.setImportOpen(true)}
+                  />
+                )}
               />
             )}
             {!collapsed && (
@@ -258,8 +264,6 @@ function ExplorerBody({ title, payload, callouts, turnstileSiteKey, wave }: Omit
             </button>
           </div>
         </div>
-
-        {focusOn && !collapsed && focusModel && <FocusPills value={pill} counts={focusModel.counts} onChange={choosePill} />}
 
         <GalaxyCanvas
           nodes={payload.nodes}

@@ -20,16 +20,21 @@ interface Props {
   /** For the "Import to start" prompt: what the member's list holds, so the copy can say why nothing is highlighted. */
   hasOnlyOffGraph: boolean;
   onImport: () => void;
+  /** The segmented pills are joined to the left of the button, so it squares its left corners. */
+  attached?: boolean;
 }
 
-const base = 'inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md border px-2.5 py-1 text-xs font-medium leading-[18px] focus:outline-none focus:ring-2 focus:ring-accent/60 sm:min-h-0';
+const base = 'inline-flex min-w-[44px] items-center justify-center border px-2.5 py-1 text-xs font-medium leading-[18px] focus:outline-none focus:ring-2 focus:ring-accent/60';
+// Free-standing: a 44 px touch target on mobile. Attached: stretches to the track's height (the track's 40 px pills are its targets).
+const SHAPE_ALONE = 'min-h-[44px] rounded-md sm:min-h-0';
+const SHAPE_ATTACHED = 'self-stretch rounded-l-none rounded-r-full pl-2.5 pr-3.5';
 
 /**
  * The Focus toggle, in a fixed-size slot of the sticky drawer header (PRD 17, 9.9.0 and 10.1). The same box is rendered in
  * every state; only visibility, aria-hidden and inert change, so nothing moves when auth or the overlay call resolves.
  * Ineligible clicks open the sign-in teaser (signed out) or the "Import to start" prompt (signed in, nothing to highlight).
  */
-export function FocusToggle({ slot, eligible, pressed, onToggle, signInHref, registerHref, hasOnlyOffGraph, onImport }: Props) {
+export function FocusToggle({ slot, eligible, pressed, onToggle, signInHref, registerHref, hasOnlyOffGraph, onImport, attached = false }: Props) {
   const [prompt, setPrompt] = useState(false);
   const box = useRef<HTMLSpanElement>(null);
   const visible = slot === 'teaser' || slot === 'control';
@@ -60,7 +65,7 @@ export function FocusToggle({ slot, eligible, pressed, onToggle, signInHref, reg
             aria-haspopup={usable ? undefined : 'dialog'}
             aria-expanded={usable ? undefined : prompt}
             onClick={() => (usable ? onToggle() : setPrompt((v) => !v))}
-            className={`${base} ${usable && pressed ? 'border-accent bg-accent text-white' : usable ? 'border-border bg-surface hover:border-accent/50' : 'border-border bg-surface text-text-muted hover:border-accent/50'}`}
+            className={`${base} ${attached ? SHAPE_ATTACHED : SHAPE_ALONE} ${usable && pressed ? 'border-accent bg-accent text-white' : usable ? 'border-border bg-surface hover:border-accent/50' : 'border-border bg-surface text-text-muted hover:border-accent/50'}`}
           >
             Focus
           </button>
