@@ -12,6 +12,7 @@ const caps = (ctrl: any, method: string): string[] => Reflect.getMetadata('capab
 
 function make() {
   const service: any = {
+    getReadingListMode: jest.fn().mockResolvedValue('off'),
     getPublicGraph: jest.fn().mockResolvedValue({ published: false, dataset: null }),
     assertBackingPageAccess: jest.fn().mockResolvedValue({ page: {}, cacheable: true }),
     getBackingPage: jest.fn().mockResolvedValue({ id: 'p1', path: '/recommendations' }),
@@ -43,7 +44,7 @@ describe('RecommendationsController', () => {
   });
 
   it('answers the empty state with a normal response', async () => {
-    expect(await make().ctrl.graph(undefined, { setHeader: jest.fn() })).toEqual({ published: false, dataset: null });
+    expect(await make().ctrl.graph(undefined, { setHeader: jest.fn() })).toEqual({ published: false, dataset: null, features: { reading_list: 'off' } });
   });
 
   it('silently accepts honeypot submissions without storing', async () => {

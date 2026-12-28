@@ -1,16 +1,28 @@
 'use client';
 
 import { useState, useRef, useEffect } from 'react';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { Turnstile, type TurnstileInstance } from '@marsidev/react-turnstile';
 import { useAuth } from '@/contexts/AuthContext';
 import { PASSWORD_HINT, validatePassword } from '@/lib/passwordRules';
+import { safeReturnTo } from '@/lib/safeReturnTo';
+import { setReturnPath } from '@/lib/returnPath';
 import { Button, Input, PasswordInput, Card, CardHeader, CardTitle, CardDescription, CardContent, CardFooter } from '@/components/ui';
 
 export function RegisterPageClient() {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const { register } = useAuth();
+  // A usable `from` (PRD 17, 9.5): remember it across verify -> login and stay on a "Check your email" state.
+  // Without one, today's behaviour (router.push('/')) is unchanged.
+  const fromParam = searchParams?.get('from') ?? null;
+  const safeFrom = fromParam ? safeReturnTo(fromParam) : '/';
+  const hasFrom = safeFrom !== '/';
+  const [registered, setRegistered] = useState(false);
+  useEffect(() => {
+    if (hasFrom) setReturnPath(safeFrom);
+  }, [hasFrom, safeFrom]);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState('');
   const [confirmTouched, setConfirmTouched] = useState(false);
@@ -81,7 +93,8 @@ export function RegisterPageClient() {
         lastName: formData.lastName || undefined,
         captchaToken: captchaToken || undefined,
       });
-      router.push('/');
+      if (hasFrom) setRegistered(true);
+      else router.push('/');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Registration failed');
       // Reset CAPTCHA so user can retry — tokens are single-use
@@ -91,6 +104,30 @@ export function RegisterPageClient() {
       setIsLoading(false);
     }
   };
+
+  if (registered) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-background px-4 py-8">
+        <Card className="w-full max-w-md">
+          <CardHeader className="text-center">
+            <Link href="/" className="text-2xl font-bold mb-4 inline-block">
+              AECMS
+            </Link>
+            <CardTitle>Check your email</CardTitle>
+            <CardDescription>Check your email to verify your account</CardDescription>
+          </CardHeader>
+          <CardContent className="text-center text-sm text-foreground/70">
+            <p role="status">We sent a verification link to <strong>{formData.email}</strong>. Open it, then sign in and we will take you back to where you were.</p>
+          </CardContent>
+          <CardFooter className="flex flex-col gap-3">
+            <Link href={`/auth/login?from=${encodeURIComponent(safeFrom)}`} className="w-full">
+              <Button variant="outline" className="w-full">Go to sign in</Button>
+            </Link>
+          </CardFooter>
+        </Card>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-background px-4 py-8">
@@ -214,7 +251,7 @@ export function RegisterPageClient() {
 
             <p className="text-center text-sm text-foreground/60">
               Already have an account?{' '}
-              <Link href="/auth/login" className="text-foreground font-medium hover:underline">
+              <Link href={hasFrom ? `/auth/login?from=${encodeURIComponent(safeFrom)}` : '/auth/login'} className="text-foreground font-medium hover:underline">
                 Sign in
               </Link>
             </p>

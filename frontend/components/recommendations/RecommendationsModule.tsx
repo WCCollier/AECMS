@@ -1,4 +1,4 @@
-import { getCalloutSettings, getRecommendationsGraph, getTurnstileSiteKey } from '@/lib/recommendations';
+import { getCalloutSettings, getRecommendationsGraph, getTurnstileSiteKey, readingListFlag } from '@/lib/recommendations';
 import { RecommendationsExplorer } from './RecommendationsExplorer';
 import { SupportCallouts } from './SupportCallouts';
 import type { Page } from '@/types';
@@ -32,6 +32,7 @@ export async function RecommendationsModule({ page }: { page: Pick<Page, 'title'
       callouts={callouts}
       turnstileSiteKey={turnstileSiteKey}
       wave={graph.dataset?.wave}
+      readingList={readingListFlag(graph)}
     />
   );
 }

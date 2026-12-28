@@ -57,6 +57,11 @@ export async function nextPublishWave(client: Tx | any): Promise<number> {
   return (prev?.wave ?? 0) + 1;
 }
 
+/** Shared form of the graph lock: reading-list writers wait for a running publish or merge, but not for each other. */
+export async function lockGraphShared(tx: Tx): Promise<void> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock_shared(hashtext('recommendations_graph'))`;
+}
+
 /** Loads every graph table in a few queries (sequentially: one connection inside a transaction). */
 export async function loadState(tx: Tx | any): Promise<GraphState> {
   const nodes = await tx.recommendationNode.findMany({ orderBy: { sort_order: 'asc' } });

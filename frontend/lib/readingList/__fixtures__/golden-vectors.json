@@ -1,0 +1,78 @@
+{
+  "_comment": "Shared golden vectors for the recommendations normalizer. The frontend copy (PR 1) must stay identical.",
+  "normTitle": [
+    ["The Name of the Wind", "name of the wind"],
+    ["A Game of Thrones", "game of thrones"],
+    ["An Echo in the Bone", "echo in the bone"],
+    ["The", "the"],
+    ["Dragons of Ash (Ashfall, #3)", "dragons of ash"],
+    ["Dragons of Ash (A Novel)", "dragons of ash a novel"],
+    ["After Moses (After Moses #1)", "after moses"],
+    ["The Healing Stone (The Shadows of Time Book 1)", "healing stone"],
+    ["Travel By Star", "travel by star"],
+    ["Dragons of Ash (Ashfall Book 12)", "dragons of ash"],
+    ["Dragons of Ash (Illustrated Edition)", "dragons of ash illustrated edition"],
+    ["Dragons of Ash (Book Club Edition)", "dragons of ash book club edition"],
+    ["Dragons of Ash (Book 2)", "dragons of ash"],
+    ["Café Noir: Série", "cafe noir serie"],
+    ["Rock & Roll", "rock and roll"],
+    ["Don't Panic!", "dont panic"],
+    ["Don’t Panic", "dont panic"],
+    ["  Spaced   Out  ", "spaced out"],
+    ["J. R. R. Notes", "jrr notes"],
+    ["Plan B", "plan b"],
+    ["", ""]
+  ],
+  "normAuthor": [
+    ["Tolkien, J. R. R.", "jrr tolkien"],
+    ["J.R.R. Tolkien", "jrr tolkien"],
+    ["J. R. R. Tolkien", "jrr tolkien"],
+    ["Ursula K. Le Guin", "ursula k le guin"],
+    ["Smith, John", "john smith"],
+    ["Zoë Brontë", "zoe bronte"],
+    ["Jane Doe; John Roe", "jane doe"],
+    ["  ", ""]
+  ],
+  "authorKey": [
+    ["J. R. R. Tolkien", "tolkien j"],
+    ["Smith, John", "smith j"],
+    ["Cher", "cher"],
+    ["", ""]
+  ],
+  "matchKey": [
+    ["book", "Dragons of Ash (Ashfall, #1)", "Smith, John", "book|dragons of ash|smith j"],
+    ["book", "The Name of the Wind", "Patrick Rothfuss", "book|name of the wind|rothfuss p"],
+    ["book", "No Author Book", null, "book|no author book|"],
+    ["author", "Patrick Rothfuss", null, "p|patrick rothfuss"],
+    ["reviewer", "The Book Blog", null, "p|the book blog"]
+  ],
+  "isbnTo13": [
+    ["9780756404741", "9780756404741"],
+    ["978-0-7564-0474-1", "9780756404741"],
+    ["0756404746", "9780756404741"],
+    ["=\"9780756404741\"", "9780756404741"],
+    ["080442957X", "9780804429573"],
+    ["9780756404742", null],
+    ["0756404747", null],
+    ["1234", null],
+    ["", null],
+    ["notanisbn", null]
+  ],
+  "normalizeIdentifier": [
+    ["isbn", "0756404746", { "kind": "isbn", "value_norm": "9780756404741", "value_raw": "0756404746" }],
+    ["isbn", "9780756404741", { "kind": "isbn", "value_norm": "9780756404741", "value_raw": null }],
+    ["isbn", "9780756404742", null],
+    ["asin", "b00abc1234", { "kind": "asin", "value_norm": "B00ABC1234", "value_raw": "b00abc1234" }],
+    ["asin", "short", null],
+    ["goodreads_book_id", "123456", { "kind": "goodreads_book_id", "value_norm": "123456", "value_raw": null }],
+    ["goodreads_book_id", "12ab", null],
+    ["title_alias", "The Dragons of Ash!", { "kind": "title_alias", "value_norm": "dragons of ash", "value_raw": "The Dragons of Ash!" }]
+  ],
+  "titleAuthorHash": [
+    ["The Name of the Wind", "Patrick Rothfuss", "b9f9ca156659d534fcd3cd5588637907f180878995d4aab790d83e58ebf5a413"],
+    ["After Moses (After Moses #1)", "Michael F. Kane", "b2857fd990366015616ccc6b40143ca2c4326b5723816d25d58eb210bed746af"],
+    ["The Healing Stone (The Shadows of Time Book 1)", "John Newton", "a9216295a3727cdbaa8243d631e529fe0b1bcbf804e7d56659b7395e27c40437"],
+    ["Travel By Star", "Paul Scott Grill", "5dd9146a24502ebfbfcd76948c71bacbdbaee7bfd04721760ea28219ac4e2692"],
+    ["Café Noir", "Smith, John", "60a0c553b00a1f89e5fa5528212c8252c898f02b255333acf9ac869d44ecebcc"]
+  ]
+}

@@ -1,11 +1,13 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { CalloutSettings, RecPayload } from '@/lib/recommendations';
+import type { CalloutSettings, ReadingListFlag, RecPayload } from '@/lib/recommendations';
 import GalaxyCanvas, { type ReadoutInfo } from './GalaxyCanvas';
 import { Catalogue } from './Catalogue';
 import { SupportCallouts } from './SupportCallouts';
 import { SuggestionForm } from './SuggestionForm';
+import { ReadingListProvider, useReadingList } from './ReadingListContext';
+import { ImportDrawer } from './ImportDrawer';
 
 type DrawerMode = 'compact' | 'tall' | 'collapsed';
 
@@ -17,6 +19,8 @@ interface Props {
   callouts: CalloutSettings;
   turnstileSiteKey: string | null;
   wave?: number;
+  /** Public `features.reading_list`. Missing or `off`: no reading-list code runs and the markup is unchanged. */
+  readingList?: ReadingListFlag;
 }
 
 const hdrBtn = (active: boolean) =>
@@ -27,7 +31,35 @@ const hdrBtn = (active: boolean) =>
  * `lockedId` is the pinned node (a card click, or a click on a node in the galaxy). Hovering a node
  * inside the canvas is handled by the canvas and never changes either.
  */
-export function RecommendationsExplorer({ title, payload, callouts, turnstileSiteKey, wave }: Props) {
+/** The import drawer, mounted inside the provider (so it only exists when the reading list is not off). */
+function ImportHost({ nodes }: { nodes: RecPayload['nodes'] }) {
+  const rl = useReadingList();
+  if (!rl || !rl.userId || !rl.list) return null;
+  return (
+    <ImportDrawer
+      open={rl.importOpen}
+      onClose={() => rl.setImportOpen(false)}
+      userId={rl.userId}
+      existing={rl.list.items}
+      keepUnmatched={rl.list.profile.keep_unmatched}
+      nodes={nodes}
+      onDone={rl.reload}
+    />
+  );
+}
+
+export function RecommendationsExplorer({ title, payload, callouts, turnstileSiteKey, wave, readingList = 'off' }: Props) {
+  const body = <ExplorerBody title={title} payload={payload} callouts={callouts} turnstileSiteKey={turnstileSiteKey} wave={wave} />;
+  if (readingList === 'off') return body;
+  return (
+    <ReadingListProvider flag={readingList} nodes={payload.nodes} edges={payload.edges}>
+      {body}
+      <ImportHost nodes={payload.nodes} />
+    </ReadingListProvider>
+  );
+}
+
+function ExplorerBody({ title, payload, callouts, turnstileSiteKey, wave }: Omit<Props, 'readingList'>) {
   const [drawerMode, setDrawerMode] = useState<DrawerMode>('compact');
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [lockedId, setLockedId] = useState<string | null>(null);

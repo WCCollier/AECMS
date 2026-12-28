@@ -3,6 +3,9 @@
 import { useEffect, useMemo, useRef, useState, type FocusEvent, type MouseEvent } from 'react';
 import { EDGE_LABEL, safeHttpsUrl, type RecEdge, type RecNode, type RecShortlistGroup } from '@/lib/recommendations';
 import { SourceLinks } from './SourceLinks';
+import { useReadingList } from './ReadingListContext';
+import { ReadControl } from './ReadControl';
+import { ForYouPanel } from './ForYouPanel';
 
 interface Props {
   nodes: RecNode[];
@@ -22,7 +25,7 @@ interface Props {
   revealRequest?: { id: string; seq: number } | null;
 }
 
-type Tab = 'shortlist' | 'books' | 'people';
+type Tab = 'shortlist' | 'books' | 'people' | 'foryou';
 
 const STATUS_LABEL: Record<RecNode['indie_status'], string> = {
   indie: 'Indie',
@@ -43,6 +46,9 @@ const field = 'rounded-lg border border-border bg-background px-3 py-1.5 text-sm
 
 /** Shortlist, all books and authors/reviewers. Rendered on the server too, so it works without scripts. */
 export function Catalogue({ nodes, edges, shortlist = [], activeId = null, onHover, onToggleLock, pinnedId = null, onSelectNode, revealRequest = null }: Props) {
+  // Null while the reading list is off (key unset or `off`): every reading-list element below is then absent,
+  // and the markup is exactly what it was before Phase 32 PR 1.
+  const rl = useReadingList();
   const [tab, setTab] = useState<Tab>(shortlist.length > 0 ? 'shortlist' : 'books');
   const [search, setSearch] = useState('');
   const [genre, setGenre] = useState('');
@@ -141,6 +147,12 @@ export function Catalogue({ nodes, edges, shortlist = [], activeId = null, onHov
     return <span className="whitespace-nowrap text-xs text-text-muted">{n} rec{n === 1 ? '' : 's'}</span>;
   };
 
+  // A signed-out visitor returning from sign-in lands on `#for-you`.
+  useEffect(() => {
+    if (rl && typeof window !== 'undefined' && window.location.hash === '#for-you' && rl.forYou !== 'hidden') setTab('foryou');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rl?.forYou]);
+
   // ---- Reveal: bring a node's card into view, changing the view only if the card is hidden. ----
   const pendingScroll = useRef<string | null>(null);
   const scrollTo = (id: string): boolean => {
@@ -160,6 +172,7 @@ export function Catalogue({ nodes, edges, shortlist = [], activeId = null, onHov
     const isBook = n.type === 'book';
     const inShortlist = shortlist.some((g) => g.items.some((it) => it.node_id === n.id));
     const searchOk = (t: Tab, s: string) => {
+      if (t === 'foryou') return true;
       const ql = s.trim().toLowerCase();
       if (!ql) return true;
       if (t === 'people') return n.name.toLowerCase().includes(ql);
@@ -167,7 +180,7 @@ export function Catalogue({ nodes, edges, shortlist = [], activeId = null, onHov
       return [n.name, n.author, n.genre, n.publisher, extra].some((v) => v?.toLowerCase().includes(ql));
     };
     const facetsOk = (t: Tab) => t !== 'books' || ((!genre || n.genre === genre) && (!status || n.indie_status === status));
-    const holds = (t: Tab) => (t === 'people' ? !isBook : t === 'books' ? isBook : isBook && inShortlist);
+    const holds = (t: Tab) => (t === 'foryou' ? false : t === 'people' ? !isBook : t === 'books' ? isBook : isBook && inShortlist);
     const visible = (t: Tab) => holds(t) && searchOk(t, search) && facetsOk(t);
 
     // Prefer: where we are, then any other tab where the card is already visible; else clear only what hides it.
@@ -214,6 +227,10 @@ export function Catalogue({ nodes, edges, shortlist = [], activeId = null, onHov
           {shortlist.length > 0 && tabBtn('shortlist', `Shortlist (${filteredShortlist.reduce((n, g) => n + g.items.length, 0)})`)}
           {tabBtn('books', `All Books (${filteredBooks.length})`)}
           {tabBtn('people', `Authors & Reviewers (${filteredPeople.length})`)}
+          {/* Last item of the strip. Reserved (hidden, inert, same box) until eligible, so nothing moves. */}
+          {rl && (rl.forYou === 'hidden' ? (
+            <span aria-hidden="true" {...({ inert: '' } as Record<string, unknown>)} style={{ visibility: 'hidden' }} className="rounded-md border border-transparent px-3 py-1 text-sm font-medium">For You</span>
+          ) : tabBtn('foryou', 'For You'))}
         </div>
         <div role="search" className="flex flex-wrap gap-2">
           <input
@@ -240,6 +257,8 @@ export function Catalogue({ nodes, edges, shortlist = [], activeId = null, onHov
         </div>
       </div>
 
+      {rl && tab === 'foryou' && <ForYouPanel nodeById={byId} onPin={(id) => onSelectNode?.(id)} />}
+
       {tab === 'shortlist' && (
         <div className="space-y-6">
           {filteredShortlist.map((g) => (
@@ -254,7 +273,7 @@ export function Catalogue({ nodes, edges, shortlist = [], activeId = null, onHov
                     <article key={it.node_id} id={`book-${n.id}`} aria-label={n.name} {...cardProps(n.id)}>
                       <div className="flex items-baseline justify-between gap-2">
                         <h3 className="text-sm font-bold">{n.name}</h3>
-                        <span className="flex items-baseline gap-2">{recCount(n.id)}{pinButton(n, g.reader_type)}</span>
+                        <span className="flex items-baseline gap-2">{recCount(n.id)}{pinButton(n, g.reader_type)}{rl && <ReadControl node={n} />}</span>
                       </div>
                       <div className="mt-0.5 text-xs text-text-muted">{[n.author, n.publisher].filter(Boolean).join(' · ')}</div>
                       <p className="mt-2 text-sm">{it.why}</p>
@@ -290,7 +309,7 @@ export function Catalogue({ nodes, edges, shortlist = [], activeId = null, onHov
                         <a href={href} target="_blank" rel="noopener noreferrer nofollow ugc" onClick={(e) => e.stopPropagation()} className="hover:text-accent hover:underline">{b.name}</a>
                       ) : b.name}
                     </h3>
-                    <span className="flex items-baseline gap-2">{recCount(b.id)}{pinButton(b, 'books')}</span>
+                    <span className="flex items-baseline gap-2">{recCount(b.id)}{pinButton(b, 'books')}{rl && <ReadControl node={b} />}</span>
                   </div>
                   <p className="mt-0.5 text-xs text-text-muted">
                     {[b.author && `by ${b.author}`, b.publisher, b.genre, STATUS_LABEL[b.indie_status]].filter(Boolean).join(' · ')}

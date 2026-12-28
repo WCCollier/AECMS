@@ -5,6 +5,8 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { useAuth } from '@/contexts/AuthContext';
 import api, { getErrorMessage } from '@/lib/api';
+import { safeReturnTo } from '@/lib/safeReturnTo';
+import { clearReturnPath, consumeReturnPath } from '@/lib/returnPath';
 import { Button, Input, PasswordInput, Card, CardHeader, CardTitle, CardDescription, CardContent, CardFooter } from '@/components/ui';
 
 export function LoginPageClient() {
@@ -19,6 +21,10 @@ export function LoginPageClient() {
     email: '',
     password: '',
   });
+
+  const fromParam = searchParams?.get('from');
+  const safeFrom = fromParam ? safeReturnTo(fromParam) : '/';
+  const registerHref = safeFrom !== '/' ? `/auth/register?from=${encodeURIComponent(safeFrom)}` : '/auth/register';
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     setFormData((prev) => ({
@@ -39,8 +45,12 @@ export function LoginPageClient() {
 
     try {
       await login(formData);
-      const returnTo = searchParams?.get('from') ?? '/';
-      router.push(returnTo);
+      // A `from` is validated (open-redirect guard); without one the register -> verify return path is used.
+      // Every successful customer login clears the stored key, so it can never redirect a later login.
+      const from = searchParams?.get('from');
+      const stored = consumeReturnPath();
+      clearReturnPath();
+      router.push(from ? safeReturnTo(from) : (stored ?? '/'));
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Login failed';
       setError(msg);
@@ -141,7 +151,7 @@ export function LoginPageClient() {
 
             <p className="text-center text-sm text-foreground/60">
               Don&apos;t have an account?{' '}
-              <Link href="/auth/register" className="text-foreground font-medium hover:underline">
+              <Link href={registerHref} className="text-foreground font-medium hover:underline">
                 Sign up
               </Link>
             </p>

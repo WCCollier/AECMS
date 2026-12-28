@@ -101,4 +101,6 @@ export interface RecommendationNodeHook {
   /** Distinct users with a matched item, per node id. */
   countReaders(nodeIds: string[]): Promise<Map<string, number>>;
   repointOnMerge(tx: unknown, loserId: string, survivorId: string): Promise<void>;
+  /** Best-effort housekeeping after a successful publish (PR 1: rematch retained unmatched rows, sweep expired ones). Never throws into the publish. */
+  afterPublish?(): Promise<void>;
 }
