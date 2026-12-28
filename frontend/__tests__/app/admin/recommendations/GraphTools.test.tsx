@@ -153,6 +153,31 @@ describe('PlanPanel', () => {
     expect(screen.getByRole('button', { name: 'Rehearse' })).toBeEnabled();
   });
 
+  it('shows carried (unconfirmed) decisions, keeps acks unchecked, keeps Rehearse disabled and posts them on confirm', async () => {
+    const carriedPlan = { version: 1, nodes: { dune: { slug_collision: 'new_work_rename', rename_to: 'dune-2' } }, ack: { merges: [], mass_archive: true, reclaim_merged_alias: [], stale_base: true }, saved_at: null, saved_by: null };
+    get({ [PLAN]: planResponse({ import_plan: carriedPlan, base: { base_revision: 3, graph_revision: 5, last_publish_revision: 3, base_status: 'stale_soft' } }, { blocking: true, blocking_items: [{ code: 'slug_collision', slug: 'dune' }, { code: 'mass_archive', archive_count: 1, threshold: 20, large: false, sample: ['x'], options: [] }] }) });
+    wrap(<PlanPanel datasetId="d1" onChanged={jest.fn()} />);
+    expect(await screen.findByLabelText('Decision for dune')).toHaveValue('new_work_rename');
+    expect(screen.getByLabelText('New slug for dune')).toHaveValue('dune-2');
+    expect(screen.getByText(/carried over from the superseded draft/)).toBeInTheDocument();
+    for (const box of screen.getAllByRole('checkbox')) expect(box).not.toBeChecked();
+    expect(screen.getByRole('button', { name: 'Rehearse' })).toBeDisabled();
+    api.post.mockResolvedValueOnce({ data: { import_plan: { ...carriedPlan, saved_at: 'x', saved_by: 'u' }, apply_plan: planResponse().apply_plan } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save decisions' }));
+    await waitFor(() => expect(api.post).toHaveBeenCalledWith('/recommendations/admin/datasets/d1/resolve', { import_plan: expect.objectContaining({ nodes: { dune: { slug_collision: 'new_work_rename', rename_to: 'dune-2' } }, ack: expect.objectContaining({ mass_archive: false, stale_base: false }) }) }));
+  });
+
+  it('the soft-stale acknowledgement stays visible after saving, even if the response has no base', async () => {
+    get({ [PLAN]: planResponse({ base: { base_revision: 3, graph_revision: 5, last_publish_revision: 3, base_status: 'stale_soft' } }) });
+    wrap(<PlanPanel datasetId="d1" onChanged={jest.fn()} />);
+    fireEvent.click(await screen.findByRole('checkbox', { name: /reviewed the changes since r3/ }));
+    api.post.mockResolvedValueOnce({ data: { import_plan: { ...unsaved, ack: { ...unsaved.ack, stale_base: true }, saved_at: 'x', saved_by: 'u' }, apply_plan: planResponse().apply_plan } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm plan' }));
+    expect(await screen.findByText('Plan confirmed.')).toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: /reviewed the changes since r3/ })).toBeChecked();
+    expect(screen.getByText(/live is now r5/)).toBeInTheDocument();
+  });
+
   it('does not hydrate (Rehearse disabled) when saved_at is null', async () => {
     get({ [PLAN]: planResponse({}, { blocking: true, blocking_items: [{ code: 'slug_collision', slug: 'dune' }] }) });
     wrap(<PlanPanel datasetId="d1" onChanged={jest.fn()} />);

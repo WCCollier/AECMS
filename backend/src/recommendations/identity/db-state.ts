@@ -10,6 +10,11 @@ export async function lockGraph(tx: Tx): Promise<void> {
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('recommendations_graph'))`;
 }
 
+/** Serialises draft creation (dedup lookup + insert) without waiting behind a long graph write. */
+export async function lockDraftCreation(tx: Tx): Promise<void> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('recommendations_draft_create'))`;
+}
+
 export const GRAPH_STATE_KEY = 'graph';
 
 export interface GraphStateRow {

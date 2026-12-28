@@ -8,7 +8,7 @@ import { Dataset, DatasetDiff, DatasetNode, computeStats, diffDatasets, parseDat
 import { ALL_SUGGESTION_STATUSES, CreateSuggestionDto } from './dto';
 import { normalizeUrlForCompare, sanitizePlainText, validateAndNormalizeReferenceUrl } from './url-hygiene';
 import { ApplyFailedError } from './identity/apply-dataset';
-import { GraphStateRow, bumpRevision, loadState, lockGraph, nextPublishWave, readGraphState } from './identity/db-state';
+import { GraphStateRow, bumpRevision, loadState, lockDraftCreation, lockGraph, nextPublishWave, readGraphState } from './identity/db-state';
 import { StoredImportPlan, readStoredPlan } from './identity/import-plan';
 import { datasetContentHash } from './dataset-hash';
 import { planApply } from './identity/plan-apply';
@@ -255,66 +255,67 @@ export class RecommendationsService {
     const publishedHash = published ? (published as any).content_hash ?? datasetContentHash(published.payload as any) : null;
     const already_live = !!publishedHash && publishedHash === content_hash;
 
-    const twin = await this.prisma.recommendationDataset.findFirst({ where: { status: 'draft', content_hash }, orderBy: { created_at: 'asc' } });
-
     let row: any;
     let deduplicated = false;
     let superseded_draft_id: string | null = null;
     let carried: { kept: number; dropped: string[] } | null = null;
 
-    if (twin) {
-      deduplicated = true;
-      row = twin;
-      if (supersedeTarget && supersedeTarget.id !== twin.id) {
-        // The same content is already an open draft: link it as the successor of the named draft.
-        const res = await this.prisma.$transaction(async (tx: any) => {
-          const target = await tx.recommendationDataset.findUnique({ where: { id: supersedeTarget.id } });
-          if (!target || target.status !== 'draft') throw apiError(409, 'supersede_invalid', 'The draft to supersede is no longer an open draft');
-          const plan = (twin as any).import_plan ? null : await this.carryDecisions(tx, target.import_plan, data);
-          await tx.recommendationDataset.update({ where: { id: target.id }, data: { status: 'superseded' } });
-          const patch: Record<string, unknown> = { supersedes_id: (twin as any).supersedes_id ?? target.id };
-          if (plan?.plan) patch.import_plan = plan.plan as any;
-          await tx.recommendationDataset.update({ where: { id: twin.id }, data: patch });
-          return plan;
-        });
-        superseded_draft_id = supersedeTarget.id;
-        carried = res ? { kept: res.kept, dropped: res.dropped } : null;
-        await this.auditSupersede(userId, supersedeTarget.id, twin.id);
-      }
-    } else {
-      const res = await this.prisma.$transaction(async (tx: any) => {
+    // One transaction under a draft-creation advisory lock: the twin lookup and the insert cannot interleave with
+    // another identical upload (a separate key from the graph lock, so a long publish never stalls uploads).
+    const out = await this.prisma.$transaction(async (tx: any) => {
+      await lockDraftCreation(tx);
+      const twin = await tx.recommendationDataset.findFirst({ where: { status: 'draft', content_hash }, orderBy: { created_at: 'asc' } });
+      if (twin) {
         let carry: Awaited<ReturnType<RecommendationsService['carryDecisions']>> | null = null;
-        if (supersedeTarget) {
+        if (supersedeTarget && supersedeTarget.id !== twin.id) {
+          // The same content is already an open draft: link it as the successor of the named draft.
           const target = await tx.recommendationDataset.findUnique({ where: { id: supersedeTarget.id } });
           if (!target || target.status !== 'draft') throw apiError(409, 'supersede_invalid', 'The draft to supersede is no longer an open draft');
-          carry = await this.carryDecisions(tx, target.import_plan, data);
+          carry = twin.import_plan ? null : await this.carryDecisions(tx, target.import_plan, data);
           await tx.recommendationDataset.update({ where: { id: target.id }, data: { status: 'superseded' } });
+          const patch: Record<string, unknown> = { supersedes_id: twin.supersedes_id ?? target.id };
+          if (carry?.plan) patch.import_plan = carry.plan as any;
+          await tx.recommendationDataset.update({ where: { id: twin.id }, data: patch });
+          return { row: { ...twin, ...patch }, deduplicated: true, superseded: true, carry };
         }
-        const created = await tx.recommendationDataset.create({
-          data: {
-            wave: data.wave,
-            generated_at: new Date(data.generated_at),
-            status: 'draft',
-            payload: data as any,
-            stats: stats as any,
-            created_by: userId ?? null,
-            label,
-            content_hash,
-            base_revision: m.base_revision,
-            base_dataset_id: m.base_dataset_id,
-            supersedes_id: supersedeTarget?.id ?? null,
-            summary: m.summary,
-            client_run_id: m.client_run_id,
-            ...(carry?.plan ? { import_plan: carry.plan as any } : {}),
-          },
-        });
-        return { created, carry };
-      });
-      row = res.created;
-      if (supersedeTarget) {
-        superseded_draft_id = supersedeTarget.id;
-        carried = res.carry ? { kept: res.carry.kept, dropped: res.carry.dropped } : null;
+        return { row: twin, deduplicated: true, superseded: false, carry };
       }
+      let carry: Awaited<ReturnType<RecommendationsService['carryDecisions']>> | null = null;
+      if (supersedeTarget) {
+        const target = await tx.recommendationDataset.findUnique({ where: { id: supersedeTarget.id } });
+        if (!target || target.status !== 'draft') throw apiError(409, 'supersede_invalid', 'The draft to supersede is no longer an open draft');
+        carry = await this.carryDecisions(tx, target.import_plan, data);
+        await tx.recommendationDataset.update({ where: { id: target.id }, data: { status: 'superseded' } });
+      }
+      const created = await tx.recommendationDataset.create({
+        data: {
+          wave: data.wave,
+          generated_at: new Date(data.generated_at),
+          status: 'draft',
+          payload: data as any,
+          stats: stats as any,
+          created_by: userId ?? null,
+          label,
+          content_hash,
+          base_revision: m.base_revision,
+          base_dataset_id: m.base_dataset_id,
+          supersedes_id: supersedeTarget?.id ?? null,
+          summary: m.summary,
+          client_run_id: m.client_run_id,
+          ...(carry?.plan ? { import_plan: carry.plan as any } : {}),
+        },
+      });
+      return { row: created, deduplicated: false, superseded: !!supersedeTarget, carry };
+    });
+    row = out.row;
+    deduplicated = out.deduplicated;
+    if (out.superseded && supersedeTarget) {
+      superseded_draft_id = supersedeTarget.id;
+      carried = out.carry ? { kept: out.carry.kept, dropped: out.carry.dropped } : null;
+    }
+    if (deduplicated) {
+      if (superseded_draft_id) await this.auditSupersede(userId, superseded_draft_id, row.id);
+    } else {
       await this.audit.log({
         event_type: 'recommendations.dataset_submitted',
         user_id: userId,

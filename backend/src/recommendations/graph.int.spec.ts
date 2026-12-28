@@ -187,6 +187,20 @@ suite('graph on a real Postgres', () => {
       expect(done).toBe(true);
     };
 
+    it('identical concurrent draft uploads yield exactly one open draft; a graph publish in flight does not stall them', async () => {
+      const h = boot();
+      await addPublished(h, base());
+      await h.admin.backfill(true, 'u');
+      const next = () => ds({ wave: 2, seeds: ['rev-a'], nodes: [...base().nodes, node('book-n')], edges: base().edges });
+      const { release, holder } = await holdLock(); // the graph lock is held: draft creation uses its own lock
+      const results: any[] = await Promise.all(Array.from({ length: 6 }, () => h.service.createDraft(next(), 'u')));
+      release();
+      await holder;
+      expect(new Set(results.map((r) => r.id)).size).toBe(1);
+      expect(results.filter((r) => !r.deduplicated)).toHaveLength(1);
+      expect(await prisma.recommendationDataset.count({ where: { status: 'draft' } })).toBe(1);
+    });
+
     it('a Backstage merge waits for a publish in flight', async () => {
       const h = boot();
       await addPublished(h, base());

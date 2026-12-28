@@ -27,6 +27,7 @@ function make(published: any = null) {
     capability: { findUnique: jest.fn().mockResolvedValue({ id: 'c' }) },
     roleCapability: { findMany: jest.fn().mockResolvedValue([]) },
     user: { findMany: jest.fn().mockResolvedValue([{ email: 'o@x.test' }]) },
+    $executeRaw: jest.fn().mockResolvedValue(1),
     $transaction: jest.fn(async (arg: any) => (typeof arg === 'function' ? arg(prisma) : Promise.all(arg))),
   };
   const audit: any = { log: jest.fn().mockResolvedValue(undefined) };

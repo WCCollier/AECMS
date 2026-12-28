@@ -154,6 +154,37 @@ describe('archive and reactivate', () => {
   });
 });
 
+describe('shadow mode never archives silently', () => {
+  const w2 = () => ds({ wave: 2, seeds: ['rev-a'], nodes: [node('rev-a', 'reviewer'), node('auth-b', 'author'), node('book-c')], edges: [edge('e1', 'rev-a', 'book-c'), edge('e2', 'auth-b', 'book-c', { relation: 'co-publishes', edge_type: 'authorship' })] });
+
+  it('without ack.mass_archive it leaves the missing node active and records archive_not_acknowledged with the count', async () => {
+    const prisma = createFakePrisma();
+    await applyTo(prisma, base());
+    const res = await applyTo(prisma, w2(), { mode: 'shadow' });
+    expect(res.summary.archived).toBe(0);
+    expect(nodesBySlug(prisma).get('book-d').status).toBe('active');
+    expect(res.plan.defaulted).toContainEqual({ code: 'archive_not_acknowledged', slug: '*', applied: 'not_performed', count: 1 });
+  });
+
+  it('with ack.mass_archive it archives as planned and records nothing for a small archive', async () => {
+    const prisma = createFakePrisma();
+    await applyTo(prisma, base());
+    const res = await applyTo(prisma, w2(), { mode: 'shadow', importPlan: archiveOk() });
+    expect(res.summary.archived).toBe(1);
+    expect(nodesBySlug(prisma).get('book-d').status).toBe('archived');
+    expect(res.plan.defaulted.map((d: any) => d.code)).not.toContain('archive_not_acknowledged');
+  });
+
+  it('a large unacknowledged archive is skipped too', async () => {
+    const prisma = createFakePrisma();
+    await applyTo(prisma, ds({ nodes: [node('rev-a', 'reviewer'), ...Array.from({ length: 30 }, (_, i) => node(`b-${i}`))], edges: [] }));
+    const res = await applyTo(prisma, ds({ wave: 2, nodes: [node('rev-a', 'reviewer'), node('b-0')], edges: [] }), { mode: 'shadow' });
+    expect(res.summary.archived).toBe(0);
+    expect(res.plan.defaulted).toContainEqual(expect.objectContaining({ code: 'archive_not_acknowledged', count: 29 }));
+    expect([...nodesBySlug(prisma).values()].filter((n: any) => n.status === 'archived')).toHaveLength(0);
+  });
+});
+
 describe('merge', () => {
   const setup = async () => {
     const prisma = createFakePrisma();
@@ -216,7 +247,11 @@ describe('merge', () => {
     const prisma = await setup();
     const res = await applyTo(prisma, merged(), { mode: 'shadow' });
     expect(res.summary.merged).toBe(0);
-    expect(res.plan.defaulted).toEqual([{ code: 'merge_requires_ack', slug: 'dup', applied: 'not_performed' }]);
+    expect(res.plan.defaulted).toEqual([
+      { code: 'merge_requires_ack', slug: 'dup', applied: 'not_performed' },
+      // the unmerged loser is absent from the dataset, so it is also an unacknowledged archive
+      { code: 'archive_not_acknowledged', slug: '*', applied: 'not_performed', count: 1 },
+    ]);
   });
 });
 
@@ -403,7 +438,7 @@ describe('shadow-mode generated slugs', () => {
   const setup = async () => {
     const prisma = createFakePrisma();
     await applyTo(prisma, ds({ nodes: [node('rev-a', 'reviewer'), node('ember-gate', 'book', { name: 'Ember Gate', author: 'Ann Old' })] }));
-    await applyTo(prisma, ds({ wave: 2, nodes: [node('rev-a', 'reviewer')] }), { mode: 'shadow' });
+    await applyTo(prisma, ds({ wave: 2, nodes: [node('rev-a', 'reviewer')] }), { mode: 'shadow', importPlan: archiveOk() }); // acknowledged archive
     return prisma;
   };
   const wave3 = () => ds({ wave: 3, nodes: [node('rev-a', 'reviewer'), node('ember-gate', 'book', { name: 'Totally Different', author: 'Bea New' })] });

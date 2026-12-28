@@ -101,11 +101,20 @@ export function PlanPanel({ datasetId, onChanged }: { datasetId: string; onChang
   useEffect(() => {
     if (!data || hydrated.current) return;
     hydrated.current = true;
-    if (data.import_plan?.saved_at) {
-      setPlan(hydratePlan(data.import_plan));
-      setConfirmed(true);
+    // Decisions carried over from a superseded draft are stored unconfirmed (no saved_at): show them, but the owner
+    // must still confirm again (Rehearse stays disabled). Acknowledgements are never carried, so they stay unchecked.
+    if (data.import_plan) {
+      const hydrated = hydratePlan(data.import_plan);
+      if (data.import_plan.saved_at) {
+        setPlan(hydrated);
+        setConfirmed(true);
+      } else {
+        setPlan({ ...hydrated, ack: { ...hydrated.ack, mass_archive: false, stale_base: false } });
+      }
+      if (!data.import_plan.saved_at && Object.keys(data.import_plan.nodes ?? {}).length > 0) setCarried(true);
     }
   }, [data]);
+  const [carried, setCarried] = useState(false);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<Msg>(null);
   const [rehearsal, setRehearsal] = useState<{ counts: Partial<PlanSummary>; roundtrip_equal: boolean } | null>(null);
@@ -119,7 +128,8 @@ export function PlanPanel({ datasetId, onChanged }: { datasetId: string; onChang
     try {
       const { saved_at: _a, saved_by: _b, ...body } = plan;
       const res = await adminApi.post<PlanResponse>(`/recommendations/admin/datasets/${datasetId}/resolve`, { import_plan: body });
-      await mutate({ dataset_id: datasetId, import_plan: res.data.import_plan, apply_plan: res.data.apply_plan }, { revalidate: false });
+      await mutate({ dataset_id: datasetId, import_plan: res.data.import_plan, apply_plan: res.data.apply_plan, base: res.data.base ?? data?.base ?? null }, { revalidate: false });
+      setCarried(false);
       setConfirmed(true);
       setMsg({ kind: 'ok', text: res.data.apply_plan.blocking ? 'Decisions saved. Some items still need a decision.' : 'Plan confirmed.' });
       onChanged();
@@ -152,6 +162,9 @@ export function PlanPanel({ datasetId, onChanged }: { datasetId: string; onChang
   return (
     <div className="mt-2 space-y-3 rounded-lg border border-border bg-surface p-3 text-left text-xs" aria-label="Apply plan">
       <p className="font-semibold">Apply plan: <SummaryLine s={summary} /></p>
+      {carried && !confirmed && (
+        <p className="text-amber-700">Decisions carried over from the superseded draft; review and confirm again.</p>
+      )}
       {warnings.map((w, i) => (
         <p key={i} className="text-amber-700">{w.message}</p>
       ))}

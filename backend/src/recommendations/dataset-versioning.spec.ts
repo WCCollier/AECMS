@@ -506,3 +506,46 @@ describe('listDatasets', () => {
     expect(rows.find((r) => r.id === d.id)).toMatchObject({ label: 'x', summary: 'sum', base_revision: rev(h) - 1, graph_revision: rev(h), base_status: 'stale_soft', plan_confirmed: false });
   });
 });
+
+
+describe('shadow apply after a dataset-mode publish honours the archive acknowledgement', () => {
+  const w2 = () => ds({ wave: 2, seeds: ['rev-a'], nodes: [node('rev-a', 'reviewer'), node('auth-b', 'author'), node('book-c')], edges: [edge('e1', 'rev-a', 'book-c'), edge('e2', 'auth-b', 'book-c', { relation: 'co-publishes', edge_type: 'authorship' })] });
+  const datasetModeLive = async () => {
+    const h = harness({ source: 'dataset' });
+    await addPublished(h, base(), { wave: 1 });
+    await h.admin.backfill(true, 'u');
+    return h;
+  };
+
+  it('unacknowledged: publish still succeeds, the node stays active, the skip is in the report and verify is red', async () => {
+    const h = await datasetModeLive();
+    const d: any = await h.service.createDraft(w2(), 'u');
+    const out: any = await h.service.publish(d.id, 'u');
+    expect(out.table_apply).toBe('applied_with_defaults');
+    expect(row(h, d.id).status).toBe('published');
+    expect(h.prisma.__tables.recommendationNode.find((n: any) => n.slug === 'book-d').status).toBe('active');
+    expect(row(h, d.id).import_report.defaulted_decisions).toContainEqual(expect.objectContaining({ code: 'archive_not_acknowledged', count: 1 }));
+    const v: any = await h.admin.verify();
+    expect(v.ok).toBe(false); // the tables differ from the published dataset, so the cutover gate stays closed
+    expect(v.defaulted_decisions).toBeGreaterThan(0);
+  });
+
+  it('acknowledged: the shadow apply archives the node', async () => {
+    const h = await datasetModeLive();
+    const d: any = await h.service.createDraft(w2(), 'u');
+    await h.admin.resolve(d.id, { import_plan: { ack: { mass_archive: true } } }, 'u');
+    const out: any = await h.service.publish(d.id, 'u');
+    expect(out.table_apply).toBe('ok');
+    expect(h.prisma.__tables.recommendationNode.find((n: any) => n.slug === 'book-d').status).toBe('archived');
+  });
+});
+
+describe('createDraft serialisation', () => {
+  it('takes the draft-creation advisory lock before the dedup lookup, in the same transaction', async () => {
+    const h = harness({ source: 'tables' });
+    h.prisma.$executeRaw.mockClear();
+    await h.service.createDraft(plus(2), 'u');
+    const sql = h.prisma.$executeRaw.mock.calls.map((c: any[]) => (c[0] as string[]).join(''));
+    expect(sql.some((q: string) => q.includes("hashtext('recommendations_draft_create')"))).toBe(true);
+  });
+});

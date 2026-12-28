@@ -127,13 +127,19 @@ export class GraphAdminService {
     const row = await this.dataset(id);
     // A draft previews with the wave a publish would assign; any other row with the wave it was published under.
     const plan = await this.engine.previewPlan(row.payload as unknown as Dataset, row.import_plan, 'strict', row.status === 'draft' ? undefined : row.wave);
-    const st = row.status === 'draft' ? await readGraphState(this.prisma) : null;
     return {
       dataset_id: id,
       import_plan: readStoredPlan(row.import_plan),
       apply_plan: publicPlan(plan),
-      base: st ? { base_revision: (row as any).base_revision ?? null, graph_revision: st.revision, last_publish_revision: st.last_publish_revision, base_status: baseStatusOf((row as any).base_revision ?? null, st) } : null,
+      base: await this.baseOf(row),
     };
+  }
+
+  /** Where a draft's base stands against the live graph (null for anything that is not a draft). */
+  private async baseOf(row: any) {
+    if (row.status !== 'draft') return null;
+    const st = await readGraphState(this.prisma);
+    return { base_revision: row.base_revision ?? null, graph_revision: st.revision, last_publish_revision: st.last_publish_revision, base_status: baseStatusOf(row.base_revision ?? null, st) };
   }
 
   async resolve(id: string, body: any, userId: string) {
@@ -163,7 +169,7 @@ export class GraphAdminService {
     const stored = { ...parsed.data, saved_at: new Date().toISOString(), saved_by: userId };
     await this.prisma.recommendationDataset.update({ where: { id }, data: { import_plan: stored as any } });
     const plan = await this.engine.previewPlan(dataset, stored, 'strict', row.status === 'draft' ? undefined : row.wave);
-    return { import_plan: stored, apply_plan: publicPlan(plan) };
+    return { import_plan: stored, apply_plan: publicPlan(plan), base: await this.baseOf(row) };
   }
 
   async reapply(id: string, userId: string) {
