@@ -8,6 +8,8 @@ import { Tx, buildReadModels, bumpRevision, loadState, nextPublishWave, writeRea
 import { ApplyMode, ApplyPlan, DefaultedDecision, PlanSummary, changeCount, planApply } from './identity/plan-apply';
 import { toPublicPayload } from './identity/public-payload';
 import { RECOMMENDATION_NODE_HOOKS, RecommendationNodeHook } from './identity/types';
+import { buildMatchIndex } from './identity/assemble';
+import { READING_LIST_KEY, ReadingListMode, normalizeReadingListMode } from './reading-list/reading-list.constants';
 
 export const GRAPH_SOURCE_KEY = 'recommendations.graph_source';
 export type GraphSource = 'dataset' | 'tables';
@@ -105,6 +107,51 @@ export class GraphEngine {
       this.logger.warn(`Could not read ${GRAPH_SOURCE_KEY}; using dataset: ${err instanceof Error ? err.message : String(err)}`);
       return 'dataset';
     }
+  }
+
+  /** `off` unless the key is `owner` or `on`. A read failure also means off (the kill switch fails closed). */
+  async getReadingListMode(): Promise<ReadingListMode> {
+    try {
+      return normalizeReadingListMode(await this.settings.getEffective(READING_LIST_KEY));
+    } catch (err) {
+      this.logger.warn(`Could not read ${READING_LIST_KEY}; using off: ${err instanceof Error ? err.message : String(err)}`);
+      return 'off';
+    }
+  }
+
+  /** Housekeeping hooks after a successful publish. Best effort: a failure is logged, never raised. */
+  async afterPublish(): Promise<void> {
+    for (const h of this.hooks) {
+      try {
+        await h.afterPublish?.();
+      } catch (err) {
+        this.logger.warn(`afterPublish hook failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  }
+
+  /**
+   * The reading-list match index for the published dataset (PRD 17, 8.8 and 9.4). Served from the read model row;
+   * a missing or stale row self-heals (only that row is written). Null while the tables are not populated yet.
+   */
+  async matchIndexFor(d: { id: string; wave: number; payload: any }): Promise<{ etag: string; body: any } | null> {
+    const row = await this.prisma.recommendationPublishedGraph.findUnique({ where: { key: 'match_index' } });
+    let etag: string | null = row && row.dataset_id === d.id ? row.etag : null;
+    let body: any = row && row.dataset_id === d.id ? row.body : null;
+    if (!body) {
+      const state = await loadState(this.prisma);
+      const built = buildMatchIndex(state, d.wave);
+      etag = built.etag;
+      body = built;
+      const hasBooks = (d.payload?.nodes ?? []).some((n: any) => n.type === 'book');
+      if (built.books.length === 0 && hasBooks) return null;
+      await this.prisma.recommendationPublishedGraph.upsert({
+        where: { key: 'match_index' },
+        create: { key: 'match_index', dataset_id: d.id, wave: d.wave, etag, body },
+        update: { dataset_id: d.id, wave: d.wave, etag, body, generated_at: new Date() },
+      });
+    }
+    return { etag: etag as string, body };
   }
 
   /** A trivial query (up to 3 tries) so a cold Neon compute wakes before any timeout clock starts. */

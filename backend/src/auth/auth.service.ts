@@ -580,7 +580,7 @@ export class AuthService {
   /**
    * Verify email with token
    */
-  async verifyEmail(token: string): Promise<{ message: string }> {
+  async verifyEmail(token: string): Promise<{ message: string; approval_pending?: boolean }> {
     const user = await this.prisma.user.findFirst({
       where: {
         email_verification_token: token,
@@ -616,10 +616,10 @@ export class AuthService {
       await this.notifyApprovers(user.email, await this.decryptName(user.first_name_enc)).catch((e) =>
         console.error('[auth] notifyApprovers failed:', e?.message),
       );
-      return { message: 'Email verified. Your account is awaiting admin approval. You will receive an email once it is reviewed.' };
+      return { message: 'Email verified. Your account is awaiting admin approval. You will receive an email once it is reviewed.', approval_pending: true };
     }
 
-    return { message: 'Email verified successfully. You can now log in.' };
+    return { message: 'Email verified successfully. You can now log in.', approval_pending: false };
   }
 
   /**
@@ -862,10 +862,12 @@ export class AuthService {
     const valid = await bcrypt.compare(password, user.password_hash);
     if (!valid) throw new BadRequestException('Password is incorrect');
 
-    await this.prisma.user.update({
-      where: { id: userId },
-      data: { deleted_at: new Date() },
-    });
+    // Soft delete: the FK cascade never fires, so the member's reading list is purged in the same transaction (PRD 17, 9.3).
+    await this.prisma.$transaction([
+      this.prisma.user.update({ where: { id: userId }, data: { deleted_at: new Date() } }),
+      this.prisma.userReadingItem.deleteMany({ where: { user_id: userId } }),
+      this.prisma.userReadingProfile.deleteMany({ where: { user_id: userId } }),
+    ]);
 
     return { message: 'Account deleted successfully' };
   }

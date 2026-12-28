@@ -43,7 +43,9 @@ export class RecommendationsController {
     const { cacheable } = await this.gate(user);
     // Anything that depends on who is asking must never be stored by a shared cache.
     res?.setHeader?.('Cache-Control', cacheable ? 'public, max-age=60, s-maxage=60' : 'private, no-store');
-    return this.service.getPublicGraph();
+    const envelope = await this.service.getPublicGraph();
+    // PR 1: the same value for every caller (a rendering hint; servers enforce the key on every endpoint).
+    return { ...envelope, features: { reading_list: await this.service.getReadingListMode() } };
   }
 
   @Post('suggestions')

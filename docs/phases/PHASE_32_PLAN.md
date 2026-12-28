@@ -1,6 +1,6 @@
 # Phase 32: Recommendations Relational Graph, Reading List and Graph Focus
 
-**Status**: 🚧 IN PROGRESS — PR 0 in development (not deployed); PR 1 and PR 2 not started
+**Status**: 🚧 IN PROGRESS — PR 0 and PR 1 built locally (not deployed); PR 2 not started
 **Design (authority)**: `docs/prd/17-recommendations-graph-and-reading-list.md` (v3, signed off 2026-12-27)
 **Builds on**: FR-022 (indie recommendations graph), base commit `1a9b29e`
 **Decision**: On 2026-12-27 Boss promoted the whole three-PR spec to one Phase ("Call the whole thing a new phase and start on 0"). No FR-023 record exists; Phase 31 (mobile app) is still a concept, so this is Phase 32.
@@ -17,7 +17,7 @@ Make the recommendations graph relational with immutable node ids (PR 0), let si
 |----|-------|--------------|--------|
 | **Patch S** | `safeReturnTo` hotfix for the open redirect at login (separate, standalone PR; not part of PR 0) | 1st | not started |
 | **PR 0** | Relational graph foundation: 7 Prisma models + additive migration, normalizer, planner/binder/writer/assembler, shadow-mode dual-write, backfill, verify, rehearsal, cutover gate (`recommendations.graph_source`), Backstage plan panel / Nodes tab / health card, MCP and suggestions compatibility. PRD section 8. | 2nd (Deploy A, flag `dataset`), then the 8.10 runbook | 🚧 built on `feat/phase-recommendations-graph-pr0`, not deployed |
-| **PR 1** | Logged-in reading list: `UserReadingItem` / `UserReadingProfile`, `/recommendations/me/*`, `match-index`, browser-side CSV import, scoring, `/account/reading-list`, auth return-path fixes, flag `recommendations.reading_list`. PRD section 9. | 3rd (flag unset = `off`, then `owner`, then `on`) | not started |
+| **PR 1** | Logged-in reading list: `UserReadingItem` / `UserReadingProfile`, `/recommendations/me/*`, `match-index`, browser-side CSV import, scoring, `/account/reading-list`, auth return-path fixes, flag `recommendations.reading_list`. PRD section 9. | 3rd (flag unset = `off`, then `owner`, then `on`) | 🚧 built on `feat/phase-recommendations-graph-pr1` (stacked on PR 0), not deployed. Open before deploy: `/account` page-slug check on staging and production |
 | **PR 2** | Graph Focus mode and `pickNode` extension (frontend only). PRD section 10. | 4th | not started |
 
 ## Live-deployment rules that apply

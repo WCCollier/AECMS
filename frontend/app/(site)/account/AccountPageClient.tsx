@@ -8,7 +8,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useOrders } from '@/hooks/useOrders';
 import { Button, Input, PasswordInput } from '@/components/ui';
 import api, { getErrorMessage } from '@/lib/api';
-import { ShoppingBag, MessageSquare, Lock, Trash2, ChevronRight, Star, Pencil, ExternalLink, MapPin, Bell, Plus, Check, UserPen, Bot } from 'lucide-react';
+import { ShoppingBag, MessageSquare, Lock, Trash2, ChevronRight, Star, Pencil, ExternalLink, MapPin, Bell, Plus, Check, UserPen, Bot, BookOpen } from 'lucide-react';
 import useSWR from 'swr';
 import { fetcher } from '@/lib/swr';
 import type { Comment, PaginatedResponse, UserAddress } from '@/types';
@@ -33,7 +33,14 @@ export function AccountPageClient() {
     fetcher,
   );
 
-  const [activeSection, setActiveSection] = useState<'profile' | 'orders' | 'comments' | 'addresses' | 'notifications' | 'bot' | 'password' | 'delete' | null>(null);
+  // Reading-list summary row: absent on 404 (flag off, or owner mode for someone else). Never retried.
+  const { data: readingSummary, isLoading: readingLoading } = useSWR<{ enabled: boolean; total: number; archived: number; last_import_at: string | null; recommendations_path: string }>(
+    user ? '/recommendations/me/reading-list/summary' : null,
+    fetcher,
+    { shouldRetryOnError: false, revalidateOnFocus: false },
+  );
+
+  const [activeSection, setActiveSection] = useState<'profile' | 'orders' | 'comments' | 'addresses' | 'notifications' | 'bot' | 'reading-list' | 'password' | 'delete' | null>(null);
 
   // Edit profile state
   const [profileForm, setProfileForm] = useState({ firstName: '', lastName: '', username: '' });
@@ -556,6 +563,28 @@ export function AccountPageClient() {
           </div>
         )}
       </section>
+
+      {/* Reading list (hidden entirely when the endpoint 404s) */}
+      {user && readingLoading && (
+        <section aria-hidden="true" className="bg-surface border border-border rounded-xl mb-6 px-6 py-4 h-[58px] animate-pulse" />
+      )}
+      {readingSummary && (
+        <section className="bg-surface border border-border rounded-xl mb-6 overflow-hidden">
+          <div className="flex items-center justify-between px-6 py-4">
+            <div className="flex items-center gap-3">
+              <BookOpen className="w-5 h-5 text-accent" />
+              <div>
+                <span className="font-semibold">Reading list</span>
+                <p className="text-xs text-foreground/60">
+                  {readingSummary.total} {readingSummary.total === 1 ? 'book' : 'books'}
+                  {readingSummary.last_import_at ? ` · last import ${formatDate(readingSummary.last_import_at)}` : ''}
+                </p>
+              </div>
+            </div>
+            <Link href="/account/reading-list" className="text-sm text-accent hover:underline">Manage</Link>
+          </div>
+        </section>
+      )}
 
       {/* Notifications */}
       <section className="bg-surface border border-border rounded-xl mb-6 overflow-hidden">

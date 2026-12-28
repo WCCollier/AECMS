@@ -4,6 +4,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { AuditLogService } from '../audit/audit.service';
 import { EMAIL_PROVIDER } from '../email/email.interface';
 import type { EmailProvider } from '../email/email.interface';
+import { ReadingListMode } from './reading-list/reading-list.constants';
 import { Dataset, DatasetDiff, DatasetNode, computeStats, diffDatasets, parseDataset } from './dataset.schema';
 import { ALL_SUGGESTION_STATUSES, CreateSuggestionDto } from './dto';
 import { normalizeUrlForCompare, sanitizePlainText, validateAndNormalizeReferenceUrl } from './url-hygiene';
@@ -169,6 +170,19 @@ export class RecommendationsService {
   }
 
   // ── Public read ───────────────────────────────────────────────────────────
+
+  /** The reading-list kill switch (PRD 17, D1): off | owner | on. Without a graph engine it is always off. */
+  async getReadingListMode(): Promise<ReadingListMode> {
+    return this.engine ? this.engine.getReadingListMode() : 'off';
+  }
+
+  /** The reading-list match index of the published dataset; null when nothing is published or tables are not ready. */
+  async getMatchIndex(): Promise<{ etag: string; body: unknown } | { notReady: true } | null> {
+    const d = await this.findPublished();
+    if (!d || !this.engine) return null;
+    const mi = await this.engine.matchIndexFor({ id: d.id, wave: d.wave, payload: d.payload as any });
+    return mi ?? { notReady: true };
+  }
 
   private async findPublished() {
     return this.prisma.recommendationDataset.findFirst({
@@ -475,6 +489,12 @@ export class RecommendationsService {
    * forward-only restore is Phase B). The server assigns the wave (highest published wave + 1) inside the graph lock.
    */
   async publish(id: string, userId: string) {
+    const result = await this.publishInner(id, userId);
+    if (this.engine) await this.engine.afterPublish();
+    return result;
+  }
+
+  private async publishInner(id: string, userId: string) {
     const row = await this.prisma.recommendationDataset.findUnique({ where: { id } });
     if (!row) throw new NotFoundException('Dataset not found');
     assertPublishable(row.status);

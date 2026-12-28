@@ -3,7 +3,7 @@ export const dynamic = 'force-dynamic';
 import { Suspense } from 'react';
 import { AccountPageClient } from './AccountPageClient';
 
-export const metadata = { title: 'My Account' };
+export const metadata = { title: 'My Account', robots: { index: false, follow: false } };
 
 export default function AccountPage() {
   return (

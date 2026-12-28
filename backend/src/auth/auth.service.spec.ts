@@ -63,6 +63,9 @@ describe('AuthService', () => {
     userCapability: {
       findMany: jest.fn().mockResolvedValue([]),
     },
+    userReadingItem: { deleteMany: jest.fn().mockResolvedValue({ count: 0 }) },
+    userReadingProfile: { deleteMany: jest.fn().mockResolvedValue({ count: 0 }) },
+    $transaction: jest.fn(async (ops: unknown[]) => Promise.all(ops)),
   };
 
   const mockJwtService = {
@@ -406,6 +409,25 @@ describe('AuthService', () => {
       );
     });
 
+    it('reports approval_pending: false when no approval gate is on, true when it is (PRD 17, D22)', async () => {
+      const unverified = { ...mockUser, email_verified: false, email_verification_token: 't', email_verification_expires: new Date(Date.now() + 3600000) };
+      mockPrismaService.user.findFirst.mockResolvedValue(unverified);
+      mockPrismaService.user.update.mockResolvedValue({ ...mockUser, email_verified: true });
+      const gate = jest.spyOn(service as any, 'isApprovalRequired');
+      const notify = jest.spyOn(service as any, 'notifyApprovers').mockResolvedValue(undefined);
+
+      gate.mockResolvedValue(false);
+      const open = await service.verifyEmail('t');
+      expect(open).toEqual({ message: 'Email verified successfully. You can now log in.', approval_pending: false });
+
+      gate.mockResolvedValue(true);
+      const gated = await service.verifyEmail('t');
+      expect(gated.approval_pending).toBe(true);
+      expect(gated.message).toBe('Email verified. Your account is awaiting admin approval. You will receive an email once it is reviewed.');
+      gate.mockRestore();
+      notify.mockRestore();
+    });
+
     it('should return success message if already verified', async () => {
       mockPrismaService.user.findFirst.mockResolvedValue({
         ...mockUser,
@@ -458,6 +480,34 @@ describe('AuthService', () => {
 
       // Should not reveal whether account exists
       expect(result.message).toContain('If an account exists');
+    });
+  });
+
+  describe('deleteAccount (reading-list purge, PRD 17, 9.3)', () => {
+    it('soft-deletes the user and purges their reading items and profile in one transaction', async () => {
+      const bcrypt = require('bcrypt');
+      const hash = await bcrypt.hash('Correct1!pass', 4);
+      mockPrismaService.user.findUnique.mockResolvedValue({ ...mockUser, password_hash: hash });
+      mockPrismaService.user.update.mockResolvedValue({});
+      mockPrismaService.$transaction.mockClear();
+      mockPrismaService.userReadingItem.deleteMany.mockClear();
+      mockPrismaService.userReadingProfile.deleteMany.mockClear();
+
+      await service.deleteAccount(mockUser.id, 'Correct1!pass');
+
+      expect(mockPrismaService.$transaction).toHaveBeenCalledTimes(1);
+      expect(mockPrismaService.$transaction.mock.calls[0][0]).toHaveLength(3);
+      expect(mockPrismaService.user.update).toHaveBeenCalledWith({ where: { id: mockUser.id }, data: { deleted_at: expect.any(Date) } });
+      expect(mockPrismaService.userReadingItem.deleteMany).toHaveBeenCalledWith({ where: { user_id: mockUser.id } });
+      expect(mockPrismaService.userReadingProfile.deleteMany).toHaveBeenCalledWith({ where: { user_id: mockUser.id } });
+    });
+
+    it('purges nothing when the password is wrong', async () => {
+      const bcrypt = require('bcrypt');
+      mockPrismaService.user.findUnique.mockResolvedValue({ ...mockUser, password_hash: await bcrypt.hash('Correct1!pass', 4) });
+      mockPrismaService.userReadingItem.deleteMany.mockClear();
+      await expect(service.deleteAccount(mockUser.id, 'nope')).rejects.toThrow(BadRequestException);
+      expect(mockPrismaService.userReadingItem.deleteMany).not.toHaveBeenCalled();
     });
   });
 });

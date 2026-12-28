@@ -5,6 +5,7 @@ import { SettingsService } from '../settings/settings.service';
 import { Dataset, analyzeReachability } from './dataset.schema';
 import { ApplyFailedError, applyDataset } from './identity/apply-dataset';
 import { assemblePayload, buildMatchIndex } from './identity/assemble';
+import { READING_LIST_KEY, ReadingListMode } from './reading-list/reading-list.constants';
 import { Tx, bumpRevision, countReaders, loadState, lockGraph, nextPublishWave, readGraphState } from './identity/db-state';
 import { ImportPlanSchema, readStoredPlan } from './identity/import-plan';
 import { MergeInvalidError, mergeNodes } from './identity/merge';
@@ -87,24 +88,37 @@ export class GraphAdminService {
   // ── Flags ──────────────────────────────────────────────────────────────
 
   async getFlags() {
-    return { graph_source: await this.engine.getGraphSource() };
+    return { graph_source: await this.engine.getGraphSource(), reading_list: await this.engine.getReadingListMode() };
   }
 
-  async setFlags(body: { graph_source?: GraphSource }, userId: string) {
-    if (body.graph_source === undefined) return this.getFlags();
+  async setFlags(body: { graph_source?: GraphSource; reading_list?: ReadingListMode }, userId: string) {
+    if (body.graph_source === undefined && body.reading_list === undefined) return this.getFlags();
     if (body.graph_source === 'tables') {
       const gate = await this.evaluateGate();
       if (!gate.ok) throw apiError(409, 'cutover_gate_failed', `The cutover gate is not satisfied: ${gate.failing.join(', ')}`, { failing: gate.failing, checks: gate.checks });
     }
-    const from = await this.engine.getGraphSource();
-    await this.settings.set({ [GRAPH_SOURCE_KEY]: body.graph_source }, userId);
-    await this.audit.log({
-      event_type: 'recommendations.flags_changed',
-      user_id: userId,
-      resource_type: 'recommendation_flags',
-      resource_id: GRAPH_SOURCE_KEY,
-      metadata: { from, to: body.graph_source },
-    });
+    if (body.graph_source !== undefined) {
+      const from = await this.engine.getGraphSource();
+      await this.settings.set({ [GRAPH_SOURCE_KEY]: body.graph_source }, userId);
+      await this.audit.log({
+        event_type: 'recommendations.flags_changed',
+        user_id: userId,
+        resource_type: 'recommendation_flags',
+        resource_id: GRAPH_SOURCE_KEY,
+        metadata: { from, to: body.graph_source },
+      });
+    }
+    if (body.reading_list !== undefined) {
+      const from = await this.engine.getReadingListMode();
+      await this.settings.set({ [READING_LIST_KEY]: body.reading_list }, userId);
+      await this.audit.log({
+        event_type: 'recommendations.flags_changed',
+        user_id: userId,
+        resource_type: 'recommendation_flags',
+        resource_id: READING_LIST_KEY,
+        metadata: { from, to: body.reading_list },
+      });
+    }
     return this.getFlags();
   }
 

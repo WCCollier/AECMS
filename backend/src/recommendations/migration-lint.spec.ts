@@ -48,4 +48,12 @@ describe('migration lint', () => {
     expect(addConstraints).toBe(2);
     expect(sql.match(/EXCEPTION WHEN duplicate_object THEN NULL/g)?.length).toBe(2);
   });
+  it('the reading-list migration sorts after the graph migration, is guarded, and adds no role_capabilities writes', () => {
+    expect('20261228120000_user_reading_items' > '20261228100000_recommendation_dataset_versioning').toBe(true);
+    const sql = fs.readFileSync(path.join(MIGRATIONS, '20261228120000_user_reading_items/migration.sql'), 'utf8');
+    expect(sql).not.toMatch(/CREATE TABLE (?!IF NOT EXISTS)/);
+    expect(sql).not.toMatch(/CREATE (UNIQUE )?INDEX (?!IF NOT EXISTS)/);
+    expect(sql).not.toMatch(/role_capabilities/i);
+    expect(sql).toMatch(/REFERENCES "recommendation_nodes"\("id"\) ON DELETE RESTRICT/);
+  });
 });

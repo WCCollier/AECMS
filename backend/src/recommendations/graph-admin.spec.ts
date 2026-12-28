@@ -308,7 +308,7 @@ describe('cutover runbook: backfill -> verify -> rehearse -> gate -> flip -> rol
     let err = await rejectsWith(h.admin.setFlags({ graph_source: 'tables' }, 'u'));
     expect(codeOf(err)).toBe('cutover_gate_failed');
     expect(err.getResponse()).toMatchObject({ failing: ['rehearsal'] });
-    expect(await h.admin.getFlags()).toEqual({ graph_source: 'dataset' });
+    expect(await h.admin.getFlags()).toEqual({ graph_source: 'dataset', reading_list: 'off' });
 
     // rehearse on a draft (no wave pending), then the gate holds
     const draft: any = await h.service.createDraft(next(), 'u');
@@ -316,11 +316,11 @@ describe('cutover runbook: backfill -> verify -> rehearse -> gate -> flip -> rol
     await tick();
     await h.admin.rehearse(draft.id, 'u');
     expect((await h.admin.verify()).rehearsal).toMatchObject({ recorded: true, kind: 'rehearsal', dataset_id: draft.id, wave: 2 });
-    expect(await h.admin.setFlags({ graph_source: 'tables' }, 'u')).toEqual({ graph_source: 'tables' });
+    expect(await h.admin.setFlags({ graph_source: 'tables' }, 'u')).toEqual({ graph_source: 'tables', reading_list: 'off' });
     expect(h.audit.log).toHaveBeenCalledWith(expect.objectContaining({ event_type: 'recommendations.flags_changed', metadata: { from: 'dataset', to: 'tables' } }));
 
     // rollback is instant and ungated
-    expect(await h.admin.setFlags({ graph_source: 'dataset' }, 'u')).toEqual({ graph_source: 'dataset' });
+    expect(await h.admin.setFlags({ graph_source: 'dataset' }, 'u')).toEqual({ graph_source: 'dataset', reading_list: 'off' });
 
     // re-cutover needs the WHOLE gate again: a new backfill apply starts a new rehearsal epoch
     await tick();
@@ -338,7 +338,7 @@ describe('cutover runbook: backfill -> verify -> rehearse -> gate -> flip -> rol
     // a fresh rehearsal satisfies it again
     await tick();
     await h.admin.rehearse(draft.id, 'u');
-    expect(await h.admin.setFlags({ graph_source: 'tables' }, 'u')).toEqual({ graph_source: 'tables' });
+    expect(await h.admin.setFlags({ graph_source: 'tables' }, 'u')).toEqual({ graph_source: 'tables', reading_list: 'off' });
 
     // deleting the rehearsed draft deletes the record with it
     await h.admin.setFlags({ graph_source: 'dataset' }, 'u');
