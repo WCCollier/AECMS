@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, HttpException, HttpStatus, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, HttpException, HttpStatus, Inject, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import * as crypto from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditLogService } from '../audit/audit.service';
@@ -7,6 +7,11 @@ import type { EmailProvider } from '../email/email.interface';
 import { Dataset, DatasetDiff, DatasetNode, computeStats, diffDatasets, parseDataset } from './dataset.schema';
 import { ALL_SUGGESTION_STATUSES, CreateSuggestionDto } from './dto';
 import { normalizeUrlForCompare, sanitizePlainText, validateAndNormalizeReferenceUrl } from './url-hygiene';
+import { ApplyFailedError } from './identity/apply-dataset';
+import { loadState, lockGraph } from './identity/db-state';
+import { planApply } from './identity/plan-apply';
+import { toPublicPayload } from './identity/public-payload';
+import { GraphEngine, apiError, publicPlan } from './graph-engine.service';
 
 export const MODULE_KEY = 'recommendations';
 export const RATE_LIMIT_MAX = 5;
@@ -54,6 +59,7 @@ export class RecommendationsService {
     private prisma: PrismaService,
     private audit: AuditLogService,
     @Inject(EMAIL_PROVIDER) private email: EmailProvider,
+    @Optional() private engine?: GraphEngine,
   ) {}
 
   // ── Backing CMS page (single-switch visibility gate) ─────────────────────
@@ -109,9 +115,30 @@ export class RecommendationsService {
     });
   }
 
-  async getPublicGraph() {
+  /**
+   * The ONE seam every public read of the graph goes through (PRD 17, 8.1). `dataset` mode serves the stored
+   * payload; `tables` mode serves the materialized read model (self-healing). Both pass through toPublicPayload(),
+   * so identifiers, aliases, previous_ids and merges never leave the server, and `uid` appears in tables mode only.
+   */
+  async getPublishedPayload() {
     const d = await this.findPublished();
-    if (!d) return { published: false, dataset: null };
+    if (!d) return null;
+    let payload: unknown = null;
+    if (this.engine && (await this.engine.getGraphSource()) === 'tables') {
+      try {
+        payload = await this.engine.publicPayloadFromTables({ id: d.id, wave: d.wave, payload: d.payload as any });
+      } catch (err) {
+        this.logger.warn(`Tables read failed, serving the dataset payload: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    if (!payload) payload = toPublicPayload(d.payload, 'dataset');
+    return { dataset: d, payload };
+  }
+
+  async getPublicGraph() {
+    const pub = await this.getPublishedPayload();
+    if (!pub) return { published: false, dataset: null };
+    const d = pub.dataset;
     return {
       published: true,
       dataset: {
@@ -119,7 +146,7 @@ export class RecommendationsService {
         wave: d.wave,
         generated_at: d.generated_at,
         published_at: d.published_at,
-        payload: d.payload,
+        payload: pub.payload,
         stats: d.stats,
       },
     };
@@ -151,12 +178,21 @@ export class RecommendationsService {
       metadata: { wave: data.wave, ...stats },
     });
     const published = await this.findPublished();
+    let apply_plan: ReturnType<typeof publicPlan> | null = null;
+    if (this.engine) {
+      try {
+        apply_plan = publicPlan(await this.engine.previewPlan(data, null));
+      } catch (err) {
+        this.logger.warn(`apply_plan unavailable: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
     return {
       id: row.id,
       wave: row.wave,
       status: 'draft' as const,
       stats,
       diff_vs_published: diffDatasets(data, published ? (published.payload as unknown as Dataset) : null),
+      apply_plan,
     };
   }
 
@@ -166,11 +202,31 @@ export class RecommendationsService {
       take: 100,
     });
     const published = rows.find((r) => r.status === 'published') ?? null;
+    let state: Awaited<ReturnType<typeof loadState>> | null = null;
+    if (this.engine && rows.some((r) => r.status === 'draft')) {
+      try {
+        state = await loadState(this.prisma);
+      } catch (err) {
+        this.logger.warn(`plan_summary unavailable: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
     return rows.map((r) => {
       const diff: DatasetDiff | null =
         r.status === 'draft'
           ? diffDatasets(r.payload as unknown as Dataset, published ? (published.payload as unknown as Dataset) : null)
           : null;
+      let plan_summary: ReturnType<typeof publicPlan>['summary'] | null = null;
+      let plan_blocking: boolean | null = null;
+      if (state && r.status === 'draft') {
+        try {
+          const plan = planApply({ dataset: r.payload as unknown as Dataset, importPlan: (r as any).import_plan, state, mode: 'strict' });
+          plan_summary = plan.summary;
+          plan_blocking = plan.blocking;
+        } catch {
+          /* leave null */
+        }
+      }
+      const plan = ((r as any).import_plan ?? null) as { saved_at?: string | null } | null;
       return {
         id: r.id,
         wave: r.wave,
@@ -180,6 +236,11 @@ export class RecommendationsService {
         stats: r.stats,
         created_at: r.created_at,
         diff_vs_published: diff,
+        plan_summary,
+        plan_blocking,
+        plan_confirmed: !!plan?.saved_at,
+        applied_at: (r as any).applied_at ?? null,
+        import_report: (r as any).import_report ?? null,
       };
     });
   }
@@ -188,6 +249,14 @@ export class RecommendationsService {
     const row = await this.prisma.recommendationDataset.findUnique({ where: { id } });
     if (!row) throw new NotFoundException('Dataset not found');
     if (row.status === 'published') throw new BadRequestException('Dataset is already published');
+    const tables = !!this.engine && (await this.engine.getGraphSource()) === 'tables';
+    if (this.engine) await this.engine.warmUp();
+    return tables ? this.publishTables(row, userId) : this.publishDataset(row, userId);
+  }
+
+  /** Mode `dataset`: today's exact transaction, then a separate, never-fatal shadow apply (PRD 17, 8.6). */
+  private async publishDataset(row: any, userId: string) {
+    const id: string = row.id;
     const now = new Date();
     await this.prisma.$transaction([
       this.prisma.recommendationDataset.updateMany({ where: { status: 'published' }, data: { status: 'archived' } }),
@@ -203,7 +272,64 @@ export class RecommendationsService {
       resource_id: id,
       metadata: { wave: row.wave },
     });
-    return { id, status: 'published', published_at: now };
+    if (!this.engine) return { id, status: 'published', published_at: now };
+    return { id, status: 'published', published_at: now, table_apply: await this.shadowApply(row, userId) };
+  }
+
+  private async shadowApply(row: any, userId: string): Promise<'ok' | 'applied_with_defaults' | 'failed'> {
+    const engine = this.engine!;
+    try {
+      const { report } = await engine.runInTx((tx) => engine.applyRow(tx, row, 'publish', 'shadow'));
+      this.logger.log(`Shadow apply of wave ${row.wave}: ${JSON.stringify(report.counts)} defaults=${report.defaulted_decisions.length} in ${report.duration_ms}ms`);
+      await this.audit.log({
+        event_type: 'recommendations.graph_applied',
+        user_id: userId,
+        resource_type: 'recommendation_dataset',
+        resource_id: row.id,
+        metadata: { kind: 'publish', mode: 'shadow', counts: report.counts, defaulted: report.defaulted_decisions.length },
+      });
+      return report.defaulted_decisions.length ? 'applied_with_defaults' : 'ok';
+    } catch (err) {
+      const code = err instanceof ApplyFailedError ? err.code : (err as any)?.response?.code ?? (err instanceof Error ? err.message : String(err));
+      this.logger.warn(`Shadow apply of wave ${row.wave} failed: ${code}`);
+      await engine.recordFailure(row.id, 'publish', 'shadow', String(code).slice(0, 300), row.import_report);
+      await this.audit.log({
+        event_type: 'recommendations.graph_applied',
+        user_id: userId,
+        resource_type: 'recommendation_dataset',
+        resource_id: row.id,
+        metadata: { kind: 'publish', mode: 'shadow', error: String(code).slice(0, 300) },
+      });
+      return 'failed';
+    }
+  }
+
+  /** Mode `tables`: ONE transaction; any blocking item, error or timeout rolls the whole publish back. */
+  private async publishTables(row: any, userId: string) {
+    const engine = this.engine!;
+    const id: string = row.id;
+    const now = new Date();
+    const { report } = await engine.runInTx(async (tx) => {
+      await lockGraph(tx);
+      const fresh = await tx.recommendationDataset.findUnique({ where: { id } });
+      if (!fresh) throw new NotFoundException('Dataset not found');
+      if (fresh.status === 'published') throw new BadRequestException('Dataset is already published');
+      const applied = await engine.applyRow(tx, fresh as any, 'publish', 'strict');
+      await tx.recommendationDataset.updateMany({ where: { status: 'published' }, data: { status: 'archived' } });
+      await tx.recommendationDataset.update({ where: { id }, data: { status: 'published', published_at: now, published_by: userId } });
+      return applied;
+    }).catch((err) => {
+      if (err instanceof ApplyFailedError) throw apiError(409, err.code, `The apply failed: ${err.code}`);
+      throw err;
+    });
+    await this.audit.log({
+      event_type: 'recommendations.dataset_published',
+      user_id: userId,
+      resource_type: 'recommendation_dataset',
+      resource_id: id,
+      metadata: { wave: row.wave, apply: { mode: 'strict', counts: report.counts } },
+    });
+    return { id, status: 'published', published_at: now, table_apply: 'ok' as const };
   }
 
   async deleteDraft(id: string, userId?: string) {
@@ -265,9 +391,9 @@ export class RecommendationsService {
   }
 
   async createSuggestion(dto: CreateSuggestionDto, ipHash: string | null) {
-    const published = await this.findPublished();
-    if (!published) throw new BadRequestException('Suggestions are not open yet');
-    const graph = published.payload as unknown as Dataset;
+    const pub = await this.getPublishedPayload();
+    if (!pub) throw new BadRequestException('Suggestions are not open yet');
+    const graph = pub.payload as unknown as Dataset;
 
     const book_title = sanitizePlainText(dto.book_title, 200);
     const author_name = sanitizePlainText(dto.author_name, 150);
@@ -306,11 +432,13 @@ export class RecommendationsService {
     const inGraphByEdge = !!anchor && graph.edges.some((e) => e.from === anchor.id && bookIds.has(e.to));
     if (inGraphByUrl || inGraphByEdge) throw new ConflictException('This recommendation is already in the published graph.');
 
+    const anchorRef = anchor ? (((anchor as any).uid as string | undefined) ?? (await this.lookupNodeUid(anchor.id))) : null;
     const row = await this.prisma.recommendationSuggestion.create({
       data: {
         node_id: anchor?.id ?? null,
         node_name: anchor?.name ?? null,
         matched_anchor_node_id: anchor?.id ?? null,
+        matched_anchor_ref: anchorRef,
         book_title,
         author_name,
         recommended_by,
@@ -322,6 +450,55 @@ export class RecommendationsService {
     });
     void this.notifyStaff({ book_title, author_name, recommended_by, reference_url: url.url, matched: !!anchor });
     return { ok: true as const, id: row.id };
+  }
+
+  /** The node uid for a slug (current slug or an alias), or null when the tables do not know it. Never throws. */
+  private async lookupNodeUid(slug: string): Promise<string | null> {
+    try {
+      const map = await this.resolveNodes([slug]);
+      return map.get(slug)?.id ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** slug (current or alias) -> the live node it resolves to, following merges. Unknown slugs are absent. */
+  private async resolveNodes(slugs: string[]): Promise<Map<string, { id: string; slug: string }>> {
+    const out = new Map<string, { id: string; slug: string }>();
+    const wanted = [...new Set(slugs.filter(Boolean))];
+    if (!wanted.length) return out;
+    const direct = await this.prisma.recommendationNode.findMany({ where: { slug: { in: wanted } }, select: { id: true, slug: true, merged_into_id: true } });
+    const aliases = await this.prisma.recommendationNodeSlugAlias.findMany({ where: { slug: { in: wanted } }, select: { slug: true, node_id: true } });
+    const ids = new Set<string>([...aliases.map((a) => a.node_id), ...direct.filter((d) => d.merged_into_id).map((d) => d.merged_into_id!)]);
+    const extra = ids.size ? await this.prisma.recommendationNode.findMany({ where: { id: { in: [...ids] } }, select: { id: true, slug: true, merged_into_id: true } }) : [];
+    const byId = new Map([...direct, ...extra].map((n) => [n.id, n]));
+    const live = (n: { id: string; slug: string; merged_into_id: string | null }) => (n.merged_into_id ? byId.get(n.merged_into_id) ?? n : n);
+    for (const d of direct) {
+      const l = live(d);
+      out.set(d.slug, { id: l.id, slug: l.slug });
+    }
+    for (const a of aliases) {
+      const n = byId.get(a.node_id);
+      if (n && !out.has(a.slug)) {
+        const l = live(n);
+        out.set(a.slug, { id: l.id, slug: l.slug });
+      }
+    }
+    return out;
+  }
+
+  /** Rewrites `matched_anchor_node_id` to the node's current slug (a rename or merge keeps old suggestions meaningful). */
+  private async withCurrentAnchorSlugs<T extends { matched_anchor_node_id?: string | null }>(rows: T[]): Promise<T[]> {
+    try {
+      const map = await this.resolveNodes(rows.map((r) => r.matched_anchor_node_id ?? ''));
+      if (!map.size) return rows;
+      return rows.map((r) => {
+        const hit = r.matched_anchor_node_id ? map.get(r.matched_anchor_node_id) : undefined;
+        return hit && hit.slug !== r.matched_anchor_node_id ? { ...r, matched_anchor_node_id: hit.slug } : r;
+      });
+    } catch {
+      return rows;
+    }
   }
 
   async listSuggestions(opts: { status?: string; page?: number; limit?: number }) {
@@ -344,7 +521,7 @@ export class RecommendationsService {
       }),
       this.prisma.recommendationSuggestion.count({ where }),
     ]);
-    return { data, total, page, limit };
+    return { data: await this.withCurrentAnchorSlugs(data), total, page, limit };
   }
 
   /** Bot-safe listing: pointer fields and triage state only. */
@@ -361,7 +538,7 @@ export class RecommendationsService {
       }),
       this.prisma.recommendationSuggestion.count({ where }),
     ]);
-    return { total, offset: opts.offset, limit: opts.limit, suggestions };
+    return { total, offset: opts.offset, limit: opts.limit, suggestions: await this.withCurrentAnchorSlugs(suggestions) };
   }
 
   /** Triage a suggestion (admin UI and MCP). Returns the bot-safe record. */
@@ -388,7 +565,7 @@ export class RecommendationsService {
       resource_id: id,
       metadata: { from: existing.status, to: input.status, applied_in_wave: input.applied_in_wave ?? null },
     });
-    return row;
+    return (await this.withCurrentAnchorSlugs([row]))[0];
   }
 
   async exportSuggestionsCsv(): Promise<string> {

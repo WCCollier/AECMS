@@ -1,0 +1,87 @@
+{
+  "base_commit": "1a9b29e",
+  "row": {
+    "id": "d-golden",
+    "wave": 2,
+    "status": "published",
+    "payload": {
+      "schema_version": 1,
+      "generated_at": "2026-12-01T00:00:00Z",
+      "wave": 2,
+      "seeds": [
+        "rev-a"
+      ],
+      "nodes": [
+        {
+          "id": "rev-a",
+          "type": "reviewer",
+          "name": "Reviewer A",
+          "indie_status": "indie",
+          "hop": 0
+        },
+        {
+          "id": "auth-b",
+          "type": "author",
+          "name": "Author B",
+          "indie_status": "small-press",
+          "hop": 1,
+          "url": "https://b.example/"
+        },
+        {
+          "id": "book-c",
+          "type": "book",
+          "name": "Book C",
+          "author": "Author B",
+          "tone": "warm",
+          "cautions": "none",
+          "first_seen": "2026-10-01",
+          "indie_status": "indie",
+          "hop": 2,
+          "public_note": "A note with \"quotes\" & ampersand"
+        }
+      ],
+      "edges": [
+        {
+          "id": "e1",
+          "from": "rev-a",
+          "to": "book-c",
+          "relation": "reviewed-positively",
+          "edge_type": "full-review",
+          "source_url": "https://rev.example/c",
+          "date_found": "2026-11-01"
+        },
+        {
+          "id": "e2",
+          "from": "auth-b",
+          "to": "book-c",
+          "relation": "co-publishes",
+          "edge_type": "authorship",
+          "source_url": "https://b.example/c",
+          "date_found": "2026-11-01"
+        }
+      ],
+      "shortlist": [
+        {
+          "reader_type": "Grimdark fans",
+          "items": [
+            {
+              "node_id": "book-c",
+              "why": "Great",
+              "quote": "Unicode: café – ✓"
+            }
+          ]
+        }
+      ]
+    },
+    "stats": {
+      "nodes": 3,
+      "edges": 2,
+      "authors": 1,
+      "reviewers": 1,
+      "books": 1
+    },
+    "published_at": "2026-12-02T10:00:00.000Z",
+    "generated_at": "2026-12-01T00:00:00.000Z"
+  },
+  "bytes": "{\"published\":true,\"dataset\":{\"id\":\"d-golden\",\"wave\":2,\"generated_at\":\"2026-12-01T00:00:00.000Z\",\"published_at\":\"2026-12-02T10:00:00.000Z\",\"payload\":{\"schema_version\":1,\"generated_at\":\"2026-12-01T00:00:00Z\",\"wave\":2,\"seeds\":[\"rev-a\"],\"nodes\":[{\"id\":\"rev-a\",\"type\":\"reviewer\",\"name\":\"Reviewer A\",\"indie_status\":\"indie\",\"hop\":0},{\"id\":\"auth-b\",\"type\":\"author\",\"name\":\"Author B\",\"indie_status\":\"small-press\",\"hop\":1,\"url\":\"https://b.example/\"},{\"id\":\"book-c\",\"type\":\"book\",\"name\":\"Book C\",\"author\":\"Author B\",\"tone\":\"warm\",\"cautions\":\"none\",\"first_seen\":\"2026-10-01\",\"indie_status\":\"indie\",\"hop\":2,\"public_note\":\"A note with \\\"quotes\\\" & ampersand\"}],\"edges\":[{\"id\":\"e1\",\"from\":\"rev-a\",\"to\":\"book-c\",\"relation\":\"reviewed-positively\",\"edge_type\":\"full-review\",\"source_url\":\"https://rev.example/c\",\"date_found\":\"2026-11-01\"},{\"id\":\"e2\",\"from\":\"auth-b\",\"to\":\"book-c\",\"relation\":\"co-publishes\",\"edge_type\":\"authorship\",\"source_url\":\"https://b.example/c\",\"date_found\":\"2026-11-01\"}],\"shortlist\":[{\"reader_type\":\"Grimdark fans\",\"items\":[{\"node_id\":\"book-c\",\"why\":\"Great\",\"quote\":\"Unicode: café – ✓\"}]}]},\"stats\":{\"nodes\":3,\"edges\":2,\"authors\":1,\"reviewers\":1,\"books\":1}}}"
+}

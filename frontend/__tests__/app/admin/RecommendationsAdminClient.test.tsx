@@ -187,3 +187,59 @@ describe('RecommendationsAdminClient', () => {
     expect((screen.getByLabelText('Status for Author A') as HTMLSelectElement).value).toBe('applied');
   });
 });
+
+describe('RecommendationsAdminClient graph tools (Phase 32 PR 0)', () => {
+  beforeEach(() => jest.clearAllMocks());
+
+  it('reviews a plan, saves decisions, and rehearses without publishing', async () => {
+    const summary = { created: 1, updated: 0, renamed: 0, reactivated: 0, archived: 0, merged: 0, edges_added: 2, edges_updated: 0, edges_retired: 0, identifiers_added: 0, shortlist_changed: 0 };
+    mockGet.mockImplementation(async (url: string) => {
+      if (url.endsWith('/plan')) return { data: { blocking: true, blocking_items: [{ code: 'slug_collision', slug: 'old-book', options: ['reactivate', 'new_work_rename'] }], warnings: [], summary } };
+      if (url.includes('/admin/datasets')) return { data: [{ ...draft, plan_summary: summary, plan_blocking: true, plan_confirmed: false }] };
+      return { data: {} };
+    });
+    mockPost.mockImplementation(async (url: string) => {
+      if (url.endsWith('/resolve')) return { data: { apply_plan: { blocking: false, blocking_items: [], warnings: [], summary } } };
+      if (url.endsWith('/rehearse')) return { data: { rehearsal: { counts: summary, roundtrip_equal: true } } };
+      return { data: {} };
+    });
+    render(<SWRConfig value={{ provider: () => new Map() }}><RecommendationsAdminClient /></SWRConfig>);
+    fireEvent.click(await screen.findByText('Review plan'));
+    expect(await screen.findByText(/slug collision/i)).toBeInTheDocument();
+    const rehearseBtn = screen.getByRole('button', { name: 'Rehearse' });
+    expect(rehearseBtn).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('Decision for old-book'), { target: { value: 'reactivate' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save decisions' }));
+    await waitFor(() => expect(rehearseBtn).not.toBeDisabled());
+    fireEvent.click(rehearseBtn);
+    expect(await screen.findByText(/round-trip matches/)).toBeInTheDocument();
+    expect(mockPost.mock.calls.some(([u]: unknown[]) => String(u).endsWith('/publish'))).toBe(false);
+  });
+
+  it('lists nodes and shows the irreversible merge warning', async () => {
+    mockGet.mockImplementation(async (url: string) => {
+      if (url.includes('/admin/nodes/n1')) return { data: { id: 'n1', slug: 'book-a', kind: 'book', name: 'Book A', status: 'active', reader_count: 0, identifiers: [], slug_aliases: [] } };
+      if (url.includes('/admin/nodes')) return { data: { data: [{ id: 'n1', slug: 'book-a', kind: 'book', name: 'Book A', status: 'active', reader_count: 0 }], total: 1 } };
+      return { data: [] };
+    });
+    render(<SWRConfig value={{ provider: () => new Map() }}><RecommendationsAdminClient /></SWRConfig>);
+    fireEvent.click(screen.getByRole('tab', { name: 'Nodes' }));
+    fireEvent.click(await screen.findByText('Open'));
+    expect(await screen.findByText(/cannot be undone in this version/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Merge' })).toBeDisabled();
+  });
+
+  it('shows graph health with verify results and the source flag', async () => {
+    mockGet.mockImplementation(async (url: string) => {
+      if (url.includes('/graph/verify')) return { data: { ok: false, counts: { nodes_active: 5, edges_active: 7, seeds: 1 }, blocking_items: 0, defaulted_decisions: 0, rehearsal: { recorded: false, kind: null, at: null } } };
+      if (url.includes('/admin/flags')) return { data: { graph_source: 'dataset' } };
+      return { data: [] };
+    });
+    render(<SWRConfig value={{ provider: () => new Map() }}><RecommendationsAdminClient /></SWRConfig>);
+    fireEvent.click(screen.getByRole('tab', { name: 'Graph health' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Verify' }));
+    expect(await screen.findByText(/Verify: not ready/)).toBeInTheDocument();
+    expect(screen.getByText(/none recorded since the last backfill/)).toBeInTheDocument();
+    expect(await screen.findByText('dataset')).toBeInTheDocument();
+  });
+});

@@ -1,0 +1,66 @@
+import { z } from 'zod';
+
+/** Operator decisions stored on the dataset row (PRD 17, 8.5). Strict: unknown keys are rejected. */
+const slugKey = z.string().min(1).max(120);
+
+export const ImportPlanNodeSchema = z
+  .object({
+    action: z.enum(['bind', 'new', 'merge', 'reclaim']).optional(),
+    uid: z.string().uuid().optional(),
+    merge_into: z.string().uuid().optional(),
+    slug_collision: z.enum(['reactivate', 'new_work_reclaim_slug', 'new_work_rename']).optional(),
+    rename_to: z.string().max(120).regex(/^[a-z0-9-]+$/).optional(),
+    /** Strong identifiers (`kind:value`) the operator chose to drop instead of resolving an identifier_conflict. */
+    skip_identifiers: z.array(z.string().max(260)).max(20).optional(),
+  })
+  .strict()
+  .superRefine((d, ctx) => {
+    if (d.action === 'bind' && !d.uid) ctx.addIssue({ code: 'custom', path: ['uid'], message: 'action "bind" needs a uid' });
+    if (d.action === 'merge' && !d.merge_into) ctx.addIssue({ code: 'custom', path: ['merge_into'], message: 'action "merge" needs merge_into' });
+    if (d.slug_collision === 'new_work_rename' && !d.rename_to) ctx.addIssue({ code: 'custom', path: ['rename_to'], message: 'new_work_rename needs rename_to' });
+  });
+
+export const ImportPlanSchema = z
+  .object({
+    version: z.literal(1).default(1),
+    nodes: z.record(slugKey, ImportPlanNodeSchema).default({}),
+    ack: z
+      .object({
+        merges: z.array(slugKey).max(500).default([]),
+        mass_archive: z.boolean().default(false),
+        reclaim_merged_alias: z.array(slugKey).max(500).default([]),
+      })
+      .strict()
+      .default({ merges: [], mass_archive: false, reclaim_merged_alias: [] }),
+  })
+  .strict();
+
+export type ImportPlanInput = z.infer<typeof ImportPlanSchema>;
+export type ImportPlanNode = z.infer<typeof ImportPlanNodeSchema>;
+
+/** The stored shape: the validated body plus the server-set audit fields. */
+export interface StoredImportPlan extends ImportPlanInput {
+  saved_at: string | null;
+  saved_by: string | null;
+}
+
+export const emptyImportPlan = (): StoredImportPlan => ({
+  version: 1,
+  nodes: {},
+  ack: { merges: [], mass_archive: false, reclaim_merged_alias: [] },
+  saved_at: null,
+  saved_by: null,
+});
+
+/** Reads a stored (possibly null or older) plan defensively. */
+export function readStoredPlan(raw: unknown): StoredImportPlan {
+  const base = emptyImportPlan();
+  if (!raw || typeof raw !== 'object') return base;
+  const r = raw as any;
+  const parsed = ImportPlanSchema.safeParse({ version: 1, nodes: r.nodes ?? {}, ack: r.ack ?? {} });
+  return {
+    ...(parsed.success ? parsed.data : base),
+    saved_at: typeof r.saved_at === 'string' ? r.saved_at : null,
+    saved_by: typeof r.saved_by === 'string' ? r.saved_by : null,
+  };
+}

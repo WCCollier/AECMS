@@ -60,6 +60,7 @@ Specific rules:
 **Phase 29**: 🚧 IN PROGRESS — Capability access model. Plan: `docs/phases/PHASE_29_PLAN.md`
 **Phase 30**: 🚧 IN PROGRESS — MCP agent access for the owner's Grok Bot (FR-020): pasted bearer tokens, `/mcp/customer` + `/mcp/backstage`, drafts only; OAuth deferred. Plan: `docs/phases/PHASE_30_PLAN.md`
 **Phase 31**: 💡 CONCEPT — Native mobile app. PRD: `docs/prd/14-mobile-app.md`
+**Phase 32**: 🚧 IN PROGRESS — Recommendations relational graph, reading list and Graph Focus (3 PRs). **PR 0** (relational graph foundation: immutable node ids, shadow-mode dual-write, backfill/verify/rehearse, `recommendations.graph_source` cutover gate) is in development, not deployed; PR 1 (reading list) and PR 2 (Focus) not started. PRD: `docs/prd/17-recommendations-graph-and-reading-list.md`. Plan: `docs/phases/PHASE_32_PLAN.md`
 
 **Test Status**: 141 frontend + 225 backend unit tests (all passing); 16 backend E2E tests (require Docker)
 **API Modules**: Auth, Capabilities, Media, Tags, Articles, Pages, Products, Cart, Orders, Payments, Comments, Digital Products, Kindle, Domain Aliases, Roles (Categories module removed in FR-001)
@@ -303,11 +304,13 @@ Known bugs, planned fixes, and fix history. One file per bug.
 - `docs/phases/PHASE_26_PLAN.md` - SEO toolkit: 11 items, generateMetadata, JSON-LD, sitemap, robots, book fields
 - `docs/phases/PHASE_26_COMPLETION_REPORT.md` - Phase 26 completion: full SEO layer, JSON-LD schemas, sitemap, robots.txt, book fields, Owner's Manual ch08
 - `docs/phases/PHASE_27_PLAN.md` - Design Library: manual palette creation, page templates, export/import, Mul Converter integration
+- `docs/phases/PHASE_32_PLAN.md` - Recommendations relational graph, reading list and Graph Focus: three PRs, deploy order, live-safety rules (PRD 17)
 - `docs/prd/13-mul-converter.md` - Mul Converter PRD: full design spec (access control, data flow, AI provider abstraction, system prompt, custom palette system)
 - `docs/prd/14-mobile-app.md` - Mobile App PRD (Phase 31): Expo/React Native app, discovery manifest, theme mapping, two distribution models, IAP compliance notes
 - `docs/prd/15-seo-toolkit.md` - SEO Toolkit PRD (Phase 26): meta fields, OG tags, JSON-LD (Book/Article/Person/Service), sitemap, robots.txt, book ISBN/sameAs fields
 - `docs/prd/16-design-library.md` - Design Library PRD (Phase 27): manual palettes, AecmsPalette/AecmsTemplate formats, template.manage capability, community sharing model
-- `docs/prd/` - 16 PRD documents with full specifications
+- `docs/prd/17-recommendations-graph-and-reading-list.md` - Recommendations Graph PRD (Phase 32): relational graph with immutable node ids (PR 0), reading list and taste matching (PR 1), Graph Focus (PR 2); shadow-mode dual-write, cutover gate, rehearsal
+- `docs/prd/` - 17 PRD documents with full specifications
 
 ## Notes for Claude
 
