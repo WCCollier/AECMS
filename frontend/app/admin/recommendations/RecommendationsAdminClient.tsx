@@ -6,10 +6,11 @@ import useSWR from 'swr';
 import adminApi from '@/lib/adminApi';
 import { getErrorMessage } from '@/lib/api';
 import { CALLOUT_DEFAULTS } from '@/lib/recommendations';
+import { GraphHealth, Nodes, PlanPanel, SummaryLine, TableApplyBanner, type PlanSummary } from './GraphTools';
 
 const fetcher = (url: string) => adminApi.get(url).then((r) => r.data);
 
-type Tab = 'datasets' | 'callouts' | 'suggestions';
+type Tab = 'datasets' | 'nodes' | 'callouts' | 'suggestions' | 'health';
 
 interface DatasetRow {
   id: string;
@@ -19,6 +20,10 @@ interface DatasetRow {
   published_at: string | null;
   created_at: string;
   stats: { nodes: number; edges: number } | null;
+  plan_summary?: PlanSummary | null;
+  plan_blocking?: boolean | null;
+  plan_confirmed?: boolean;
+  import_report?: { error?: string | null; defaulted_decisions?: { code: string; slug: string; applied: string }[] } | null;
   diff_vs_published: {
     node_delta: number;
     edge_delta: number;
@@ -69,6 +74,7 @@ function Datasets() {
   const [json, setJson] = useState('');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
+  const [planFor, setPlanFor] = useState<string | null>(null);
 
   const run = async (fn: () => Promise<unknown>, ok: string) => {
     setBusy(true);
@@ -134,6 +140,16 @@ function Datasets() {
                     ? `${signed(d.diff_vs_published.node_delta)} nodes, ${signed(d.diff_vs_published.edge_delta)} edges (${d.diff_vs_published.nodes_added} added, ${d.diff_vs_published.nodes_removed} removed)`
                     : '—'}
                   {d.status === 'draft' && d.diff_vs_published && <ReachabilityWarning diff={d.diff_vs_published} />}
+                  {d.status === 'draft' && d.plan_summary && (
+                    <p className="mt-1 text-xs text-text-muted">
+                      Graph apply: <SummaryLine s={d.plan_summary} />{d.plan_blocking ? ' · needs decisions' : d.plan_confirmed ? ' · confirmed' : ''}{' '}
+                      <button type="button" className="underline" onClick={() => setPlanFor(planFor === d.id ? null : d.id)}>{planFor === d.id ? 'Hide plan' : 'Review plan'}</button>
+                    </p>
+                  )}
+                  {d.status === 'draft' && planFor === d.id && <PlanPanel datasetId={d.id} onChanged={() => mutate()} />}
+                  {d.status === 'published' && (d.import_report?.error || (d.import_report?.defaulted_decisions?.length ?? 0) > 0) && (
+                    <TableApplyBanner status={d.import_report?.error ? 'failed' : 'applied_with_defaults'} defaulted={d.import_report?.defaulted_decisions ?? []} datasetId={d.id} onRetried={() => mutate()} />
+                  )}
                 </td>
                 <td className="p-2">{new Date(d.created_at).toLocaleDateString()}</td>
                 <td className="p-2 text-right space-x-2 whitespace-nowrap">
@@ -425,7 +441,7 @@ function PageBanner() {
 
 export function RecommendationsAdminClient() {
   const [tab, setTab] = useState<Tab>('datasets');
-  const tabs: [Tab, string][] = [['datasets', 'Datasets'], ['callouts', 'Callouts'], ['suggestions', 'Suggestions']];
+  const tabs: [Tab, string][] = [['datasets', 'Datasets'], ['nodes', 'Nodes'], ['callouts', 'Callouts'], ['suggestions', 'Suggestions'], ['health', 'Graph health']];
   return (
     <div className="p-6">
       <h1 className="mb-4 text-2xl font-bold">Recommendations</h1>
@@ -445,6 +461,8 @@ export function RecommendationsAdminClient() {
         ))}
       </div>
       {tab === 'datasets' && <Datasets />}
+      {tab === 'nodes' && <Nodes />}
+      {tab === 'health' && <GraphHealth />}
       {tab === 'callouts' && <Callouts />}
       {tab === 'suggestions' && <Suggestions />}
     </div>

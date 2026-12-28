@@ -1,4 +1,4 @@
-import { IsIn, IsInt, IsNotEmpty, IsOptional, IsString, MaxLength, Min } from 'class-validator';
+import { IsBoolean, IsIn, IsInt, IsNotEmpty, IsOptional, IsString, MaxLength, Min } from 'class-validator';
 
 /** Pointer-only: a book, who recommended it, and where to check. No free text. */
 export class CreateSuggestionDto {
@@ -63,4 +63,34 @@ export class UpdateSuggestionDto {
   @IsString()
   @MaxLength(100)
   resulting_edge_id?: string;
+}
+
+/** Merge `loser_id` into the node named in the URL (the survivor). Irreversible in v1, hence the acknowledgement. */
+export class MergeNodeDto {
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(64)
+  loser_id: string;
+
+  @IsOptional()
+  @IsBoolean()
+  acknowledge?: boolean;
+}
+
+export class IdentifierDto {
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(24)
+  kind: string;
+
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(200)
+  value: string;
+}
+
+export class FlagsDto {
+  @IsOptional()
+  @IsIn(['dataset', 'tables'])
+  graph_source?: 'dataset' | 'tables';
 }

@@ -1088,6 +1088,9 @@ model RecommendationDataset {
   created_by   String?
   published_by String?
   published_at DateTime?
+  applied_at    DateTime?
+  import_plan   Json? // operator decisions for the wave apply (Phase 32)
+  import_report Json? // result of the last apply or rehearsal (Phase 32)
   created_at   DateTime  @default(now())
   updated_at   DateTime  @updatedAt
 
@@ -1114,12 +1117,163 @@ model RecommendationSuggestion {
   triaged_at             DateTime?
   applied_in_wave        Int?
   resulting_edge_id      String?
+  matched_anchor_ref     String? // node uid (Phase 32); the slug column above stays for the MCP/CSV contracts
   created_at             DateTime  @default(now())
   updated_at             DateTime  @updatedAt
+
+  matched_anchor RecommendationNode? @relation(fields: [matched_anchor_ref], references: [id], onDelete: SetNull)
 
   @@index([status, created_at])
   @@index([normalized_url])
   @@map("recommendation_suggestions")
+}
+
+// ============================================================================
+// Phase 32 PR 0: relational recommendations graph (docs/prd/17-*.md section 8.2)
+// Statuses and kinds are TEXT + DB CHECK, never Postgres enums. Ids are TEXT uuids.
+// ============================================================================
+
+model RecommendationNode {
+  id               String    @id @default(uuid())
+  slug             String    @unique @db.VarChar(120)
+  kind             String    @db.VarChar(16) // reviewer | author | book (CHECK); dataset field is `type`
+  name             String    @db.VarChar(200)
+  author_name      String?   @db.Text
+  publisher        String?   @db.Text
+  genre            String?   @db.Text
+  indie_status     String    @default("unknown") @db.VarChar(20)
+  hop              Int       @default(0)
+  url              String?   @db.VarChar(2048)
+  public_note      String?   @db.VarChar(300)
+  metadata         Json      @default("{}") // tone, cautions, first_seen, seed_rank + future keys
+  match_key        String    @db.VarChar(400)
+  is_seed          Boolean   @default(false)
+  sort_order       Int       @default(0)
+  status           String    @default("active") @db.VarChar(12) // active | archived | merged (CHECK)
+  merged_into_id   String?
+  first_wave       Int
+  last_wave        Int
+  archived_in_wave Int?
+  archived_at      DateTime?
+  merged_at        DateTime?
+  created_at       DateTime  @default(now())
+  updated_at       DateTime  @updatedAt
+
+  merged_into     RecommendationNode?           @relation("NodeMerge", fields: [merged_into_id], references: [id], onDelete: Restrict)
+  merged_from     RecommendationNode[]          @relation("NodeMerge")
+  slug_aliases    RecommendationNodeSlugAlias[]
+  identifiers     RecommendationIdentifier[]
+  edges_out       RecommendationEdge[]          @relation("EdgeSource")
+  edges_in        RecommendationEdge[]          @relation("EdgeTarget")
+  shortlist_items RecommendationShortlistItem[]
+  suggestions     RecommendationSuggestion[]
+
+  @@index([status, kind])
+  @@index([match_key])
+  @@index([merged_into_id])
+  @@map("recommendation_nodes")
+}
+
+model RecommendationNodeSlugAlias {
+  slug            String   @id @db.VarChar(120)
+  node_id         String
+  retired_in_wave Int?
+  created_at      DateTime @default(now())
+
+  node RecommendationNode @relation(fields: [node_id], references: [id], onDelete: Restrict)
+
+  @@index([node_id])
+  @@map("recommendation_node_slug_aliases")
+}
+
+model RecommendationIdentifier {
+  id         String   @id @default(uuid())
+  node_id    String
+  kind       String   @db.VarChar(24) // isbn | asin | goodreads_book_id | goodreads_author_id | title_alias | name_alias | url_domain | (open)
+  value_norm String   @db.VarChar(200)
+  value_raw  String?  @db.VarChar(200)
+  source     String   @default("dataset") @db.VarChar(16) // dataset | manual | import
+  created_by String?
+  created_at DateTime @default(now())
+
+  node RecommendationNode @relation(fields: [node_id], references: [id], onDelete: Restrict)
+
+  @@unique([node_id, kind, value_norm], map: "recommendation_identifiers_node_kind_value_key")
+  @@index([kind, value_norm]) // lookup; deliberately NOT globally unique
+  @@map("recommendation_identifiers")
+}
+
+model RecommendationEdge {
+  id              String   @id @default(uuid())
+  evidence_key    String   @unique @db.VarChar(64) // sha256 hex of source|target|relation|source_url_key = edge IDENTITY
+  public_id       String   @db.VarChar(100) // latest dataset edge id; a mutable LABEL
+  source_node_id  String
+  target_node_id  String
+  relation        String   @db.VarChar(24)
+  edge_type       String   @db.VarChar(24)
+  platform        String?  @db.Text
+  source_url      String   @db.VarChar(2048)
+  source_url_key  String   @db.VarChar(2048)
+  archive_url     String?  @db.VarChar(2048)
+  source_status   String?  @db.VarChar(20)
+  date_found      String   @db.Text
+  public_note     String?  @db.VarChar(300)
+  metadata        Json     @default("{}")
+  sort_order      Int      @default(0)
+  status          String   @default("active") @db.VarChar(12) // active | retired (CHECK)
+  first_wave      Int
+  last_wave       Int
+  retired_in_wave Int?
+  created_at      DateTime @default(now())
+  updated_at      DateTime @updatedAt
+
+  source RecommendationNode @relation("EdgeSource", fields: [source_node_id], references: [id], onDelete: Restrict, map: "recommendation_edges_source_fkey")
+  target RecommendationNode @relation("EdgeTarget", fields: [target_node_id], references: [id], onDelete: Restrict, map: "recommendation_edges_target_fkey")
+
+  @@index([public_id])
+  @@index([target_node_id, status], map: "recommendation_edges_target_status_idx")
+  @@index([source_node_id, status], map: "recommendation_edges_source_status_idx")
+  @@map("recommendation_edges")
+}
+
+// Per-publish SNAPSHOT: deleted and recreated. NO table may FK these ids.
+model RecommendationShortlistGroup {
+  id          String  @id @default(uuid())
+  reader_type String  @db.VarChar(200)
+  blurb       String? @db.VarChar(300)
+  sort_order  Int     @default(0)
+
+  items RecommendationShortlistItem[]
+
+  @@map("recommendation_shortlist_groups")
+}
+
+model RecommendationShortlistItem {
+  id         String  @id @default(uuid())
+  group_id   String
+  node_id    String
+  why        String  @db.VarChar(300)
+  quote      String? @db.VarChar(500)
+  source_url String? @db.VarChar(2048)
+  sort_order Int     @default(0)
+
+  group RecommendationShortlistGroup @relation(fields: [group_id], references: [id], onDelete: Cascade, map: "recommendation_shortlist_items_group_fkey")
+  node  RecommendationNode           @relation(fields: [node_id], references: [id], onDelete: Restrict, map: "recommendation_shortlist_items_node_fkey")
+
+  @@index([group_id])
+  @@index([node_id])
+  @@map("recommendation_shortlist_items")
+}
+
+model RecommendationPublishedGraph {
+  key          String   @id @db.VarChar(24) // 'graph' | 'match_index'
+  dataset_id   String?
+  wave         Int?
+  etag         String   @db.VarChar(64)
+  body         Json
+  generated_at DateTime @default(now())
+
+  @@map("recommendation_published_graph")
 }
 
 // ============================================================================

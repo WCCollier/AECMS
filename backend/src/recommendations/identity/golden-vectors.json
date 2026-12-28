@@ -1,0 +1,64 @@
+{
+  "_comment": "Shared golden vectors for the recommendations normalizer. The frontend copy (PR 1) must stay identical.",
+  "normTitle": [
+    ["The Name of the Wind", "name of the wind"],
+    ["A Game of Thrones", "game of thrones"],
+    ["An Echo in the Bone", "echo in the bone"],
+    ["The", "the"],
+    ["Dragons of Ash (Ashfall, #3)", "dragons of ash"],
+    ["Dragons of Ash (A Novel)", "dragons of ash a novel"],
+    ["Café Noir: Série", "cafe noir serie"],
+    ["Rock & Roll", "rock and roll"],
+    ["Don't Panic!", "dont panic"],
+    ["Don’t Panic", "dont panic"],
+    ["  Spaced   Out  ", "spaced out"],
+    ["J. R. R. Notes", "jrr notes"],
+    ["Plan B", "plan b"],
+    ["", ""]
+  ],
+  "normAuthor": [
+    ["Tolkien, J. R. R.", "jrr tolkien"],
+    ["J.R.R. Tolkien", "jrr tolkien"],
+    ["J. R. R. Tolkien", "jrr tolkien"],
+    ["Ursula K. Le Guin", "ursula k le guin"],
+    ["Smith, John", "john smith"],
+    ["Zoë Brontë", "zoe bronte"],
+    ["Jane Doe; John Roe", "jane doe"],
+    ["  ", ""]
+  ],
+  "authorKey": [
+    ["J. R. R. Tolkien", "tolkien j"],
+    ["Smith, John", "smith j"],
+    ["Cher", "cher"],
+    ["", ""]
+  ],
+  "matchKey": [
+    ["book", "Dragons of Ash (Ashfall, #1)", "Smith, John", "book|dragons of ash|smith j"],
+    ["book", "The Name of the Wind", "Patrick Rothfuss", "book|name of the wind|rothfuss p"],
+    ["book", "No Author Book", null, "book|no author book|"],
+    ["author", "Patrick Rothfuss", null, "p|patrick rothfuss"],
+    ["reviewer", "The Book Blog", null, "p|the book blog"]
+  ],
+  "isbnTo13": [
+    ["9780756404741", "9780756404741"],
+    ["978-0-7564-0474-1", "9780756404741"],
+    ["0756404746", "9780756404741"],
+    ["=\"9780756404741\"", "9780756404741"],
+    ["080442957X", "9780804429573"],
+    ["9780756404742", null],
+    ["0756404747", null],
+    ["1234", null],
+    ["", null],
+    ["notanisbn", null]
+  ],
+  "normalizeIdentifier": [
+    ["isbn", "0756404746", { "kind": "isbn", "value_norm": "9780756404741", "value_raw": "0756404746" }],
+    ["isbn", "9780756404741", { "kind": "isbn", "value_norm": "9780756404741", "value_raw": null }],
+    ["isbn", "9780756404742", null],
+    ["asin", "b00abc1234", { "kind": "asin", "value_norm": "B00ABC1234", "value_raw": "b00abc1234" }],
+    ["asin", "short", null],
+    ["goodreads_book_id", "123456", { "kind": "goodreads_book_id", "value_norm": "123456", "value_raw": null }],
+    ["goodreads_book_id", "12ab", null],
+    ["title_alias", "The Dragons of Ash!", { "kind": "title_alias", "value_norm": "dragons of ash", "value_raw": "The Dragons of Ash!" }]
+  ]
+}

@@ -288,13 +288,16 @@ export function buildBackstageServer(principal: AgentPrincipal, d: BackstageTool
       {
         title: 'Submit a recommendations dataset draft',
         description:
-          'Validates a recommendations graph dataset (schema_version 1: nodes, edges, shortlist) and stores it as a draft. The owner reviews and publishes it. Returns the draft id, stats, and a diff against the live dataset.',
+          'Validates a recommendations graph dataset (schema_version 1: nodes, edges, shortlist) and stores it as a draft. The owner reviews and publishes it. Nodes may optionally carry uid, identifiers [{kind, value}], aliases, previous_ids and merges (dataset-only fields, never public). Returns the draft id, stats, a diff against the live dataset, and apply_plan {summary, blocking}.',
         inputSchema: { dataset: z.union([z.string().max(2 * 1024 * 1024), z.record(z.string(), z.unknown())]).describe('The dataset as a JSON object or JSON string') },
       },
       ({ dataset }) =>
         run('submit_recommendation_dataset', { size: typeof dataset === 'string' ? dataset.length : undefined }, async () => {
           await need('recommendations.submit');
-          return d.recommendations.createDraft(dataset, principal.id);
+          const draft = await d.recommendations.createDraft(dataset, principal.id);
+          // Additive: only the plan's headline numbers reach the bot, never node ids or decision details.
+          const plan = (draft as { apply_plan?: { summary?: unknown; blocking?: boolean } | null }).apply_plan;
+          return { ...draft, apply_plan: plan ? { summary: plan.summary, blocking: plan.blocking } : undefined };
         }),
     );
 
