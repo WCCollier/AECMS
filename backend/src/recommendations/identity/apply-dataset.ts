@@ -1,5 +1,5 @@
 import { Dataset } from '../dataset.schema';
-import { ApplyMode, ApplyPlan, PlanSummary, changeCount, planApply, planEdges } from './plan-apply';
+import { ApplyMode, ApplyPlan, BaseStatusLike, PlanSummary, changeCount, planApply, planEdges } from './plan-apply';
 import { StoredImportPlan } from './import-plan';
 import { MergeResult, mergeNodes } from './merge';
 import { Tx, countReaders, loadState, lockGraph } from './db-state';
@@ -22,6 +22,10 @@ export interface ApplyOptions {
   hooks?: RecommendationNodeHook[];
   /** The wave to stamp (first_wave, archived_in_wave, slug suffixes ...). Defaults to the dataset's own `wave`. */
   wave?: number;
+  /** The draft's base status; a stale or unknown base lowers the mass-archive threshold (and makes a large archive need a counted ack). */
+  baseStatus?: BaseStatusLike | null;
+  /** Re-running a published dataset (reapply / backfill): admin-edited fields are kept, never overwritten. */
+  keepAdminFields?: boolean;
 }
 
 export interface ApplyResult {
@@ -50,7 +54,7 @@ export async function applyDataset(tx: Tx, input: Dataset, opts: ApplyOptions): 
   await lockGraph(tx);
   const state = await loadState(tx);
   const readers = await countReaders(hooks, state.nodes.map((n) => n.id));
-  const plan = planApply({ dataset, importPlan: opts.importPlan, state, mode: opts.mode, readers });
+  const plan = planApply({ dataset, importPlan: opts.importPlan, state, mode: opts.mode, readers, baseStatus: opts.baseStatus, keepAdminFields: opts.keepAdminFields });
   if (plan.error) throw new ApplyFailedError(plan.error);
   if (opts.mode === 'strict' && plan.blocking) throw new PlanBlockedError(plan);
   const wave = dataset.wave;
@@ -68,13 +72,19 @@ export async function applyDataset(tx: Tx, input: Dataset, opts: ApplyOptions): 
     for (const u of renames) await tx.recommendationNode.update({ where: { id: u.id }, data: { slug: `~tmp-${u.id}` } });
   }
   for (const u of plan.updates) {
-    const { metadata, ...rest } = u.patch as Partial<NodeRow>;
-    await tx.recommendationNode.update({ where: { id: u.id }, data: { ...rest, ...(metadata !== undefined ? { metadata: metadata as any } : {}) } });
+    const { metadata, field_provenance, ...rest } = u.patch as Partial<NodeRow>;
+    // A field write by the dataset stamps its provenance (when) and bumps the editor's concurrency token.
+    const prov = field_provenance ? Object.fromEntries(Object.entries(field_provenance).map(([f, p]) => [f, p.source === 'dataset' && !p.at ? { ...p, at: now.toISOString() } : p])) : undefined;
+    const fieldWrite = field_provenance !== undefined || metadata !== undefined || ['url', 'public_note', 'hop', 'publisher', 'genre', 'indie_status'].some((k) => k in rest);
+    await tx.recommendationNode.update({
+      where: { id: u.id },
+      data: { ...rest, ...(metadata !== undefined ? { metadata: metadata as any } : {}), ...(prov ? { field_provenance: prov as any } : {}), ...(fieldWrite ? { edit_version: { increment: 1 } } : {}) } as any,
+    });
   }
 
   // 3. creates, aliases, identifiers
   for (const part of chunks(plan.creates)) {
-    await tx.recommendationNode.createMany({ data: part.map((n) => ({ ...n, metadata: n.metadata as any })) });
+    await tx.recommendationNode.createMany({ data: part.map((n) => ({ ...n, metadata: n.metadata as any, field_provenance: (n.field_provenance ?? {}) as any })) });
   }
   for (const part of chunks(plan.aliasAdds)) await tx.recommendationNodeSlugAlias.createMany({ data: part, skipDuplicates: true });
   for (const part of chunks(plan.identAdds)) {
@@ -83,7 +93,7 @@ export async function applyDataset(tx: Tx, input: Dataset, opts: ApplyOptions): 
 
   // 4. merges (they re-take the lock, a no-op inside this transaction)
   const merged: MergeResult[] = [];
-  for (const m of plan.merges) merged.push(await mergeNodes(tx, m.survivor_id, m.loser_id, hooks, wave));
+  for (const m of plan.merges) merged.push(await mergeNodes(tx, m.survivor_id, m.loser_id, hooks, wave, { acknowledgeDroppedAdminFields: true }));
 
   // 5. archive nodes absent from the dataset (never delete)
   for (const part of chunks(plan.archives)) {
