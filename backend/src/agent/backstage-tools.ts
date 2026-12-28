@@ -16,6 +16,7 @@ import { contentToText } from './content-text';
 import { markdownToTiptapJson } from './markdown-to-tiptap';
 import { MCP_INSTRUCTIONS, runTool } from './mcp-runtime';
 import { RecommendationsService } from '../recommendations/recommendations.service';
+import { GraphAdminService } from '../recommendations/graph-admin.service';
 import { SingAlongService } from '../sing-along/sing-along.service';
 import { lyricsTracksSchema, slugSchema, timingDataSchema } from '../sing-along/song.schema';
 import { AgentPrincipal } from './agent-tokens.service';
@@ -30,6 +31,7 @@ export interface BackstageToolDeps {
   audit: AuditLogService;
   config: ConfigService;
   recommendations: RecommendationsService;
+  graphAdmin?: GraphAdminService;
   singAlong?: SingAlongService;
 }
 
@@ -288,18 +290,61 @@ export function buildBackstageServer(principal: AgentPrincipal, d: BackstageTool
       {
         title: 'Submit a recommendations dataset draft',
         description:
-          'Validates a recommendations graph dataset (schema_version 1: nodes, edges, shortlist) and stores it as a draft. The owner reviews and publishes it. Nodes may optionally carry uid, identifiers [{kind, value}], aliases, previous_ids and merges (dataset-only fields, never public). Returns the draft id, stats, a diff against the live dataset, and apply_plan {summary, blocking}.',
-        inputSchema: { dataset: z.union([z.string().max(2 * 1024 * 1024), z.record(z.string(), z.unknown())]).describe('The dataset as a JSON object or JSON string') },
+          'Validates a recommendations graph dataset (schema_version 1: nodes, edges, shortlist) and stores it as a draft. The owner reviews and publishes it. Nodes may optionally carry uid, identifiers [{kind, value}], aliases, previous_ids and merges (dataset-only fields, never public). Workflow: call get_recommendation_graph_status (and export_recommendation_graph) first, then submit with base_revision = the graph_revision you built on, and supersedes_draft_id = your earlier open draft if this replaces it (that draft is retired, never deleted, and its decisions carry over unconfirmed). An identical resubmission returns the existing draft (deduplicated: true). `wave` is only a label: the server assigns the real wave at publish. Returns the draft id, label, deduplicated, base_status (current | stale_soft | stale_hard | unknown), stats, a diff against the live dataset, and apply_plan {summary, blocking}.',
+        inputSchema: {
+          dataset: z.union([z.string().max(2 * 1024 * 1024), z.record(z.string(), z.unknown())]).describe('The dataset as a JSON object or JSON string'),
+          label: z.string().max(120).optional().describe('Descriptive label for the owner (defaults to "wave N")'),
+          summary: z.string().max(2000).optional().describe('Short changelog for the owner'),
+          base_revision: z.number().int().min(0).optional().describe('graph_revision from get_recommendation_graph_status / export_recommendation_graph that this snapshot was built from'),
+          base_dataset_id: z.string().max(64).optional().describe('published_dataset_id you built on (informational)'),
+          supersedes_draft_id: z.string().max(64).optional().describe('An earlier open draft of yours that this one replaces'),
+          client_run_id: z.string().max(120).optional().describe('Your own run id, for correlating retries'),
+        },
       },
-      ({ dataset }) =>
-        run('submit_recommendation_dataset', { size: typeof dataset === 'string' ? dataset.length : undefined }, async () => {
+      ({ dataset, label, summary, base_revision, base_dataset_id, supersedes_draft_id, client_run_id }) =>
+        run('submit_recommendation_dataset', { size: typeof dataset === 'string' ? dataset.length : undefined, base_revision, supersedes_draft_id }, async () => {
           await need('recommendations.submit');
-          const draft = await d.recommendations.createDraft(dataset, principal.id);
+          const draft = await d.recommendations.createDraft(dataset, principal.id, { label, summary, base_revision, base_dataset_id, supersedes_draft_id, client_run_id });
           // Additive: only the plan's headline numbers reach the bot, never node ids or decision details.
           const plan = (draft as { apply_plan?: { summary?: unknown; blocking?: boolean } | null }).apply_plan;
           return { ...draft, apply_plan: plan ? { summary: plan.summary, blocking: plan.blocking } : undefined };
         }),
     );
+
+    if (d.graphAdmin) {
+      const graphAdmin = d.graphAdmin;
+      server.registerTool(
+        'get_recommendation_graph_status',
+        {
+          title: 'Live recommendations graph status',
+          description:
+            'Read-only. The live graph_revision (cite it as base_revision when you submit), the published dataset id/wave/label, node and edge counts, the graph source, and the open draft datasets (id, label, created_at, base_revision, content_hash, summary) so you can see your own drafts and twins. Call this at the start of every run.',
+          inputSchema: {},
+          annotations: { readOnlyHint: true },
+        },
+        () =>
+          run('get_recommendation_graph_status', {}, async () => {
+            await need('recommendations.submit');
+            return graphAdmin.getStatus();
+          }),
+      );
+
+      server.registerTool(
+        'export_recommendation_graph',
+        {
+          title: 'Export the live recommendations graph',
+          description:
+            'Read-only. The live graph as a v1 dataset (active nodes with uid and identifiers) plus graph_revision, published_dataset_id, published_wave, merged_nodes (a node merged into another: merged_into_id, retired slug aliases) and archived_nodes tombstones, so you can see why nodes vanished. Use uid for stable identity. This tool cannot publish anything.',
+          inputSchema: {},
+          annotations: { readOnlyHint: true },
+        },
+        () =>
+          run('export_recommendation_graph', {}, async () => {
+            await need('recommendations.submit');
+            return graphAdmin.exportGraph();
+          }),
+      );
+    }
 
     server.registerTool(
       'list_recommendation_suggestions',

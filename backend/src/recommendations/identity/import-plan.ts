@@ -27,11 +27,14 @@ export const ImportPlanSchema = z
     ack: z
       .object({
         merges: z.array(slugKey).max(500).default([]),
+        /** Explicit confirmation that the nodes absent from the snapshot are archived (required whenever any would be). */
         mass_archive: z.boolean().default(false),
         reclaim_merged_alias: z.array(slugKey).max(500).default([]),
+        /** Acknowledges that admin merges / identifier edits happened since the snapshot's base revision. */
+        stale_base: z.boolean().default(false),
       })
       .strict()
-      .default({ merges: [], mass_archive: false, reclaim_merged_alias: [] }),
+      .default({ merges: [], mass_archive: false, reclaim_merged_alias: [], stale_base: false }),
   })
   .strict();
 
@@ -47,7 +50,7 @@ export interface StoredImportPlan extends ImportPlanInput {
 export const emptyImportPlan = (): StoredImportPlan => ({
   version: 1,
   nodes: {},
-  ack: { merges: [], mass_archive: false, reclaim_merged_alias: [] },
+  ack: { merges: [], mass_archive: false, reclaim_merged_alias: [], stale_base: false },
   saved_at: null,
   saved_by: null,
 });

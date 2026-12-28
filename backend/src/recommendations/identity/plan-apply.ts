@@ -31,6 +31,7 @@ export interface DefaultedDecision {
   slug: string;
   applied: string;
   generated_slug?: string;
+  count?: number;
 }
 export interface PlanSummary {
   created: number;
@@ -139,7 +140,7 @@ export function planApply(input: PlanInput): ApplyPlan {
   const { dataset, state, mode } = input;
   const importPlan = input.importPlan ?? emptyImportPlan();
   const decisions = importPlan.nodes ?? {};
-  const ack = importPlan.ack ?? { merges: [], mass_archive: false, reclaim_merged_alias: [] };
+  const ack = importPlan.ack ?? { merges: [], mass_archive: false, reclaim_merged_alias: [], stale_base: false };
   const readers = input.readers ?? new Map<string, number>();
   const newId = input.newId ?? crypto.randomUUID;
   const wave = dataset.wave;
@@ -630,14 +631,31 @@ export function planApply(input: PlanInput): ApplyPlan {
   const archives = state.nodes.filter((n) => n.status === 'active' && !boundIds.has(n.id) && !loserIds.has(n.id)).map((n) => n.id);
   const activeCount = state.nodes.filter((n) => n.status === 'active').length;
   const threshold = Math.max(20, Math.floor(activeCount * 0.1));
-  if (archives.length > threshold) {
-    if (shadow) defaulted.push({ code: 'mass_archive', slug: '*', applied: 'applied' });
-    else if (!ack.mass_archive) blocking.push({ code: 'mass_archive', archive_count: archives.length, threshold, options: ['ack.mass_archive'] });
+  // Archiving is never silent: ANY archived node needs the operator's explicit acknowledgement.
+  // `large` marks the old mass-archive case (more than max(20, 10%) of the active graph) so the UI can warn harder.
+  // Strict mode blocks until acknowledged. Shadow mode (the automatic apply after a dataset-mode publish) must not
+  // fail the publish, so without the acknowledgement it leaves those nodes active and records the skip.
+  let archiveSkipped = false;
+  if (archives.length > 0) {
+    const large = archives.length > threshold;
+    if (!ack.mass_archive) {
+      if (shadow) {
+        archiveSkipped = true;
+        defaulted.push({ code: 'archive_not_acknowledged', slug: '*', applied: 'not_performed', count: archives.length });
+      } else {
+        const sample = archives.slice(0, 20).map((id) => nodeById.get(id)?.slug ?? id);
+        blocking.push({ code: 'mass_archive', archive_count: archives.length, threshold, large, sample, options: ['ack.mass_archive'] });
+      }
+    } else if (shadow && large) {
+      defaulted.push({ code: 'mass_archive', slug: '*', applied: 'applied' });
+    }
   }
+  const unarchived = archiveSkipped ? new Set(archives) : new Set<string>();
+  if (archiveSkipped) archives.length = 0;
   summary.archived = archives.length;
   // seeds are reset on every node that is not incoming (archived or not)
   for (const n of state.nodes) {
-    if (n.is_seed && !boundIds.has(n.id) && n.status !== 'merged' && !archives.includes(n.id)) updates.push({ id: n.id, patch: { is_seed: false } });
+    if (n.is_seed && !boundIds.has(n.id) && n.status !== 'merged' && !archives.includes(n.id) && !unarchived.has(n.id)) updates.push({ id: n.id, patch: { is_seed: false } });
   }
   summary.merged = performed.length;
 

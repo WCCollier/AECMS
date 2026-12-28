@@ -222,7 +222,7 @@ describe('publish in tables mode (one strict transaction)', () => {
     const err = await rejectsWith(h.service.publish(draft.id, 'u'));
     expect(err).toBeInstanceOf(HttpException);
     expect(err.getStatus()).toBe(409);
-    expect(err.getResponse()).toMatchObject({ code: 'plan_blocked', plan: { blocking: true, blocking_items: [expect.objectContaining({ code: 'uid_mismatch' })] } });
+    expect(err.getResponse()).toMatchObject({ code: 'plan_blocked', plan: { blocking: true, blocking_items: expect.arrayContaining([expect.objectContaining({ code: 'uid_mismatch' })]) } });
     expect(h.prisma.__snapshot()).toEqual(before);
   });
 

@@ -12,10 +12,21 @@ const fetcher = (url: string) => adminApi.get(url).then((r) => r.data);
 
 type Tab = 'datasets' | 'nodes' | 'callouts' | 'suggestions' | 'health';
 
+type BaseStatus = 'current' | 'stale_soft' | 'stale_hard' | 'unknown';
+
 interface DatasetRow {
   id: string;
   wave: number;
-  status: 'draft' | 'published' | 'archived';
+  /** Human label (defaults to "wave N" from the number the uploader sent). The real wave is assigned at publish. */
+  label?: string | null;
+  status: 'draft' | 'published' | 'archived' | 'superseded';
+  summary?: string | null;
+  supersedes_id?: string | null;
+  base_revision?: number | null;
+  /** The live graph revision when the list was fetched. */
+  graph_revision?: number | null;
+  base_status?: BaseStatus | null;
+  published_revision?: number | null;
   generated_at: string;
   published_at: string | null;
   created_at: string;
@@ -64,6 +75,26 @@ function ReachabilityWarning({ diff }: { diff: NonNullable<DatasetRow['diff_vs_p
   );
 }
 
+/** What a person calls this dataset: its label, never just a wave number (two datasets can both be "wave 9"). */
+export const datasetName = (d: Pick<DatasetRow, 'label' | 'wave'>) => d.label?.trim() || `wave ${d.wave}`;
+export const shortId = (id: string) => id.slice(0, 8);
+const describeDataset = (d: DatasetRow) => `"${datasetName(d)}" (${shortId(d.id)})`;
+
+function BaseChip({ d }: { d: DatasetRow }) {
+  const live = d.graph_revision;
+  if (d.base_revision === null || d.base_revision === undefined) {
+    return <p className="text-xs text-text-muted">base unknown (uploaded without a base revision){live != null ? ` · live r${live}` : ''}</p>;
+  }
+  const tone = d.base_status === 'stale_hard' ? 'text-red-600' : d.base_status === 'stale_soft' ? 'text-amber-700' : 'text-text-muted';
+  return (
+    <p className={`text-xs ${tone}`}>
+      base r{d.base_revision} → live r{live ?? '?'}
+      {d.base_status === 'stale_hard' && ' · another dataset was published since: cannot be published'}
+      {d.base_status === 'stale_soft' && ' · merges or identifier edits since: needs acknowledgement'}
+    </p>
+  );
+}
+
 const signed = (n: number) => (n > 0 ? `+${n}` : String(n));
 const btn = 'rounded-lg px-3 py-1.5 text-sm transition-colors disabled:opacity-50';
 const primary = `${btn} bg-accent text-white hover:bg-accent/90`;
@@ -75,6 +106,10 @@ function Datasets() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
   const [planFor, setPlanFor] = useState<string | null>(null);
+  const [showSuperseded, setShowSuperseded] = useState(false);
+  const openDrafts = (data ?? []).filter((d) => d.status === 'draft');
+  const supersededCount = (data ?? []).filter((d) => d.status === 'superseded').length;
+  const rows = (data ?? []).filter((d) => showSuperseded || d.status !== 'superseded');
 
   const run = async (fn: () => Promise<unknown>, ok: string) => {
     setBusy(true);
@@ -109,11 +144,11 @@ function Datasets() {
   };
 
   const publish = (d: DatasetRow) => {
-    if (!window.confirm(`Publish wave ${d.wave}? It replaces the live graph for all visitors.`)) return;
+    if (!window.confirm(`Publish ${describeDataset(d)}? It replaces the live graph for all visitors. The server assigns its wave number.`)) return;
     return run(() => adminApi.post(`/recommendations/admin/datasets/${d.id}/publish`), 'Published.');
   };
   const remove = (d: DatasetRow) => {
-    if (!window.confirm(`Delete this draft of wave ${d.wave}?`)) return;
+    if (!window.confirm(`Delete the draft ${describeDataset(d)}?`)) return;
     return run(() => adminApi.delete(`/recommendations/admin/datasets/${d.id}`), 'Draft deleted.');
   };
 
@@ -124,15 +159,33 @@ function Datasets() {
           {message.text}
         </p>
       )}
+      {openDrafts.length > 1 && (
+        <div role="alert" className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-700">
+          <p className="font-semibold">{openDrafts.length} open drafts: possible twins</p>
+          <p className="text-xs">Publish at most one. Older drafts built before another publish are blocked by the server; compare the labels, base revisions and sizes below, and delete the stale ones.</p>
+        </div>
+      )}
+      {supersededCount > 0 && (
+        <button type="button" className="text-xs underline" onClick={() => setShowSuperseded((v) => !v)}>
+          {showSuperseded ? 'Hide' : 'Show'} {supersededCount} superseded draft{supersededCount === 1 ? '' : 's'}
+        </button>
+      )}
       <div className="overflow-x-auto rounded-lg border border-border">
         <table className="w-full text-sm">
           <thead className="bg-surface text-left">
-            <tr><th className="p-2">Wave</th><th className="p-2">Status</th><th className="p-2">Size</th><th className="p-2">Change vs live</th><th className="p-2">Created</th><th className="p-2" /></tr>
+            <tr><th className="p-2">Dataset</th><th className="p-2">Wave</th><th className="p-2">Status</th><th className="p-2">Size</th><th className="p-2">Change vs live</th><th className="p-2">Created</th><th className="p-2" /></tr>
           </thead>
           <tbody>
-            {(data ?? []).map((d) => (
-              <tr key={d.id} className="border-t border-border">
-                <td className="p-2">{d.wave}</td>
+            {rows.map((d) => (
+              <tr key={d.id} className={`border-t border-border ${d.status === 'superseded' ? 'opacity-60' : ''}`}>
+                <td className="p-2 text-left">
+                  <p className="font-medium">{datasetName(d)} <span className="font-mono text-xs text-text-muted" title={d.id}>{shortId(d.id)}</span></p>
+                  {d.status === 'draft' && <BaseChip d={d} />}
+                  {d.status === 'published' && d.published_revision != null && <p className="text-xs text-text-muted">published at r{d.published_revision}</p>}
+                  {d.status === 'superseded' && <p className="text-xs text-text-muted">replaced by a newer draft; kept for its rehearsal record</p>}
+                  {d.summary && <p className="text-xs text-text-muted">{d.summary}</p>}
+                </td>
+                <td className="p-2" title={d.status === 'draft' ? 'A label until publish: the server assigns the real wave' : undefined}>{d.wave}</td>
                 <td className="p-2 capitalize">{d.status}</td>
                 <td className="p-2">{d.stats ? `${d.stats.nodes} nodes · ${d.stats.edges} edges` : '—'}</td>
                 <td className="p-2">
@@ -155,14 +208,14 @@ function Datasets() {
                 <td className="p-2 text-right space-x-2 whitespace-nowrap">
                   {d.status === 'draft' && (
                     <>
-                      <button type="button" className={primary} disabled={busy} onClick={() => publish(d)}>Publish</button>
+                      <button type="button" className={primary} disabled={busy || d.base_status === 'stale_hard'} title={d.base_status === 'stale_hard' ? 'Another dataset was published after this draft was built. Submit a fresh snapshot.' : undefined} onClick={() => publish(d)}>Publish</button>
                       <button type="button" className={secondary} disabled={busy} onClick={() => remove(d)}>Delete</button>
                     </>
                   )}
                 </td>
               </tr>
             ))}
-            {data && data.length === 0 && <tr><td colSpan={6} className="p-4 text-center text-text-muted">No datasets yet.</td></tr>}
+            {data && data.length === 0 && <tr><td colSpan={7} className="p-4 text-center text-text-muted">No datasets yet.</td></tr>}
           </tbody>
         </table>
       </div>

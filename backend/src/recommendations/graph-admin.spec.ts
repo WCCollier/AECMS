@@ -196,7 +196,7 @@ describe('rehearsal', () => {
     const before = liveTables(h);
     const err = await rejectsWith(h.admin.rehearse(draft.id, 'u'));
     expect(err.getStatus()).toBe(409);
-    expect(err.getResponse()).toMatchObject({ code: 'plan_blocked', plan: { blocking_items: [expect.objectContaining({ code: 'uid_mismatch' })] } });
+    expect(err.getResponse()).toMatchObject({ code: 'plan_blocked', plan: { blocking_items: expect.arrayContaining([expect.objectContaining({ code: 'uid_mismatch' })]) } });
     expect(liveTables(h)).toEqual(before);
   });
 

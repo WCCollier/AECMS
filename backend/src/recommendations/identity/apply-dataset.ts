@@ -20,6 +20,8 @@ export interface ApplyOptions {
   mode: ApplyMode;
   importPlan: StoredImportPlan | null;
   hooks?: RecommendationNodeHook[];
+  /** The wave to stamp (first_wave, archived_in_wave, slug suffixes ...). Defaults to the dataset's own `wave`. */
+  wave?: number;
 }
 
 export interface ApplyResult {
@@ -41,8 +43,9 @@ const chunks = <T>(list: T[], n = CHUNK): T[][] => {
  * advisory lock, writes only what changed, and never deletes graph rows (archive, retire, alias instead).
  * `strict` throws PlanBlockedError with nothing written; `shadow` takes recorded defaults.
  */
-export async function applyDataset(tx: Tx, dataset: Dataset, opts: ApplyOptions): Promise<ApplyResult> {
+export async function applyDataset(tx: Tx, input: Dataset, opts: ApplyOptions): Promise<ApplyResult> {
   const started = Date.now();
+  const dataset: Dataset = opts.wave !== undefined && opts.wave !== input.wave ? { ...input, wave: opts.wave } : input;
   const hooks = opts.hooks ?? [];
   await lockGraph(tx);
   const state = await loadState(tx);
