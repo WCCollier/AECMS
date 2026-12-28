@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import useSWR from 'swr';
 import adminApi from '@/lib/adminApi';
 import { getErrorMessage } from '@/lib/api';
@@ -24,17 +24,29 @@ interface BlockingItem { code: string; slug?: string; readers?: number; options?
 interface ApplyPlan { blocking: boolean; blocking_items: BlockingItem[]; warnings: { code: string; slug?: string; message: string }[]; summary: PlanSummary }
 interface StoredPlan {
   version: 1;
-  nodes: Record<string, { action?: string; uid?: string; merge_into?: string; slug_collision?: string; rename_to?: string }>;
+  nodes: Record<string, { action?: string; uid?: string; merge_into?: string; slug_collision?: string; rename_to?: string; skip_identifiers?: string[] }>;
   ack: { merges: string[]; mass_archive: boolean; reclaim_merged_alias: string[] };
+  /** Server-set audit fields; null/absent until the operator has saved decisions. */
+  saved_at?: string | null;
+  saved_by?: string | null;
 }
+/** GET /plan and POST /resolve: resolve omits dataset_id. */
+interface PlanResponse { dataset_id?: string; import_plan: StoredPlan; apply_plan: ApplyPlan }
+
+const emptyPlan = (): StoredPlan => ({ version: 1, nodes: {}, ack: { merges: [], mass_archive: false, reclaim_merged_alias: [] } });
+const hydratePlan = (p: StoredPlan | null | undefined): StoredPlan => ({
+  version: 1,
+  nodes: p?.nodes ?? {},
+  ack: { merges: p?.ack?.merges ?? [], mass_archive: p?.ack?.mass_archive ?? false, reclaim_merged_alias: p?.ack?.reclaim_merged_alias ?? [] },
+});
 
 const SUMMARY_LABELS: [keyof PlanSummary, string][] = [
   ['created', 'new nodes'], ['updated', 'updated'], ['renamed', 'renamed'], ['reactivated', 'reactivated'], ['archived', 'archived'],
   ['merged', 'merged'], ['edges_added', 'edges added'], ['edges_retired', 'edges retired'],
 ];
 
-export function SummaryLine({ s }: { s: PlanSummary }) {
-  const parts = SUMMARY_LABELS.filter(([k]) => s[k] > 0).map(([k, l]) => `${s[k]} ${l}`);
+export function SummaryLine({ s }: { s: Partial<PlanSummary> | null | undefined }) {
+  const parts = SUMMARY_LABELS.filter(([k]) => (s?.[k] ?? 0) > 0).map(([k, l]) => `${s?.[k]} ${l}`);
   return <span>{parts.length ? parts.join(' · ') : 'no changes'}</span>;
 }
 
@@ -49,12 +61,22 @@ const BLOCK_HELP: Record<string, string> = {
 
 /** Decisions for one draft: shows the dry-run plan, saves operator decisions, rehearses. Nothing here publishes. */
 export function PlanPanel({ datasetId, onChanged }: { datasetId: string; onChanged: () => void }) {
-  const { data, mutate } = useSWR<ApplyPlan>(`/recommendations/admin/datasets/${datasetId}/plan`, fetcher);
-  const [plan, setPlan] = useState<StoredPlan>({ version: 1, nodes: {}, ack: { merges: [], mass_archive: false, reclaim_merged_alias: [] } });
+  const { data, mutate } = useSWR<PlanResponse>(`/recommendations/admin/datasets/${datasetId}/plan`, fetcher);
+  const [plan, setPlan] = useState<StoredPlan>(emptyPlan);
   const [confirmed, setConfirmed] = useState(false);
+  const hydrated = useRef(false);
+  // Seed local decisions from what the server already has, once. Later revalidations must not clobber in-progress edits.
+  useEffect(() => {
+    if (!data || hydrated.current) return;
+    hydrated.current = true;
+    if (data.import_plan?.saved_at) {
+      setPlan(hydratePlan(data.import_plan));
+      setConfirmed(true);
+    }
+  }, [data]);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<Msg>(null);
-  const [rehearsal, setRehearsal] = useState<{ counts: PlanSummary; roundtrip_equal: boolean } | null>(null);
+  const [rehearsal, setRehearsal] = useState<{ counts: Partial<PlanSummary>; roundtrip_equal: boolean } | null>(null);
 
   const setNode = (slug: string, patch: Record<string, unknown>) =>
     setPlan((p) => ({ ...p, nodes: { ...p.nodes, [slug]: { ...p.nodes[slug], ...patch } } }));
@@ -63,8 +85,9 @@ export function PlanPanel({ datasetId, onChanged }: { datasetId: string; onChang
     setBusy(true);
     setMsg(null);
     try {
-      const res = await adminApi.post(`/recommendations/admin/datasets/${datasetId}/resolve`, { import_plan: plan });
-      await mutate(res.data.apply_plan, { revalidate: false });
+      const { saved_at: _a, saved_by: _b, ...body } = plan;
+      const res = await adminApi.post<PlanResponse>(`/recommendations/admin/datasets/${datasetId}/resolve`, { import_plan: body });
+      await mutate({ dataset_id: datasetId, import_plan: res.data.import_plan, apply_plan: res.data.apply_plan }, { revalidate: false });
       setConfirmed(true);
       setMsg({ kind: 'ok', text: res.data.apply_plan.blocking ? 'Decisions saved. Some items still need a decision.' : 'Plan confirmed.' });
       onChanged();
@@ -80,7 +103,7 @@ export function PlanPanel({ datasetId, onChanged }: { datasetId: string; onChang
     setMsg(null);
     try {
       const res = await adminApi.post(`/recommendations/admin/datasets/${datasetId}/rehearse`);
-      setRehearsal(res.data.rehearsal);
+      setRehearsal(res.data.rehearsal ?? null);
       setMsg({ kind: 'ok', text: 'Rehearsal finished. Nothing was published or changed.' });
       onChanged();
     } catch (e) {
@@ -91,14 +114,16 @@ export function PlanPanel({ datasetId, onChanged }: { datasetId: string; onChang
   };
 
   if (!data) return <p className="text-xs text-text-muted">Loading plan…</p>;
+  if (!data.apply_plan) return <p role="alert" className="text-xs text-red-500">The plan response was not in the expected shape.</p>;
+  const { summary, warnings = [], blocking_items: blockingItems = [] } = data.apply_plan;
 
   return (
     <div className="mt-2 space-y-3 rounded-lg border border-border bg-surface p-3 text-left text-xs" aria-label="Apply plan">
-      <p className="font-semibold">Apply plan: <SummaryLine s={data.summary} /></p>
-      {data.warnings.map((w, i) => (
+      <p className="font-semibold">Apply plan: <SummaryLine s={summary} /></p>
+      {warnings.map((w, i) => (
         <p key={i} className="text-amber-700">{w.message}</p>
       ))}
-      {data.blocking_items.map((b, i) => (
+      {blockingItems.map((b, i) => (
         <div key={`${b.code}-${b.slug ?? i}`} className="rounded border border-red-500/40 bg-red-500/10 p-2 space-y-1">
           <p className="font-semibold">{b.code.replace(/_/g, ' ')}{b.slug ? <span className="font-mono"> · {b.slug}</span> : null}</p>
           <p>{BLOCK_HELP[b.code] ?? 'Needs a decision.'}{typeof b.readers === 'number' ? ` ${b.readers} reader(s) affected.` : ''}</p>
@@ -106,7 +131,7 @@ export function PlanPanel({ datasetId, onChanged }: { datasetId: string; onChang
             <select
               aria-label={`Decision for ${b.slug}`}
               value={plan.nodes[b.slug]?.slug_collision ?? ''}
-              onChange={(e) => setNode(b.slug!, { action: e.target.value === 'reactivate' ? 'bind' : 'new', slug_collision: e.target.value || undefined })}
+              onChange={(e) => setNode(b.slug!, { slug_collision: e.target.value || undefined })}
               className="rounded border border-border bg-background p-1"
             >
               <option value="">Choose…</option>
@@ -131,7 +156,7 @@ export function PlanPanel({ datasetId, onChanged }: { datasetId: string; onChang
         </div>
       ))}
       <div className="flex flex-wrap items-center gap-2">
-        <button type="button" className={secondary} disabled={busy} onClick={save}>{data.blocking_items.length ? 'Save decisions' : 'Confirm plan'}</button>
+        <button type="button" className={secondary} disabled={busy} onClick={save}>{blockingItems.length ? 'Save decisions' : 'Confirm plan'}</button>
         <button type="button" className={secondary} disabled={busy || !confirmed} onClick={rehearse}>Rehearse</button>
         <span className="text-text-muted">Rehearse runs the real apply and rolls it back. Nothing is published or changed.</span>
       </div>
@@ -153,7 +178,9 @@ export function TableApplyBanner({ status, defaulted, datasetId, onRetried }: { 
   const retry = async () => {
     setBusy(true);
     try {
-      await adminApi.post(`/recommendations/admin/datasets/${datasetId}/reapply`);
+      const res = await adminApi.post(`/recommendations/admin/datasets/${datasetId}/reapply`);
+      if (res.data?.table_apply === 'failed') setMsg({ kind: 'error', text: `Retry failed: ${res.data.import_report?.error ?? 'unknown error'}` });
+      else if (res.data?.table_apply === 'applied_with_defaults') setMsg({ kind: 'ok', text: 'Re-applied, but some decisions were defaulted.' });
       onRetried();
     } catch (e) {
       setMsg({ kind: 'error', text: getErrorMessage(e) });
@@ -293,7 +320,9 @@ export function GraphHealth() {
   const backfill = () =>
     act(async () => {
       const r = (await adminApi.post('/recommendations/admin/graph/backfill?apply=true')).data;
-      setMsg({ kind: 'ok', text: `Backfill finished (${r.table_apply ?? 'ok'}).` });
+      const rep = r.import_report as { counts?: Partial<PlanSummary>; defaulted_decisions?: unknown[] } | undefined;
+      const defaulted = rep?.defaulted_decisions?.length ?? 0;
+      setMsg({ kind: 'ok', text: `Backfill finished: ${rep?.counts ? SUMMARY_LABELS.filter(([k]) => (rep.counts?.[k] ?? 0) > 0).map(([k, l]) => `${rep.counts![k]} ${l}`).join(' · ') || 'no changes' : 'done'}${defaulted ? ` · ${defaulted} defaulted decision(s)` : ''}.` });
     });
   const setSource = (graph_source: 'dataset' | 'tables') =>
     act(async () => {
