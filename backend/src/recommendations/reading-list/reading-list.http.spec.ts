@@ -24,6 +24,9 @@ describe('reading-list HTTP surface', () => {
     importItems: jest.fn().mockResolvedValue({ results: [], totals: {} }),
     setProfile: jest.fn().mockResolvedValue({ profile: {}, deleted_unmatched: 0 }),
     purge: jest.fn().mockResolvedValue({ deleted_items: 0 }),
+    setSelfNode: jest.fn().mockResolvedValue({ self_node: null, unmarked_self_books: [] }),
+    markSelfBooksRead: jest.fn().mockResolvedValue({ created: 0 }),
+    dismissSelfBooks: jest.fn().mockResolvedValue({ self_node: null, unmarked_self_books: [] }),
   };
   const recs: any = {
     getReadingListMode: jest.fn(async () => mode),
@@ -86,6 +89,9 @@ describe('reading-list HTTP surface', () => {
       ['put', '/recommendations/me/reading-list/profile'],
       ['delete', '/recommendations/me/reading-list?confirm=true'],
       ['get', '/recommendations/match-index'],
+      ['put', '/recommendations/me/reading-list/self-node'],
+      ['post', '/recommendations/me/reading-list/self-node/mark-read'],
+      ['post', '/recommendations/me/reading-list/self-node/dismiss'],
     ];
     it.each(routes)('off: %s %s is a 404 reading_list_disabled', async (m, url) => {
       mode = 'off';
@@ -114,6 +120,36 @@ describe('reading-list HTTP surface', () => {
       const res = await http().get('/recommendations/me/reading-list/summary').set(as('u1'));
       expect(res.status).toBe(404);
       expect(res.body.code).toBe('reading_list_disabled');
+    });
+  });
+
+  describe('self node ("This is me") routes', () => {
+    const URL = '/recommendations/me/reading-list/self-node';
+    const NODE = '00000000-0000-4000-8000-000000000009';
+    it('link, switch and unlink go to the service scoped to the session user, private and uncached', async () => {
+      const res = await http().put(URL).set(as('alice')).send({ node_id: NODE, user_id: 'victim' });
+      expect(res.status).toBe(200);
+      expect(res.headers['cache-control']).toBe('private, no-store');
+      expect(list.setSelfNode).toHaveBeenCalledWith('alice', NODE);
+      await http().put(URL).set(as('alice')).send({ node_id: null });
+      expect(list.setSelfNode).toHaveBeenLastCalledWith('alice', null);
+    });
+    it('rejects a missing, empty or non-uuid node_id (400) without calling the service', async () => {
+      for (const body of [{}, { node_id: '' }, { node_id: 'not-a-uuid' }, { node_id: 5 }]) expect((await http().put(URL).set(as('alice')).send(body)).status).toBe(400);
+      expect(list.setSelfNode).not.toHaveBeenCalled();
+    });
+    it('mark-read and dismiss take an optional list of uuids, scoped to the session user', async () => {
+      const m = await http().post(`${URL}/mark-read`).set(as('alice')).send({ node_ids: [NODE] });
+      expect(m.status).toBe(200);
+      expect(m.headers['cache-control']).toBe('private, no-store');
+      expect(list.markSelfBooksRead).toHaveBeenCalledWith('alice', [NODE]);
+      await http().post(`${URL}/dismiss`).set(as('alice')).send({});
+      expect(list.dismissSelfBooks).toHaveBeenCalledWith('alice', undefined);
+      expect((await http().post(`${URL}/mark-read`).set(as('alice')).send({ node_ids: ['nope'] })).status).toBe(400);
+      expect(list.markSelfBooksRead).toHaveBeenCalledTimes(1);
+    });
+    it('signed out is never served', async () => {
+      expect([401, 403]).toContain((await http().put(URL).send({ node_id: null })).status);
     });
   });
 

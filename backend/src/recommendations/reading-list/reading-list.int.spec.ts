@@ -44,7 +44,7 @@ suite('reading list on a real Postgres', () => {
   const recs: any = { getBackingPage: jest.fn().mockResolvedValue({ path: '/recommendations' }) };
 
   const wipe = async () => {
-    for (const t of ['user_reading_items', 'user_reading_profiles', 'recommendation_identifiers', 'recommendation_node_slug_aliases']) await pool.query(`DELETE FROM "${t}"`);
+    for (const t of ['recommendation_edges', 'user_reading_items', 'user_reading_profiles', 'recommendation_identifiers', 'recommendation_node_slug_aliases']) await pool.query(`DELETE FROM "${t}"`);
     await pool.query("UPDATE recommendation_nodes SET merged_into_id = NULL, status = 'active'");
     await pool.query('DELETE FROM recommendation_nodes');
     await pool.query("DELETE FROM users WHERE email LIKE '%@rl-test.local'");
@@ -58,6 +58,12 @@ suite('reading list on a real Postgres', () => {
       [id, `slug-${id.slice(-4)}`, kind, name, kind === 'book' ? author : null, matchKey(kind, name, author), over.status ?? 'active', over.archived_in_wave ?? null, over.merged_into ?? null],
     );
   };
+  const addEdge = (from: string, to: string, over: { relation?: string; edge_type?: string; status?: string } = {}) =>
+    pool.query(
+      `INSERT INTO recommendation_edges (id, evidence_key, public_id, source_node_id, target_node_id, relation, edge_type, source_url, source_url_key, date_found, first_wave, last_wave, updated_at, status)
+       VALUES (gen_random_uuid()::text, md5(random()::text) || md5(random()::text), 'e', $1, $2, $3, $4, 'https://x.test/a', 'x.test/a', '2026-01-01', 1, 1, now(), $5)`,
+      [from, to, over.relation ?? 'reviewed-positively', over.edge_type ?? 'full-review', over.status ?? 'active'],
+    );
   const addIdent = (nodeId: string, kind: string, value: string) =>
     pool.query('INSERT INTO recommendation_identifiers (id, node_id, kind, value_norm, source) VALUES (gen_random_uuid()::text, $1, $2, $3, $4)', [nodeId, kind, value, 'dataset']);
   const rows = async (userId: string) => (await pool.query('SELECT * FROM user_reading_items WHERE user_id = $1 ORDER BY source_key', [userId])).rows;
@@ -422,6 +428,201 @@ suite('reading list on a real Postgres', () => {
       expect((await pool.query('SELECT 1 FROM user_reading_profiles WHERE user_id = $1', [A])).rowCount).toBe(0);
       expect((await pool.query('SELECT deleted_at FROM users WHERE id = $1', [A])).rows[0].deleted_at).toBeTruthy();
       expect(await rows(B)).toHaveLength(1);
+    });
+  });
+
+  describe('"This is me" self node', () => {
+    const PERSON2 = UUID(10);
+    const AUTHOR = UUID(11);
+    const BOOK5 = UUID(5);
+    const migration = fs.readFileSync(path.join(__dirname, '../../../prisma/migrations/20261228160000_user_reading_profile_self_node/migration.sql'), 'utf8');
+    const fail = async (p: Promise<unknown>) => {
+      try {
+        await p;
+      } catch (e: any) {
+        return { status: e.getStatus(), code: e.getResponse().code };
+      }
+      throw new Error('expected a rejection');
+    };
+    const unmarked = async (u: string) => ((await svc.getList(u, false)) as any).unmarked_self_books.map((b: any) => b.id).sort();
+    const profileRow = async (u: string) => (await pool.query('SELECT * FROM user_reading_profiles WHERE user_id = $1', [u])).rows[0];
+
+    beforeEach(async () => {
+      await addNode(PERSON2, 'Other Reviewer', { kind: 'reviewer' });
+      await addNode(AUTHOR, 'An Author', { kind: 'author' });
+      await addNode(BOOK4, 'Archived Book', { status: 'archived', archived_in_wave: 2 });
+      await addEdge(PERSON, BOOK1);
+      await addEdge(PERSON, BOOK2, { relation: 'recommends', edge_type: 'explicit-recommendation' });
+      await addEdge(PERSON, BOOK3, { relation: 'co-publishes', edge_type: 'authorship' }); // written, not read: never offered
+      await addEdge(PERSON, BOOK4); // archived book: never offered
+    });
+
+    it('the migration SQL re-runs as a no-op', async () => {
+      const cols = async () => (await pool.query("SELECT count(*)::int AS n FROM information_schema.columns WHERE table_name = 'user_reading_profiles'")).rows[0].n;
+      const cons = async () => (await pool.query("SELECT count(*)::int AS n FROM pg_constraint WHERE conrelid = 'user_reading_profiles'::regclass")).rows[0].n;
+      const idx = async () => (await pool.query("SELECT count(*)::int AS n FROM pg_indexes WHERE tablename = 'user_reading_profiles'")).rows[0].n;
+      const before = [await cols(), await cons(), await idx()];
+      await pool.query(migration);
+      await pool.query(migration);
+      expect([await cols(), await cons(), await idx()]).toEqual(before);
+    });
+
+    it('links a reviewer or an author; refuses a book (400), a missing node (404) and an archived node (409)', async () => {
+      expect(((await svc.setSelfNode(A, PERSON)) as any).self_node).toMatchObject({ id: PERSON, kind: 'reviewer', status: 'active', name: 'A Reviewer' });
+      expect(((await svc.setSelfNode(A, AUTHOR)) as any).self_node).toMatchObject({ id: AUTHOR, kind: 'author' });
+      expect(await fail(svc.setSelfNode(A, BOOK1))).toEqual({ status: 400, code: 'not_a_person' });
+      expect(await fail(svc.setSelfNode(A, UUID(999)))).toEqual({ status: 404, code: 'node_not_found' });
+      await pool.query("UPDATE recommendation_nodes SET status = 'archived', archived_in_wave = 2 WHERE id = $1", [PERSON2]);
+      expect(await fail(svc.setSelfNode(A, PERSON2))).toEqual({ status: 409, code: 'node_changed' });
+      expect((await profileRow(A)).self_node_id).toBe(AUTHOR); // the failed attempts changed nothing
+    });
+
+    it('a merged node id resolves to its survivor (the same convention as putItem)', async () => {
+      await pool.query("UPDATE recommendation_nodes SET status = 'merged', merged_into_id = $2 WHERE id = $1", [PERSON2, PERSON]);
+      expect(((await svc.setSelfNode(A, PERSON2)) as any).self_node.id).toBe(PERSON);
+    });
+
+    it('two users link the same node independently', async () => {
+      await svc.setSelfNode(A, PERSON);
+      await svc.setSelfNode(B, PERSON);
+      await svc.markSelfBooksRead(A);
+      expect(await unmarked(A)).toEqual([]);
+      expect(await unmarked(B)).toEqual([BOOK1, BOOK2].sort());
+      await svc.setSelfNode(A, null);
+      expect(((await svc.getList(B, false)) as any).self_node.id).toBe(PERSON);
+      expect((await svc.getList(A, false) as any).self_node).toBeNull();
+    });
+
+    it('offers only active endorsement edges to active books, minus the ones already listed; authorship is never offered', async () => {
+      await addNode(BOOK5, 'Retired Edge Book');
+      await addEdge(PERSON, BOOK5, { status: 'retired' });
+      await svc.setSelfNode(A, PERSON);
+      expect(await unmarked(A)).toEqual([BOOK1, BOOK2].sort());
+      await imp(A, [matched(BOOK1, { rating: 2 })]);
+      expect(await unmarked(A)).toEqual([BOOK2]);
+    });
+
+    it('mark-read seeds as read without touching existing rows or ratings; "Not read" on a seeded book works normally', async () => {
+      await imp(A, [matched(BOOK1, { rating: 5, read_at: '2022-02-02' })]);
+      await svc.setSelfNode(A, PERSON);
+      const r: any = await svc.markSelfBooksRead(A);
+      expect(r).toMatchObject({ created: 1, already_present: 1, rejected: 0, unmarked_self_books: [] });
+      const [b1, b2] = await rows(A);
+      expect(b1).toMatchObject({ node_id: BOOK1, rating: 5, rating_source: 'import', source: 'goodreads' });
+      expect(b2).toMatchObject({ node_id: BOOK2, rating: null, rating_source: null, source: 'manual', match_method: 'manual', match_state: 'matched', status: 'read' });
+      // normal behaviour afterwards: rate it, then take it away; it is offered again (not dismissed)
+      await svc.putItem(A, BOOK2, { rating: 3 });
+      await svc.deleteItem(A, b2.id);
+      expect(await unmarked(A)).toEqual([BOOK2]);
+    });
+
+    it('explicit ids: only books actually linked from the node are seeded (a written book, an unrelated book or a stranger id is rejected)', async () => {
+      await svc.setSelfNode(A, PERSON);
+      const r: any = await svc.markSelfBooksRead(A, [BOOK2, BOOK3, BOOK4, UUID(998), BOOK2]);
+      expect(r).toMatchObject({ created: 1, rejected: 3 });
+      expect((await rows(A)).map((x) => x.node_id)).toEqual([BOOK2]);
+    });
+
+    it('is safe under concurrency: parallel mark-read calls create each row once and never error', async () => {
+      await svc.setSelfNode(A, PERSON);
+      const out: any[] = await Promise.all([svc.markSelfBooksRead(A), svc.markSelfBooksRead(A), svc.markSelfBooksRead(A)]);
+      expect(out.reduce((n, x) => n + x.created, 0)).toBe(2);
+      expect(await rows(A)).toHaveLength(2);
+    });
+
+    it('mark-read and dismiss need a link (409)', async () => {
+      expect(await fail(svc.markSelfBooksRead(A))).toEqual({ status: 409, code: 'no_self_node' });
+      expect(await fail(svc.dismissSelfBooks(A))).toEqual({ status: 409, code: 'no_self_node' });
+    });
+
+    it('unlinking clears the link but keeps every reading-list row, and linking leaves the other profile fields alone', async () => {
+      await svc.setProfile(A, true);
+      await imp(A, [matched(BOOK1, { rating: 4 })]);
+      const before = await profileRow(A);
+      await svc.setSelfNode(A, PERSON);
+      await svc.markSelfBooksRead(A);
+      const linked = await profileRow(A);
+      expect(linked).toMatchObject({ self_node_id: PERSON, keep_unmatched: true });
+      expect(linked.consented_at).toEqual(before.consented_at);
+      expect(linked.last_import_at).toEqual(before.last_import_at);
+      await svc.setSelfNode(A, null);
+      expect(await profileRow(A)).toMatchObject({ self_node_id: null, keep_unmatched: true });
+      expect(await rows(A)).toHaveLength(2);
+      // unlinking a user who never had a profile is harmless
+      await svc.setSelfNode(B, null);
+      expect(await profileRow(B)).toBeUndefined();
+    });
+
+    it('switching A to B updates the offered books at once and starts the dismissal clean', async () => {
+      await addEdge(PERSON2, BOOK3); // a different node, a different set
+      await svc.setSelfNode(A, PERSON);
+      await svc.dismissSelfBooks(A);
+      expect(await unmarked(A)).toEqual([]);
+      const s: any = await svc.setSelfNode(A, PERSON2);
+      expect(s.self_node.id).toBe(PERSON2);
+      expect(s.unmarked_self_books.map((b: any) => b.id)).toEqual([BOOK3]);
+      expect((await profileRow(A)).self_node_dismissed_ids).toEqual([]);
+    });
+
+    it('"Not now" persists across reloads, and books added by a later wave still surface; re-linking the same node keeps it', async () => {
+      await svc.setSelfNode(A, PERSON);
+      await svc.dismissSelfBooks(A);
+      expect(await unmarked(A)).toEqual([]);
+      expect(await unmarked(A)).toEqual([]); // "reload"
+      await addNode(BOOK5, 'Wave Three Book');
+      await addEdge(PERSON, BOOK5);
+      expect(await unmarked(A)).toEqual([BOOK5]);
+      await svc.setSelfNode(A, PERSON); // same node again
+      expect(await unmarked(A)).toEqual([BOOK5]);
+      // a no-ids mark-read honours the dismissal; explicit ids can still pick a dismissed book
+      expect(((await svc.markSelfBooksRead(A)) as any).created).toBe(1);
+      expect(((await svc.markSelfBooksRead(A, [BOOK1])) as any).created).toBe(1);
+    });
+
+    it('merging the linked node re-points links to the survivor, with dismissals following a merged book', async () => {
+      await svc.setSelfNode(A, PERSON2);
+      await svc.setSelfNode(B, PERSON);
+      await addEdge(PERSON, BOOK1);
+      await svc.dismissSelfBooks(B);
+      await pool.query('UPDATE user_reading_profiles SET self_node_dismissed_ids = $2 WHERE user_id = $1', [B, [BOOK1, BOOK2]]);
+      await prisma.$transaction((tx) => mergeNodes(tx as any, PERSON, PERSON2, [hook]), { timeout: 30_000 });
+      expect((await profileRow(A)).self_node_id).toBe(PERSON);
+      expect((await profileRow(B)).self_node_id).toBe(PERSON);
+      const l: any = await svc.getList(A, false);
+      expect(l.self_node.id).toBe(PERSON);
+      // a merged BOOK: B's dismissed id follows the survivor
+      await addNode(BOOK5, 'Duplicate of Book 1');
+      await pool.query('UPDATE user_reading_profiles SET self_node_dismissed_ids = $2 WHERE user_id = $1', [B, [BOOK5]]);
+      await prisma.$transaction((tx) => mergeNodes(tx as any, BOOK1, BOOK5, [hook]), { timeout: 30_000 });
+      expect((await profileRow(B)).self_node_dismissed_ids).toEqual([BOOK1]);
+    });
+
+    it('a linked node that is archived later is "linked but inactive": shown, nothing offered, mark-read refused, Unlink works', async () => {
+      await svc.setSelfNode(A, PERSON);
+      await pool.query("UPDATE recommendation_nodes SET status = 'archived', archived_in_wave = 3 WHERE id = $1", [PERSON]);
+      const l: any = await svc.getList(A, false);
+      expect(l.self_node).toMatchObject({ id: PERSON, status: 'archived' });
+      expect(l.unmarked_self_books).toEqual([]);
+      expect(await fail(svc.markSelfBooksRead(A))).toEqual({ status: 409, code: 'node_changed' });
+      expect(((await svc.dismissSelfBooks(A)) as any).unmarked_self_books).toEqual([]);
+      expect(((await svc.setSelfNode(A, null)) as any).self_node).toBeNull();
+    });
+
+    it('deleting the node row nulls the link (ON DELETE SET NULL); an author node can be linked and seeds only its endorsements', async () => {
+      await addNode(UUID(12), 'Lonely Reviewer', { kind: 'reviewer' });
+      await svc.setSelfNode(B, UUID(12));
+      await pool.query('DELETE FROM recommendation_nodes WHERE id = $1', [UUID(12)]);
+      expect((await profileRow(B)).self_node_id).toBeNull();
+      await addEdge(AUTHOR, BOOK1, { relation: 'recommends', edge_type: 'explicit-recommendation' });
+      await addEdge(AUTHOR, BOOK2, { relation: 'co-publishes', edge_type: 'authorship' });
+      await svc.setSelfNode(B, AUTHOR);
+      expect(await unmarked(B)).toEqual([BOOK1]);
+    });
+
+    it('purging the reading list also removes the link (it is part of the profile)', async () => {
+      await svc.setSelfNode(A, PERSON);
+      await svc.purge(A, true);
+      expect((await svc.getList(A, false) as any).self_node).toBeNull();
     });
   });
 

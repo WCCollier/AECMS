@@ -6,6 +6,7 @@ import { SourceLinks } from './SourceLinks';
 import { useReadingList } from './ReadingListContext';
 import { ReadControl } from './ReadControl';
 import { ForYouPanel } from './ForYouPanel';
+import { SelfBooksPrompt, SelfNodeControl } from './SelfNode';
 
 interface Props {
   nodes: RecNode[];
@@ -257,6 +258,8 @@ export function Catalogue({ nodes, edges, shortlist = [], activeId = null, onHov
         </div>
       </div>
 
+      {rl && <SelfBooksPrompt />}
+
       {rl && tab === 'foryou' && <ForYouPanel nodeById={byId} onPin={(id) => onSelectNode?.(id)} />}
 
       {tab === 'shortlist' && (
@@ -342,6 +345,7 @@ export function Catalogue({ nodes, edges, shortlist = [], activeId = null, onHov
                     </span>
                   </div>
                   <p className="mt-1 text-xs text-text-muted">{count} connection{count === 1 ? '' : 's'} · hop {n.hop}</p>
+                  {rl && <SelfNodeControl node={n} />}
                   {connections(n, 'people')}
                 </article>
               );
