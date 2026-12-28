@@ -10,8 +10,8 @@ interface Props {
 }
 
 /**
- * The graded pill strip, shown only while Focus is on (PRD 17, 10.1). A radiogroup with a roving tabindex and arrow keys;
- * zero-count pills are disabled. Below 640 px the labels shorten and the strip scrolls sideways inside the drawer.
+ * The segmented pill slider, shown only while Focus is on (PRD 17, 10.1): one track, four mutually exclusive segments. A radiogroup with a roving tabindex and arrow keys;
+ * zero-count pills are disabled. Below 640 px the labels shorten and the track sits on its own right-aligned row under Focus.
  */
 export function FocusPills({ value, counts, onChange }: Props) {
   const refs = useRef<Partial<Record<FocusPill, HTMLButtonElement | null>>>({});
@@ -29,38 +29,42 @@ export function FocusPills({ value, counts, onChange }: Props) {
   };
 
   return (
-    <div
-      role="radiogroup"
-      aria-label="Focus view"
-      data-testid="focus-pills"
-      onKeyDown={onKeyDown}
-      className="flex gap-1.5 overflow-x-auto overscroll-x-contain border-b border-border/60 px-4 py-1"
-      style={{ scrollbarWidth: 'none' }}
-    >
-      {FOCUS_PILLS.map((p) => {
-        const count = counts[p.id];
-        const checked = value === p.id;
-        return (
-          <button
-            key={p.id}
-            ref={(el) => { refs.current[p.id] = el; }}
-            type="button"
-            role="radio"
-            aria-checked={checked}
-            aria-label={`${p.label}, ${count}`}
-            disabled={count === 0}
-            tabIndex={checked ? 0 : -1}
-            onClick={() => onChange(p.id)}
-            className={`inline-flex min-h-[44px] shrink-0 items-center gap-1 whitespace-nowrap rounded-md border px-3 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-accent/60 sm:min-h-[32px] ${
-              checked ? 'border-accent bg-accent text-white' : count === 0 ? 'border-border/50 bg-surface text-text-muted opacity-50' : 'border-border bg-surface hover:border-accent/50'
-            }`}
-          >
-            <span aria-hidden className="sm:hidden">{p.short}</span>
-            <span aria-hidden className="hidden sm:inline">{p.label}</span>
-            <span aria-hidden className={checked ? 'text-white/90' : 'text-text-muted'}>{count}</span>
-          </button>
-        );
-      })}
+    // Below sm: its own full-width row, right-aligned under the Focus button. From sm up: a track attached to the left of
+    // Focus (the -mr cancels the header's gap; the track drops its right edge and Focus its left rounding).
+    <div className="order-last flex basis-full justify-end sm:order-none sm:-mr-[7px] sm:basis-auto">
+      <div
+        role="radiogroup"
+        aria-label="Focus view"
+        data-testid="focus-pills"
+        onKeyDown={onKeyDown}
+        className="inline-flex max-w-full gap-0.5 overflow-x-auto overscroll-x-contain rounded-md border border-border bg-surface p-0.5 sm:rounded-r-none sm:border-r-0"
+        style={{ scrollbarWidth: 'none' }}
+      >
+        {FOCUS_PILLS.map((p) => {
+          const count = counts[p.id];
+          const checked = value === p.id;
+          return (
+            <button
+              key={p.id}
+              ref={(el) => { refs.current[p.id] = el; }}
+              type="button"
+              role="radio"
+              aria-checked={checked}
+              aria-label={`${p.label}, ${count}`}
+              disabled={count === 0}
+              tabIndex={checked ? 0 : -1}
+              onClick={() => onChange(p.id)}
+              className={`inline-flex min-h-[44px] shrink-0 items-center gap-1 whitespace-nowrap rounded px-3 text-xs font-medium leading-[18px] transition-colors focus:outline-none focus:ring-2 focus:ring-accent/60 sm:min-h-[22px] sm:px-2.5 sm:leading-[22px] ${
+                checked ? 'bg-accent text-white shadow-sm' : count === 0 ? 'cursor-not-allowed text-text-muted opacity-40' : 'text-text hover:bg-accent/10'
+              }`}
+            >
+              <span aria-hidden className="sm:hidden">{p.short}</span>
+              <span aria-hidden className="hidden sm:inline">{p.label}</span>
+              <span aria-hidden className={checked ? 'text-white/90' : 'text-text-muted'}>{count}</span>
+            </button>
+          );
+        })}
+      </div>
     </div>
   );
 }

@@ -232,12 +232,14 @@ function ExplorerBody({ title, payload, callouts, turnstileSiteKey, wave }: Omit
               {payload.nodes.length} nodes, {payload.edges.length} connections
             </span>
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
             {lockedId && (
               <button type="button" onClick={() => setLockedId(null)} className={hdrBtn(false)}>Unpin</button>
             )}
+            {focusOn && !collapsed && focusModel && <FocusPills value={pill} counts={focusModel.counts} onChange={choosePill} />}
             {rl && !collapsed && (
               <FocusToggle
+                attached={focusOn && !!focusModel}
                 slot={rl.slot}
                 eligible={!!eligible}
                 pressed={focusOn}
@@ -258,8 +260,6 @@ function ExplorerBody({ title, payload, callouts, turnstileSiteKey, wave }: Omit
             </button>
           </div>
         </div>
-
-        {focusOn && !collapsed && focusModel && <FocusPills value={pill} counts={focusModel.counts} onChange={choosePill} />}
 
         <GalaxyCanvas
           nodes={payload.nodes}

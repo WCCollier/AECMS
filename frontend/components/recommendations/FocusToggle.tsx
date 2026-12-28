@@ -20,6 +20,8 @@ interface Props {
   /** For the "Import to start" prompt: what the member's list holds, so the copy can say why nothing is highlighted. */
   hasOnlyOffGraph: boolean;
   onImport: () => void;
+  /** The segmented pills are attached to the left of the button (sm and up), so it squares its left corners. */
+  attached?: boolean;
 }
 
 const base = 'inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md border px-2.5 py-1 text-xs font-medium leading-[18px] focus:outline-none focus:ring-2 focus:ring-accent/60 sm:min-h-0';
@@ -29,7 +31,7 @@ const base = 'inline-flex min-h-[44px] min-w-[44px] items-center justify-center 
  * every state; only visibility, aria-hidden and inert change, so nothing moves when auth or the overlay call resolves.
  * Ineligible clicks open the sign-in teaser (signed out) or the "Import to start" prompt (signed in, nothing to highlight).
  */
-export function FocusToggle({ slot, eligible, pressed, onToggle, signInHref, registerHref, hasOnlyOffGraph, onImport }: Props) {
+export function FocusToggle({ slot, eligible, pressed, onToggle, signInHref, registerHref, hasOnlyOffGraph, onImport, attached = false }: Props) {
   const [prompt, setPrompt] = useState(false);
   const box = useRef<HTMLSpanElement>(null);
   const visible = slot === 'teaser' || slot === 'control';
@@ -60,7 +62,7 @@ export function FocusToggle({ slot, eligible, pressed, onToggle, signInHref, reg
             aria-haspopup={usable ? undefined : 'dialog'}
             aria-expanded={usable ? undefined : prompt}
             onClick={() => (usable ? onToggle() : setPrompt((v) => !v))}
-            className={`${base} ${usable && pressed ? 'border-accent bg-accent text-white' : usable ? 'border-border bg-surface hover:border-accent/50' : 'border-border bg-surface text-text-muted hover:border-accent/50'}`}
+            className={`${base} ${attached ? 'sm:rounded-l-none' : ''} ${usable && pressed ? 'border-accent bg-accent text-white' : usable ? 'border-border bg-surface hover:border-accent/50' : 'border-border bg-surface text-text-muted hover:border-accent/50'}`}
           >
             Focus
           </button>

@@ -216,6 +216,28 @@ describe('toggle: eligibility, slot and persistence', () => {
 });
 
 describe('pill strip', () => {
+  it('is one segmented track attached to the Focus button (right-aligned, wraps under it on small screens)', async () => {
+    await mount();
+    fireEvent.click(toggle());
+    const group = screen.getByRole('radiogroup', { name: 'Focus view' });
+    const wrap = group.parentElement!;
+    expect(wrap.className).toContain('basis-full');
+    expect(wrap.className).toContain('justify-end');
+    expect(wrap.className).toContain('sm:order-none');
+    expect(group.className).toContain('rounded-md');
+    expect(group.className).toContain('sm:rounded-r-none');
+    expect(toggle().className).toContain('sm:rounded-l-none');
+    // pills sit directly before the Focus slot in the same right-aligned header group
+    expect(wrap.nextElementSibling).toBe(toggle().parentElement);
+    expect(wrap.parentElement!.className).toContain('justify-end');
+    // four segments in one track, the active one highlighted, zero-count ones disabled
+    const segs = within(group).getAllByRole('radio');
+    expect(segs).toHaveLength(4);
+    expect(segs.filter((r) => r.getAttribute('aria-checked') === 'true')).toHaveLength(1);
+    fireEvent.click(toggle());
+    expect(toggle().className).not.toContain('sm:rounded-l-none');
+  });
+
   it('is a radiogroup with primary-role counts, short labels for small screens, and a horizontal scroller', async () => {
     await mount();
     fireEvent.click(toggle());
