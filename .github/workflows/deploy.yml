@@ -46,9 +46,9 @@ jobs:
             backend/package-lock.json
             frontend/package-lock.json
 
-      - name: Backend — install & test
+      - name: Backend — install, build & test
         working-directory: backend
-        run: npm ci && npx prisma generate && npm test
+        run: npm ci && npx prisma generate && npm run build && npm test
 
       - name: Frontend — install & test
         working-directory: frontend

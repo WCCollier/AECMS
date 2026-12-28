@@ -16,7 +16,10 @@ export class ReadingListNodeHook implements RecommendationNodeHook {
    * GraphEngine, which depends on the RECOMMENDATION_NODE_HOOKS factory that builds this hook; injecting it
    * would close that loop and Nest's module init would never finish (no error, the app just never listens).
    */
-  constructor(private prisma: PrismaService, private moduleRef: ModuleRef) {}
+  constructor(
+    private prisma: PrismaService,
+    private moduleRef: ModuleRef,
+  ) {}
 
   private get list(): ReadingListService {
     return this.moduleRef.get(ReadingListService, { strict: false });
