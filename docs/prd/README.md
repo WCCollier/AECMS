@@ -128,6 +128,13 @@ Advanced permission and compliance features:
 - 7-year retention for legal compliance
 - Audit log viewer and export
 
+### [17-recommendations-graph-and-reading-list.md](./17-recommendations-graph-and-reading-list.md) - Recommendations Graph, Reading List and Graph Focus (Phase 32)
+Relational recommendations graph and member features:
+- Immutable node ids, slug aliases, identifiers, merges, archive-never-delete (PR 0)
+- Shadow-mode dual-write, backfill, verify, rehearsal and the cutover gate (PR 0)
+- Logged-in reading list, browser-side Goodreads import, explainable taste matches (PR 1)
+- Graph Focus mode on the 3D galaxy (PR 2)
+
 ## Technology Stack Summary
 
 ### Backend

@@ -4,6 +4,7 @@
 **Requested:** 2026-12-25
 **Deployed:** —
 **Size:** `large`
+**See also:** Phase 32 (`docs/phases/PHASE_32_PLAN.md`, PRD 17) — relational graph with immutable node ids, reading list and Graph Focus, building on this FR.
 
 ---
 
