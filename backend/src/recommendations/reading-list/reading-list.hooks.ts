@@ -40,6 +40,7 @@ export class ReadingListNodeHook implements RecommendationNodeHook {
    */
   async repointOnMerge(txRaw: unknown, loserId: string, survivorId: string): Promise<void> {
     const tx = txRaw as Prisma.TransactionClient;
+    await this.repointSelfLinks(tx, loserId, survivorId);
     for (;;) {
       const loserRows = await tx.userReadingItem.findMany({ where: { node_id: loserId, match_state: 'matched' }, orderBy: { user_id: 'asc' }, take: BATCH });
       if (loserRows.length === 0) return; // none left (also makes a re-run a no-op)
@@ -66,6 +67,21 @@ export class ReadingListNodeHook implements RecommendationNodeHook {
       if (plainLoserIds.length) {
         await tx.userReadingItem.updateMany({ where: { id: { in: plainLoserIds } }, data: { node_id: survivorId, source_key: `n:${survivorId}` } });
       }
+    }
+  }
+
+  /**
+   * "This is me" links and "Not now" lists follow a merge. A link to a survivor that is not an active reviewer/author
+   * (it should not happen: merges are same-kind) is dropped rather than left pointing somewhere unlinkable.
+   */
+  private async repointSelfLinks(tx: Prisma.TransactionClient, loserId: string, survivorId: string): Promise<void> {
+    const survivor = await tx.recommendationNode.findUnique({ where: { id: survivorId }, select: { kind: true, status: true } });
+    const ok = !!survivor && survivor.status === 'active' && (survivor.kind === 'reviewer' || survivor.kind === 'author');
+    await tx.userReadingProfile.updateMany({ where: { self_node_id: loserId }, data: { self_node_id: ok ? survivorId : null, ...(ok ? {} : { self_node_dismissed_ids: [] }) } });
+    const dismissed = await tx.userReadingProfile.findMany({ where: { self_node_dismissed_ids: { has: loserId } }, select: { user_id: true, self_node_dismissed_ids: true } });
+    for (const p of dismissed) {
+      const ids = [...new Set(p.self_node_dismissed_ids.map((i) => (i === loserId ? survivorId : i)))];
+      await tx.userReadingProfile.update({ where: { user_id: p.user_id }, data: { self_node_dismissed_ids: ids } });
     }
   }
 

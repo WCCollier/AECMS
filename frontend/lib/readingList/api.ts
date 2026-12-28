@@ -14,7 +14,26 @@ export interface ListItem {
   created_at: string;
   updated_at: string;
 }
-export interface ReadingListResponse {
+/** The member's own node ("This is me"); `status` is not `active` when the node has left the graph (linked but inactive). */
+export interface SelfNode {
+  id: string;
+  slug: string;
+  name: string;
+  kind: 'reviewer' | 'author';
+  status: 'active' | 'archived' | 'merged';
+}
+export interface SelfBook {
+  id: string;
+  slug: string;
+  name: string;
+  author: string | null;
+}
+export interface SelfState {
+  self_node: SelfNode | null;
+  /** Active books the linked node recommended or reviewed that are neither in the list nor dismissed. */
+  unmarked_self_books: SelfBook[];
+}
+export interface ReadingListResponse extends Partial<SelfState> {
   items: ListItem[];
   unmatched?: { id: string; match_state: string; title: string; author: string | null; rating: number | null; read_at: string | null; source: string }[];
   counts: { matched: number; archived: number; unmatched: number };
@@ -57,6 +76,10 @@ export const putItem = async (nodeId: string, body: { rating?: number | null; re
 export const deleteItem = async (id: string) => void (await api.delete(`${BASE}/me/reading-list/items/${encodeURIComponent(id)}`));
 export const setKeepUnmatched = async (keep: boolean) =>
   (await api.put<{ profile: ReadingListResponse['profile']; deleted_unmatched: number }>(`${BASE}/me/reading-list/profile`, { keep_unmatched: keep })).data;
+export const setSelfNode = async (nodeId: string | null) => (await api.put<SelfState>(`${BASE}/me/reading-list/self-node`, { node_id: nodeId })).data;
+export const markSelfBooksRead = async (nodeIds?: string[]) =>
+  (await api.post<SelfState & { created: number; already_present: number; rejected: number }>(`${BASE}/me/reading-list/self-node/mark-read`, nodeIds ? { node_ids: nodeIds } : {})).data;
+export const dismissSelfBooks = async (nodeIds?: string[]) => (await api.post<SelfState>(`${BASE}/me/reading-list/self-node/dismiss`, nodeIds ? { node_ids: nodeIds } : {})).data;
 export const purgeReadingList = async () => (await api.delete<{ deleted_items: number }>(`${BASE}/me/reading-list`, { params: { confirm: 'true' } })).data;
 
 /** Sends matched-only (or opted-in) rows in chunks of at most 500 and merges the totals. */

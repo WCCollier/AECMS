@@ -153,3 +153,66 @@ describe('scoring: filters, fallback and thresholds', () => {
     expect(provenanceText(['X', 'Y'], [])).toBe('Recommended by X & Y.');
   });
 });
+
+describe('self node ("This is me")', () => {
+  const base = () => run([item('b1', 5), item('b2', 4)]);
+
+  it('removes the member from their own Taste Matches (every list) and from every voucher', () => {
+    expect(base().matches.map((m) => m.id)).toContain('r1');
+    const r = run([item('b1', 5), item('b2', 4)], { selfNode: { id: 'uid-r1', slug: 'r1' } });
+    for (const list of [r.matches, r.matchesAll, r.matchesMore]) expect(list.map((m) => m.id)).not.toContain('r1');
+    expect(r.matches.map((m) => m.id)).toContain('r2');
+    for (const nr of r.nextReads) {
+      expect(nr.provenance.vouchers.map((v) => v.id)).not.toContain('r1');
+      expect(nr.provenance.text).not.toContain('R1');
+    }
+    // b3 and b4 were only reachable through R1, so they are gone (A3 now matches and brings b6)
+    expect(r.nextReads.map((x) => x.id).sort()).toEqual(['b5', 'b6', 'b7']);
+  });
+
+  it('matches on the uid alone, on the slug alone, and ignores an unknown node', () => {
+    const items = [item('b1', 5), item('b2', 4)];
+    expect(run(items, { selfNode: { id: 'uid-r1' } }).matches.map((m) => m.id)).not.toContain('r1');
+    expect(run(items, { selfNode: { id: 'not-a-uid', slug: 'r1' } }).matches.map((m) => m.id)).not.toContain('r1');
+    expect(run(items, { selfNode: { id: 'ghost', slug: 'ghost' } }).matches.map((m) => m.id)).toContain('r1');
+    expect(run(items, { selfNode: null }).matches.map((m) => m.id)).toContain('r1');
+  });
+
+  it('does not let the member own recommendations raise the rarity of books for other people (they are out of the pool)', () => {
+    const withSelf = run([item('b1', 5), item('b2', 4)], { selfNode: { id: 'uid-r1' } });
+    // b1 now has one recommender (R2), so R2 scores on a rarer book than before
+    expect(score(withSelf.matches, 'r2')).toBeGreaterThan(score(base().matches, 'r2')!);
+  });
+
+  it('an author self node: books they wrote never come back as Next Reads, and they are not their own match', () => {
+    const ns = [...nodes, node('me', 'author', { name: 'Me' }), node('mybook', 'book', { name: 'MyBook' })];
+    const es = [...edges, edge('me', 'mybook', 'explicit-recommendation', 'co-publishes'), edge('me', 'b1', 'explicit-recommendation'), edge('me', 'b2', 'full-review', 'reviewed-positively'), edge('r1', 'mybook', 'full-review', 'reviewed-positively')];
+    const items = [item('b1', 5), item('b2', 4)];
+    const without = computeScoring({ nodes: ns, edges: es, items, filter: 'liked' });
+    expect(without.matches.map((m) => m.id)).toContain('me');
+    expect(without.nextReads.map((x) => x.id)).toContain('mybook');
+    const r = computeScoring({ nodes: ns, edges: es, items, filter: 'liked', selfNode: { id: 'uid-me', slug: 'me' } });
+    expect(r.matches.map((m) => m.id)).not.toContain('me');
+    expect(r.nextReads.map((x) => x.id)).not.toContain('mybook');
+  });
+
+  it('changing the self node changes the result immediately (switch A to B)', () => {
+    const items = [item('b1', 5), item('b2', 4)];
+    const a = run(items, { selfNode: { id: 'uid-r1' } });
+    const b = run(items, { selfNode: { id: 'uid-r2' } });
+    expect(a.matches.map((m) => m.id)).toContain('r2');
+    expect(a.matches.map((m) => m.id)).not.toContain('r1');
+    expect(b.matches.map((m) => m.id)).toContain('r1');
+    expect(b.matches.map((m) => m.id)).not.toContain('r2');
+  });
+
+  it('Focus sets and markers are derived from the scoring, so the member is in none of them', () => {
+    const { buildFocusModel, allRoles } = jest.requireActual('@/lib/readingList/focusSets');
+    const r = run([item('b1', 5), item('b2', 4)], { selfNode: { id: 'uid-r1' } });
+    const m = buildFocusModel(r, edges);
+    expect(m.matches).not.toContain('r1');
+    expect(m.topVouchers).not.toContain('r1');
+    expect([...allRoles(m).keys()]).not.toContain('r1');
+    expect(m.vouched.has('r1')).toBe(false);
+  });
+});

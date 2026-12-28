@@ -41,6 +41,11 @@ export interface ScoringInput {
   /** True when the member picked the filter explicitly (no auto-fallback then). */
   filterExplicit?: boolean;
   weights?: WeightSet;
+  /**
+   * The member's own node ("This is me"): `id` is the server uid, `slug` the payload id. They never appear as their own
+   * Taste Match or as a voucher, their endorsements feed no Next Reads, and books they wrote are not suggested to them.
+   */
+  selfNode?: { id: string; slug?: string } | null;
 }
 
 export interface NamedRef {
@@ -156,6 +161,10 @@ export function computeScoring(input: ScoringInput): ScoringResult {
   }
   if (active.length < 2) return empty();
 
+  // The self node's payload id: joined by uid first, then by slug (the payload may carry either, like the items).
+  const selfKey = input.selfNode ? (byUid.get(input.selfNode.id) ?? (input.selfNode.slug ? byId.get(input.selfNode.slug) : undefined))?.id ?? null : null;
+  const selfAuthored = new Set<string>(); // books the member wrote: never offered back to them
+
   // Edge tables from people to books. Strength per (person, book) is the strongest edge between them.
   const recs = new Map<string, Map<string, { strength: number; edge: RecEdge }>>(); // person -> book -> best endorsement
   const authored = new Set<string>(); // `${person}|${book}`
@@ -164,6 +173,11 @@ export function computeScoring(input: ScoringInput): ScoringResult {
     const from = byId.get(e.from);
     const to = byId.get(e.to);
     if (!from || !to || !PEOPLE.has(from.type) || to.type !== 'book') continue;
+    if (selfKey && e.from === selfKey) {
+      // The member is out of the pool entirely (matches, vouchers, rarity); only what they wrote is remembered.
+      if (isAuthorship(e)) selfAuthored.add(e.to);
+      continue;
+    }
     if (isAuthorship(e)) {
       authored.add(`${e.from}|${e.to}`);
       continue;
@@ -209,7 +223,7 @@ export function computeScoring(input: ScoringInput): ScoringResult {
   for (const m of all) {
     const row = recs.get(m.id)!;
     for (const [bookId, { strength: s, edge }] of row) {
-      if (alreadyRead.has(bookId)) continue;
+      if (alreadyRead.has(bookId) || selfAuthored.has(bookId)) continue;
       const list = candidates.get(bookId) ?? [];
       list.push({ person: m.id, v: s_p(matchScore.get(m.id)!) * s, edge });
       candidates.set(bookId, list);

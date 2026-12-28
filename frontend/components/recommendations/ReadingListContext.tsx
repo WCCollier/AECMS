@@ -4,7 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { usePathname } from 'next/navigation';
 import { useAuth } from '@/contexts/AuthContext';
 import type { RecEdge, RecNode } from '@/lib/recommendations';
-import { deleteItem, getReadingList, loadMatchIndex, putItem, toReadItems, type ListItem, type ReadingListResponse } from '@/lib/readingList/api';
+import { deleteItem, dismissSelfBooks, getReadingList, loadMatchIndex, markSelfBooksRead, putItem, setSelfNode, toReadItems, type ListItem, type ReadingListResponse, type SelfState } from '@/lib/readingList/api';
 import { computeScoring, type ReadFilter, type ScoringResult } from '@/lib/readingList/scoring';
 import { offMemoryHonoured, rememberOff, type PublicFlag } from '@/lib/readingList/offMemory';
 import { unmatchedStore } from '@/lib/readingList/localStore';
@@ -34,6 +34,11 @@ interface Ctx {
   setRating: (node: RecNode, rating: number | null) => Promise<void>;
   remove: (node: RecNode) => Promise<void>;
   reload: () => Promise<void>;
+  /** "This is me": link (node id) or unlink (null). Scoring and Focus update at once. */
+  linkSelf: (nodeId: string | null) => Promise<void>;
+  /** Marks the offered self-node books as read (create-if-absent on the server), then refreshes the list. */
+  markSelfRead: (nodeIds: string[]) => Promise<void>;
+  dismissSelf: (nodeIds: string[]) => Promise<void>;
   importOpen: boolean;
   setImportOpen: (v: boolean) => void;
   /** Rows kept on this device that have fuzzy or ambiguous candidates, waiting for the member's decision. */
@@ -150,9 +155,24 @@ export function ReadingListProvider({ flag, nodes, edges, children }: { flag: Ex
   const byUid = useMemo(() => new Map((list?.items ?? []).filter((i) => i.node).map((i) => [i.node!.id, i])), [list]);
 
   const scoring = useMemo(
-    () => (list ? computeScoring({ nodes, edges, items: toReadItems(list), filter, filterExplicit: explicit }) : null),
+    () => (list ? computeScoring({ nodes, edges, items: toReadItems(list), filter, filterExplicit: explicit, selfNode: list.self_node ?? null }) : null),
     [list, nodes, edges, filter, explicit],
   );
+
+  const applySelf = useCallback((s: SelfState) => {
+    const l = listRef.current;
+    if (l) setList({ ...l, self_node: s.self_node, unmarked_self_books: s.unmarked_self_books });
+  }, [setList]);
+  const linkSelf = useCallback(async (nodeId: string | null) => {
+    applySelf(await setSelfNode(nodeId));
+  }, [applySelf]);
+  const markSelfRead = useCallback(async (nodeIds: string[]) => {
+    await markSelfBooksRead(nodeIds);
+    await reload(); // the new rows, the pruned prompt, My Reads, Next Reads and Focus all come from one fresh list
+  }, [reload]);
+  const dismissSelf = useCallback(async (nodeIds: string[]) => {
+    applySelf(await dismissSelfBooks(nodeIds));
+  }, [applySelf]);
 
   const setFilter = useCallback((f: ReadFilter) => {
     try {
@@ -286,7 +306,7 @@ export function ReadingListProvider({ flag, nodes, edges, children }: { flag: Ex
   const forYou: Ctx['forYou'] = slot === 'control' ? 'ready' : slot === 'teaser' ? 'teaser' : 'hidden';
 
   const value: Ctx = {
-    flag, slot, forYou, signInHref, registerHref, list, byUid, scoring, filter, filterExplicit: explicit, setFilter, mark, setRating, remove, reload,
+    flag, slot, forYou, signInHref, registerHref, list, byUid, scoring, filter, filterExplicit: explicit, setFilter, mark, setRating, remove, reload, linkSelf, markSelfRead, dismissSelf,
     importOpen, setImportOpen, review, resolveReview, userId, nodes,
   };
   return <ReadingListContext.Provider value={value}>{children}</ReadingListContext.Provider>;

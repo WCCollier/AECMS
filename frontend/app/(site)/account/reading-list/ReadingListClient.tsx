@@ -6,15 +6,19 @@ import { useAuth } from '@/contexts/AuthContext';
 import { getRecommendationsGraph, type RecNode } from '@/lib/recommendations';
 import {
   deleteItem,
+  dismissSelfBooks,
   getReadingList,
+  markSelfBooksRead,
   purgeReadingList,
   putItem,
   setKeepUnmatched,
+  setSelfNode,
   type ListItem,
   type ReadingListResponse,
 } from '@/lib/readingList/api';
 import { readingListCsv } from '@/lib/readingList/exportCsv';
 import { clearReadingListDevice } from '@/lib/readingList/localStore';
+import { SelfBooksPromptView } from '@/components/recommendations/SelfNode';
 import { ImportDrawer, PRIVACY_STATEMENT } from '@/components/recommendations/ImportDrawer';
 
 const ROW_H = 64;
@@ -109,6 +113,23 @@ export function ReadingListClient() {
       setError('Could not change that setting.');
     }
   };
+  const unlinkSelf = async () => {
+    setError('');
+    try {
+      await setSelfNode(null);
+      await reload();
+    } catch {
+      setError('Could not unlink that. Please try again.');
+    }
+  };
+  const markSelf = async (ids: string[]) => {
+    await markSelfBooksRead(ids);
+    await reload();
+  };
+  const dismissSelf = async (ids: string[]) => {
+    await dismissSelfBooks(ids);
+    await reload();
+  };
   const exportCsv = () => {
     if (!list) return;
     const url = URL.createObjectURL(new Blob([readingListCsv(list.items)], { type: 'text/csv;charset=utf-8' }));
@@ -201,6 +222,25 @@ export function ReadingListClient() {
         <button type="button" onClick={exportCsv} className="rounded-lg border border-border px-3 py-2 text-sm">Export my list</button>
         <Link href={list.recommendations_path} className="rounded-lg border border-border px-3 py-2 text-sm">Open in Recommendations</Link>
       </div>
+
+      {list.self_node && (
+        <section className="mt-4" aria-label="Linked as you">
+          <p className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-surface px-3 py-2 text-sm">
+            <span>
+              Linked as you: <strong>{list.self_node.name}</strong> ({list.self_node.kind})
+              {list.self_node.status !== 'active' ? ' · no longer in the graph' : ''}
+            </span>
+            <button type="button" onClick={() => void unlinkSelf()} aria-label={`Unlink ${list.self_node.name} from you`} className="rounded border border-border px-2 py-0.5 text-xs font-medium hover:border-accent/50">
+              Unlink
+            </button>
+          </p>
+          {list.self_node.status === 'active' && (
+            <div className="mt-3">
+              <SelfBooksPromptView selfNode={list.self_node} books={list.unmarked_self_books ?? []} onMarkAll={markSelf} onDismiss={dismissSelf} />
+            </div>
+          )}
+        </section>
+      )}
 
       {active.length === 0 && archived.length === 0 ? (
         <p className="mt-6 rounded-xl border border-border bg-surface p-6 text-sm text-foreground/70">
