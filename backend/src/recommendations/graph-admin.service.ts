@@ -2,12 +2,13 @@ import { BadRequestException, Injectable, Logger, NotFoundException } from '@nes
 import { AuditLogService } from '../audit/audit.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { SettingsService } from '../settings/settings.service';
-import { Dataset, analyzeReachability } from './dataset.schema';
+import { Dataset, NodeFieldEditSchema, analyzeReachability } from './dataset.schema';
 import { ApplyFailedError, applyDataset } from './identity/apply-dataset';
 import { assemblePayload, buildMatchIndex } from './identity/assemble';
 import { READING_LIST_KEY, ReadingListMode } from './reading-list/reading-list.constants';
 import { Tx, bumpRevision, countReaders, loadState, lockGraph, nextPublishWave, readGraphState } from './identity/db-state';
-import { ImportPlanSchema, readStoredPlan } from './identity/import-plan';
+import { EDITABLE_NODE_FIELDS, ImportPlanSchema, readStoredPlan } from './identity/import-plan';
+import type { FieldProvenance } from './identity/types';
 import { MergeInvalidError, mergeNodes } from './identity/merge';
 import { STRONG_IDENTIFIER_KINDS, normalizeIdentifier } from './identity/normalize';
 import { ApplyPlan, changeCount, planApply } from './identity/plan-apply';
@@ -139,14 +140,21 @@ export class GraphAdminService {
 
   async plan(id: string) {
     const row = await this.dataset(id);
+    const base = await this.baseOf(row);
     // A draft previews with the wave a publish would assign; any other row with the wave it was published under.
-    const plan = await this.engine.previewPlan(row.payload as unknown as Dataset, row.import_plan, 'strict', row.status === 'draft' ? undefined : row.wave);
+    const plan = await this.engine.previewPlan(row.payload as unknown as Dataset, row.import_plan, 'strict', row.status === 'draft' ? undefined : row.wave, base?.base_status);
     return {
       dataset_id: id,
       import_plan: readStoredPlan(row.import_plan),
       apply_plan: publicPlan(plan),
-      base: await this.baseOf(row),
+      base,
+      lineage: this.lineageOf(row),
     };
+  }
+
+  /** Restore lineage of a dataset row (null for an ordinary draft). */
+  private lineageOf(row: any) {
+    return row.restores_dataset_id ? { restores_dataset_id: row.restores_dataset_id, restores_revision: row.restores_revision ?? null } : null;
   }
 
   /** Where a draft's base stands against the live graph (null for anything that is not a draft). */
@@ -182,8 +190,9 @@ export class GraphAdminService {
     if (errors.length) throw new BadRequestException({ message: 'Invalid import_plan', errors });
     const stored = { ...parsed.data, saved_at: new Date().toISOString(), saved_by: userId };
     await this.prisma.recommendationDataset.update({ where: { id }, data: { import_plan: stored as any } });
-    const plan = await this.engine.previewPlan(dataset, stored, 'strict', row.status === 'draft' ? undefined : row.wave);
-    return { import_plan: stored, apply_plan: publicPlan(plan), base: await this.baseOf(row) };
+    const base = await this.baseOf(row);
+    const plan = await this.engine.previewPlan(dataset, stored, 'strict', row.status === 'draft' ? undefined : row.wave, base?.base_status);
+    return { import_plan: stored, apply_plan: publicPlan(plan), base, lineage: this.lineageOf(row) };
   }
 
   async reapply(id: string, userId: string) {
@@ -218,6 +227,7 @@ export class GraphAdminService {
     if (!importPlan.saved_at) throw apiError(409, 'plan_not_confirmed', 'Save the decisions (or confirm the plan) before rehearsing');
     const dataset = row.payload as unknown as Dataset;
     await this.engine.warmUp();
+    const baseStatus = (await this.baseOf(row))?.base_status;
     let outcome: RehearsalRollback['data'] | null = null;
     try {
       await this.engine.runInTx(async (tx) => {
@@ -225,7 +235,7 @@ export class GraphAdminService {
         const started = Date.now();
         // The wave a real publish would assign. A rehearsal never bumps the stored revision (it rolls back anyway).
         const wave = await nextPublishWave(tx);
-        const res = await applyDataset(tx, dataset, { mode: 'strict', importPlan, hooks: this.engine.nodeHooks, wave });
+        const res = await applyDataset(tx, dataset, { mode: 'strict', importPlan, hooks: this.engine.nodeHooks, wave, baseStatus });
         const state = await loadState(tx);
         const assembled = assemblePayload(state, { schema_version: 1, generated_at: dataset.generated_at, wave: dataset.wave });
         const equal =
@@ -422,6 +432,8 @@ export class GraphAdminService {
         summary: r.summary ?? null,
         supersedes_id: r.supersedes_id ?? null,
         plan_confirmed: !!(r.import_plan as any)?.saved_at,
+        restores_dataset_id: r.restores_dataset_id ?? null,
+        restores_revision: r.restores_revision ?? null,
       })),
       superseded_drafts: superseded,
       twin_warning: drafts.length > 1,
@@ -447,8 +459,17 @@ export class GraphAdminService {
       if (l.length < 20) l.push({ kind: i.kind, value: (i.value_raw ?? i.value_norm).slice(0, 60) });
       idents.set(i.node_id, l);
     }
-    const nodes = payload.nodes.map((n: any) => (idents.get(n.uid)?.length ? { ...n, identifiers: idents.get(n.uid) } : n));
     const byId = new Map(state.nodes.map((n) => [n.id, n]));
+    // Additive: per-field provenance (`field_provenance`, outside the dataset schema, which strips it on re-upload) so the
+    // snapshot builder can see which fields an admin edited by hand and keep them.
+    const nodes = payload.nodes.map((n: any) => {
+      const prov = byId.get(n.uid)?.field_provenance;
+      return {
+        ...n,
+        ...(idents.get(n.uid)?.length ? { identifiers: idents.get(n.uid) } : {}),
+        ...(prov && Object.keys(prov).length ? { field_provenance: prov } : {}),
+      };
+    });
     const aliasesOf = new Map<string, string[]>();
     for (const al of state.aliases) aliasesOf.set(al.node_id, [...(aliasesOf.get(al.node_id) ?? []), al.slug]);
     const MERGED_SUFFIX = /~merged-[0-9a-f]{8}$/;
@@ -478,6 +499,7 @@ export class GraphAdminService {
       last_publish_revision: gstate.last_publish_revision,
       published_dataset_id: d?.id ?? null,
       published_wave: d?.wave ?? null,
+      admin_edited_fields: nodes.filter((n: any) => Object.values(n.field_provenance ?? {}).some((p: any) => p?.source === 'admin')).map((n: any) => ({ uid: n.uid, slug: n.id, fields: Object.entries(n.field_provenance).filter(([, p]: any) => p?.source === 'admin').map(([f]) => f) })),
       merged_nodes,
       archived_nodes,
     };
@@ -583,6 +605,80 @@ export class GraphAdminService {
     await this.refreshReadModels();
   }
 
+  /**
+   * The node field editor: admin-only edits of curated content (EDITABLE_NODE_FIELDS), never identity, slug, status or
+   * merge state. Runs in ONE transaction under the graph lock: optimistic-concurrency check (`expected_version` must equal
+   * the node's current `edit_version`, else 409 edit_conflict), field write + per-field provenance (`source: admin`, who,
+   * when, the new graph revision), revision bump and read-model refresh, so a publish cannot interleave and the public
+   * graph reflects the edit. A later dataset that disagrees with an admin-edited field surfaces as a `field_conflict`
+   * in its review plan instead of silently overwriting it.
+   * Only available when the graph source is `tables` (the tables are the live truth): in legacy `dataset` mode the
+   * public graph is the published payload, so an edit would be invisible and would make verify's parity check fail.
+   */
+  async editNodeFields(nodeId: string, body: { expected_version?: unknown; fields?: unknown }, userId: string) {
+    if (!Number.isInteger(body?.expected_version) || (body.expected_version as number) < 0) {
+      throw apiError(400, 'expected_version_required', 'expected_version (the node\'s edit_version you loaded) is required, so two editors cannot silently overwrite each other.');
+    }
+    const parsed = NodeFieldEditSchema.safeParse(body.fields ?? {});
+    if (!parsed.success) {
+      throw new BadRequestException({ message: 'Invalid fields', errors: parsed.error.issues.slice(0, 20).map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`) });
+    }
+    const edit = parsed.data as Record<string, unknown>;
+    if (!Object.keys(edit).length) throw new BadRequestException('Nothing to edit: send at least one field');
+    if ((await this.engine.getGraphSource()) !== 'tables') {
+      throw apiError(409, 'edit_requires_tables_mode', 'Nodes can only be edited when the graph source is "tables". In dataset mode the public graph is the published file, so an edit would not show and would break verification.');
+    }
+    await this.engine.warmUp();
+    const expected = body.expected_version as number;
+    const result = await this.engine.runInTx(async (tx) => {
+      await lockGraph(tx);
+      const node = await tx.recommendationNode.findUnique({ where: { id: nodeId } });
+      if (!node) throw new NotFoundException('Node not found');
+      if (node.status !== 'active') throw apiError(409, 'node_not_editable', `Only an active node can be edited (this one is ${node.status}).`);
+      const current = node.edit_version ?? 0;
+      if (current !== expected) {
+        throw apiError(409, 'edit_conflict', 'This node changed since you loaded it. Reload and re-apply your edit.', { current_version: current, expected_version: expected });
+      }
+      const meta: Record<string, unknown> = { ...((node.metadata ?? {}) as Record<string, unknown>) };
+      const data: Record<string, unknown> = {};
+      const changed: { field: string; from: unknown; to: unknown }[] = [];
+      for (const [f, v] of Object.entries(edit)) {
+        if (!(EDITABLE_NODE_FIELDS as readonly string[]).includes(f)) continue; // the schema is strict; belt and braces
+        const isMeta = f === 'tone' || f === 'cautions';
+        const from = isMeta ? (meta[f] ?? null) : ((node as any)[f] ?? null);
+        const to = v === undefined ? null : v;
+        if (JSON.stringify(from) === JSON.stringify(to)) continue;
+        changed.push({ field: f, from, to });
+        if (isMeta) {
+          if (to === null) delete meta[f];
+          else meta[f] = to;
+        } else data[f] = to;
+      }
+      if (!changed.length) return { changed, revision: null as number | null, node };
+      const revision = await bumpRevision(tx);
+      const at = new Date().toISOString();
+      const prov: Record<string, FieldProvenance> = { ...((node.field_provenance ?? {}) as unknown as Record<string, FieldProvenance>) };
+      for (const c of changed) prov[c.field] = { source: 'admin', by: userId, at, revision };
+      if (changed.some((c) => c.field === 'tone' || c.field === 'cautions')) data.metadata = meta;
+      const updated = await tx.recommendationNode.update({
+        where: { id: nodeId },
+        data: { ...data, field_provenance: prov as any, edit_version: { increment: 1 } } as any,
+      });
+      await this.refreshReadModels(tx);
+      return { changed, revision, node: updated };
+    });
+    if (result.changed.length) {
+      await this.audit.log({
+        event_type: 'recommendations.node_edited',
+        user_id: userId,
+        resource_type: 'recommendation_node',
+        resource_id: nodeId,
+        metadata: { fields: result.changed.map((c) => ({ field: c.field, from: truncateValue(c.from), to: truncateValue(c.to) })), graph_revision: result.revision },
+      });
+    }
+    return { changed: result.changed.map((c) => c.field), graph_revision: result.revision, node: await this.getNode(nodeId) };
+  }
+
   async merge(survivorId: string, body: { loser_id: string; acknowledge?: boolean }, userId: string) {
     if (body.acknowledge !== true) throw apiError(400, 'acknowledge_required', 'Merging cannot be undone in this version. Set acknowledge: true to confirm.');
     await this.getNode(survivorId);
@@ -619,6 +715,8 @@ export class GraphAdminService {
     return result;
   }
 }
+
+const truncateValue = (v: unknown) => (typeof v === 'string' && v.length > 200 ? `${v.slice(0, 200)}…` : v);
 
 export interface VerifyReport {
   ok: boolean;

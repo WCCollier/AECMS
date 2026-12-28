@@ -102,6 +102,16 @@ export class RecommendationsController {
     return this.service.publish(id, req.user.id);
   }
 
+  @Post('admin/datasets/:id/restore')
+  @HttpCode(201)
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, BackstageGuard, CapabilityGuard)
+  @RequiresCapability('recommendations.publish')
+  @ApiOperation({ summary: 'Restore an ARCHIVED dataset: creates a NEW draft copy (with lineage) based on the current live graph. Never re-publishes the archived row. Idempotent per source.' })
+  restore(@Param('id') id: string, @Request() req: any) {
+    return this.service.restoreDataset(id, req.user.id);
+  }
+
   // ── Relational graph tools (Phase 32 PR 0) ──────────────────────────────
 
   @Get('admin/datasets/:id/plan')
@@ -225,6 +235,15 @@ export class RecommendationsController {
   @RequiresCapability('recommendations.publish')
   async removeIdentifier(@Param('id') id: string, @Param('identifierId') identifierId: string, @Request() req: any) {
     await this.tools.removeIdentifier(id, identifierId, req?.user?.id);
+  }
+
+  @Patch('admin/nodes/:id/fields')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, BackstageGuard, CapabilityGuard)
+  @RequiresCapability('recommendations.publish')
+  @ApiOperation({ summary: 'Edit curated node fields (url, public_note, tone, cautions, hop, publisher, genre, indie_status). Needs expected_version (edit_version) for optimistic concurrency; records per-field provenance.' })
+  editFields(@Param('id') id: string, @Body() body: any, @Request() req: any) {
+    return this.tools.editNodeFields(id, body ?? {}, req.user.id);
   }
 
   @Post('admin/nodes/:id/merge')

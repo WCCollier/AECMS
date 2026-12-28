@@ -92,6 +92,9 @@ export function createFakePrisma() {
       });
     };
     const clone = (r: Row) => structuredClone(r);
+    /** Applies Prisma's `{ increment: n }` update operator. */
+    const resolveData = (r: Row, data: Row): Row =>
+      Object.fromEntries(Object.entries(data).map(([k, v]) => [k, isPlainObj(v) && 'increment' in v ? (r[k] ?? 0) + (v.increment as number) : v]));
     const pick = (r: Row, select?: Record<string, boolean>) => {
       const c = clone(r);
       return select ? Object.fromEntries(Object.keys(select).filter((k) => select[k]).map((k) => [k, c[k]])) : c;
@@ -145,17 +148,19 @@ export function createFakePrisma() {
       update: async ({ where, data, select }: Row) => {
         const r = rows().find((x) => match(x, where, model));
         if (!r) throw Object.assign(new Error(`${model} not found`), { code: 'P2025' });
-        const next = { ...r, ...data };
+        const d = resolveData(r, data);
+        const next = { ...r, ...d };
         checkUnique(model, rows(), next, r);
-        Object.assign(r, data);
+        Object.assign(r, d);
         return pick(r, select);
       },
       updateMany: async ({ where, data }: Row) => {
         const hit = rows().filter((x) => match(x, where, model));
         for (const r of hit) {
-          const next = { ...r, ...data };
+          const d = resolveData(r, data);
+          const next = { ...r, ...d };
           checkUnique(model, rows(), next, r);
-          Object.assign(r, data);
+          Object.assign(r, d);
         }
         return { count: hit.length };
       },
@@ -184,7 +189,7 @@ export function createFakePrisma() {
   const prisma: Row = {
     recommendationNode: define('recommendationNode', {
       pk: 'id', uniques: [['slug']], check: nodeCheck,
-      defaults: () => ({ status: 'active', metadata: {}, merged_into_id: null, archived_in_wave: null, archived_at: null, merged_at: null, is_seed: false, sort_order: 0, hop: 0, indie_status: 'unknown' }),
+      defaults: () => ({ status: 'active', metadata: {}, merged_into_id: null, archived_in_wave: null, archived_at: null, merged_at: null, is_seed: false, sort_order: 0, hop: 0, indie_status: 'unknown', field_provenance: {}, edit_version: 0 }),
     }),
     recommendationNodeSlugAlias: define('recommendationNodeSlugAlias', { pk: 'slug', defaults: () => ({ retired_in_wave: null }) }),
     recommendationIdentifier: define('recommendationIdentifier', { pk: 'id', uniques: [['node_id', 'kind', 'value_norm']], defaults: () => ({ source: 'dataset', value_raw: null, created_by: null }) }),

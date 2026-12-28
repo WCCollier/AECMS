@@ -1,11 +1,12 @@
 /**
  * Integration tests against a REAL Postgres (Phase 32 PR 0). They are skipped unless RECS_TEST_DATABASE_URL is set,
- * and they refuse to run against anything but the throwaway container on 127.0.0.1:55432 (never Neon, never a
- * shared database): they delete every recommendation_* row before each test.
+ * and they refuse to run against anything but a throwaway container on 127.0.0.1 / localhost port 55432 or 55434
+ * (never Neon, never a shared or remote database): they delete every recommendation_* row before each test.
  *
  *   docker run -d --name cb-recs-pr0-pg -e POSTGRES_PASSWORD=throwaway -e POSTGRES_DB=recs_pr0 -p 127.0.0.1:55432:5432 postgres:17-alpine
  *   (apply migrations with prisma migrate deploy against that URL)
  *   RECS_TEST_DATABASE_URL=postgresql://postgres:throwaway@127.0.0.1:55432/recs_pr0 npx jest src/recommendations/graph.int.spec.ts
+ *   (Phase B QA uses -p 127.0.0.1:55434:5432 with POSTGRES_DB=recs_versb)
  */
 import * as fs from 'fs';
 import * as path from 'path';
@@ -17,8 +18,11 @@ import { ds, edge, node } from './__testing__/builders';
 import { lockGraph } from './identity/db-state';
 
 const url = process.env.RECS_TEST_DATABASE_URL;
-const safe = !!url && /^postgres(ql)?:\/\/[^@/]*@(127\.0\.0\.1|localhost):55432\/[a-z0-9_]+$/i.test(url) && !/neon\.tech/i.test(url);
-if (url && !safe) throw new Error('RECS_TEST_DATABASE_URL must be the throwaway postgres on 127.0.0.1:55432 (and never neon.tech)');
+/** Only explicit local throwaway ports: never a remote host, never another port, never neon.tech. */
+export const isThrowawayUrl = (u: string | undefined) =>
+  !!u && /^postgres(ql)?:\/\/[^@/]*@(127\.0\.0\.1|localhost):(55432|55434)\/[a-z0-9_]+$/i.test(u) && !/neon\.tech/i.test(u);
+const safe = isThrowawayUrl(url);
+if (url && !safe) throw new Error('RECS_TEST_DATABASE_URL must be the throwaway postgres on 127.0.0.1 or localhost, port 55432 or 55434 (and never neon.tech)');
 const suite = safe ? describe : describe.skip;
 
 const base = () =>
@@ -317,6 +321,195 @@ suite('graph on a real Postgres', () => {
       const h = boot('tables');
       const old = await addRow(h, base(), { status: 'archived', published_at: new Date() });
       expect(codeOf(await rejectsWith(h.service.publish(old.id, 'u')))).toBe('archived_not_publishable');
+    });
+  });
+
+  describe('dataset versioning, phase B on real tables', () => {
+    const plus = (wave: number, slug: string) =>
+      ds({ wave, seeds: ['rev-z', 'rev-a'], nodes: [...base().nodes, node(slug)], edges: [...base().edges, edge(`x-${slug}`, 'rev-a', slug)], shortlist: base().shortlist });
+    const stateRow = async () => (await pool.query('SELECT * FROM recommendation_graph_state')).rows[0];
+    const nodeRow = (slug: string) => prisma.recommendationNode.findUniqueOrThrow({ where: { slug } });
+    /** wave 1 published + backfilled, then wave 2 published: wave 1's row is archived. */
+    async function withArchived() {
+      const h = boot('tables');
+      const first = await addPublished(h, base());
+      await h.admin.backfill(true, 'u');
+      const d: any = await h.service.createDraft(plus(2, 'book-e'), 'u', { base_revision: (await stateRow()).revision });
+      await h.service.publish(d.id, 'u');
+      return { h, archivedId: first.id as string, liveId: d.id as string };
+    }
+
+    it('the phase B migration is additive, idempotent, and leaves the old code\'s inserts working through the column defaults', async () => {
+      const sql = fs.readFileSync(path.join(__dirname, '../../prisma/migrations/20261228140000_recommendation_dataset_versioning_phase_b/migration.sql'), 'utf8');
+      await pool.query(sql);
+      await pool.query(sql);
+      const cols = (t: string) => pool.query("SELECT column_name, column_default, is_nullable FROM information_schema.columns WHERE table_name = $1", [t]).then((r) => Object.fromEntries(r.rows.map((x) => [x.column_name, x])));
+      const nodes = await cols('recommendation_nodes');
+      expect(nodes.field_provenance).toMatchObject({ is_nullable: 'NO' });
+      expect(String(nodes.field_provenance.column_default)).toMatch(/'\{\}'/);
+      expect(String(nodes.edit_version.column_default)).toBe('0');
+      expect(Object.keys(await cols('recommendation_datasets'))).toEqual(expect.arrayContaining(['restores_dataset_id', 'restores_revision']));
+      // an insert that names none of the new columns (the previous release) still works
+      await pool.query("INSERT INTO recommendation_nodes (id, slug, kind, name, match_key, first_wave, last_wave, updated_at) VALUES ('old-code', 'old-code', 'book', 'n', 'k', 1, 1, now())");
+      expect((await pool.query("SELECT field_provenance, edit_version FROM recommendation_nodes WHERE id = 'old-code'")).rows[0]).toEqual({ field_provenance: {}, edit_version: 0 });
+    });
+
+    it('restore: archived row untouched, base is the live revision, idempotent, and publishing it is a normal forward publish with lineage', async () => {
+      const { h, archivedId } = await withArchived();
+      const before = JSON.stringify(await prisma.recommendationDataset.findUniqueOrThrow({ where: { id: archivedId } }));
+      const r: any = await h.service.restoreDataset(archivedId, 'u');
+      expect(r).toMatchObject({ deduplicated: false, restores_dataset_id: archivedId, base_revision: (await stateRow()).revision, base_status: 'current' });
+      expect(JSON.stringify(await prisma.recommendationDataset.findUniqueOrThrow({ where: { id: archivedId } }))).toBe(before);
+      expect(((await h.service.restoreDataset(archivedId, 'u')) as any)).toMatchObject({ id: r.id, deduplicated: true });
+      expect(codeOf(await rejectsWith(h.service.publish(r.id, 'u')))).toBe('plan_blocked'); // book-e would be archived: needs the ack
+      await h.admin.resolve(r.id, { import_plan: { ack: { mass_archive: true } } }, 'u');
+      const out: any = await h.service.publish(r.id, 'u');
+      expect(out).toMatchObject({ wave: 3, restores_dataset_id: archivedId });
+      expect((await nodeRow('book-e')).status).toBe('archived');
+      expect((await prisma.recommendationDataset.findUniqueOrThrow({ where: { id: archivedId } })).status).toBe('archived');
+      expect(((await h.admin.verify()) as any).ok).toBe(true);
+    });
+
+    it('concurrent restore requests (real advisory locks) create exactly one draft', async () => {
+      const { h, archivedId } = await withArchived();
+      const results: any[] = await Promise.all(Array.from({ length: 6 }, () => h.service.restoreDataset(archivedId, 'u')));
+      expect(new Set(results.map((x) => x.id)).size).toBe(1);
+      expect(results.filter((x) => !x.deduplicated)).toHaveLength(1);
+      expect(await prisma.recommendationDataset.count({ where: { restores_dataset_id: archivedId } })).toBe(1);
+    });
+
+    it('a restore captures its base under the graph lock: it waits for a publish in flight and sees the revision AFTER it', async () => {
+      const { h, archivedId } = await withArchived();
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      const r0 = (await stateRow()).revision;
+      const holder = prisma.$transaction(async (tx) => {
+        await lockGraph(tx as any);
+        await tx.$executeRaw`UPDATE recommendation_graph_state SET revision = revision + 1`;
+        await gate;
+      }, { timeout: 30_000 });
+      await sleep(150);
+      let done = false;
+      const op = h.service.restoreDataset(archivedId, 'u').then((x: any) => ((done = true), x));
+      await sleep(500);
+      expect(done).toBe(false);
+      release();
+      await holder;
+      const r: any = await op;
+      expect(r.base_revision).toBe(r0 + 1); // never the pre-publish value
+    });
+
+    it('a restore and an identical ordinary upload each keep their own draft under real concurrency', async () => {
+      const { h, archivedId } = await withArchived();
+      const [restore, upload]: any[] = await Promise.all([h.service.restoreDataset(archivedId, 'u'), h.service.createDraft(base(), 'u', { base_revision: 0 })]);
+      expect(restore.id).not.toBe(upload.id);
+      expect((await prisma.recommendationDataset.findUniqueOrThrow({ where: { id: upload.id } })).restores_dataset_id).toBeNull();
+      expect((await prisma.recommendationDataset.findUniqueOrThrow({ where: { id: upload.id } })).base_revision).toBe(0);
+    });
+
+    it('field editor on real tables: provenance JSON, edit_version increment, revision bump, read model refresh', async () => {
+      const h = boot('tables');
+      await addPublished(h, base());
+      await h.admin.backfill(true, 'u');
+      const n0 = await nodeRow('book-c');
+      const r0 = (await stateRow()).revision;
+      const res: any = await h.admin.editNodeFields(n0.id, { expected_version: n0.edit_version, fields: { public_note: 'by hand', tone: 'wry', hop: 5 } }, 'admin-1');
+      expect(res.graph_revision).toBe(r0 + 1);
+      const n = await nodeRow('book-c');
+      expect(n).toMatchObject({ public_note: 'by hand', hop: 5, edit_version: n0.edit_version + 1 });
+      expect((n.metadata as any).tone).toBe('wry');
+      expect((n.field_provenance as any).public_note).toMatchObject({ source: 'admin', by: 'admin-1', revision: r0 + 1 });
+      const rm = (await prisma.recommendationPublishedGraph.findUniqueOrThrow({ where: { key: 'graph' } })).body as any;
+      expect(rm.nodes.find((x: any) => x.id === 'book-c')).toMatchObject({ public_note: 'by hand', hop: 5, tone: 'wry' });
+      expect(((await h.admin.verify()) as any).ok).toBe(true);
+    });
+
+    it('two editors with the same version: exactly one wins, the other gets edit_conflict (real lock + counter)', async () => {
+      const h = boot('tables');
+      await addPublished(h, base());
+      await h.admin.backfill(true, 'u');
+      const n0 = await nodeRow('book-c');
+      const results = await Promise.allSettled([
+        h.admin.editNodeFields(n0.id, { expected_version: n0.edit_version, fields: { public_note: 'A' } }, 'a'),
+        h.admin.editNodeFields(n0.id, { expected_version: n0.edit_version, fields: { public_note: 'B' } }, 'b'),
+      ]);
+      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+      const lost = results.find((r) => r.status === 'rejected') as PromiseRejectedResult;
+      expect(codeOf(lost.reason)).toBe('edit_conflict');
+      const n = await nodeRow('book-c');
+      expect(['A', 'B']).toContain(n.public_note);
+      expect(n.edit_version).toBe(n0.edit_version + 1);
+    });
+
+    it('an edit waits for a publish in flight (graph lock) and the older draft then needs the stale-base acknowledgement', async () => {
+      const h = boot('tables');
+      await addPublished(h, base());
+      await h.admin.backfill(true, 'u');
+      const r0 = (await stateRow()).revision;
+      const d: any = await h.service.createDraft(plus(2, 'book-e'), 'u', { base_revision: r0 });
+      const n0 = await nodeRow('book-d');
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      const holder = prisma.$transaction(async (tx) => {
+        await lockGraph(tx as any);
+        await gate;
+      }, { timeout: 30_000 });
+      await sleep(150);
+      let done = false;
+      const op = h.admin.editNodeFields(n0.id, { expected_version: n0.edit_version, fields: { hop: 9 } }, 'a').then(() => (done = true));
+      await sleep(500);
+      expect(done).toBe(false);
+      release();
+      await holder;
+      await op;
+      expect(codeOf(await rejectsWith(h.service.publish(d.id, 'u')))).toBe('stale_base_ack_required');
+    });
+
+    it('a stale snapshot never silently overwrites an admin edit: it blocks with field_conflict, and keep/accept both work on real rows', async () => {
+      const h = boot('tables');
+      await addPublished(h, base());
+      await h.admin.backfill(true, 'u');
+      const n0 = await nodeRow('book-c');
+      await h.admin.editNodeFields(n0.id, { expected_version: n0.edit_version, fields: { public_note: 'admin words' } }, 'a');
+      const snap = (wave: number) => ds({ wave, seeds: ['rev-z', 'rev-a'], nodes: base().nodes.map((n: any) => (n.id === 'book-c' ? { ...n, public_note: 'dataset words' } : n)), edges: base().edges, shortlist: base().shortlist });
+      const d: any = await h.service.createDraft(snap(2), 'u', { base_revision: (await stateRow()).revision });
+      expect(d.apply_plan.blocking_items.map((b: any) => b.code)).toContain('field_conflict');
+      expect(codeOf(await rejectsWith(h.service.publish(d.id, 'u')))).toBe('plan_blocked');
+      expect((await nodeRow('book-c')).public_note).toBe('admin words');
+      await h.admin.resolve(d.id, { import_plan: { nodes: { 'book-c': { field_conflicts: { public_note: 'accept_incoming' } } } } }, 'u');
+      await h.service.publish(d.id, 'u');
+      const n = await nodeRow('book-c');
+      expect(n.public_note).toBe('dataset words');
+      expect((n.field_provenance as any).public_note).toMatchObject({ source: 'dataset', wave: 2 });
+      expect(((await h.admin.verify()) as any).ok).toBe(true);
+    });
+
+    it('legacy dataset mode refuses node edits and writes nothing', async () => {
+      const h = boot('dataset');
+      await addPublished(h, base());
+      await h.admin.backfill(true, 'u');
+      const n0 = await nodeRow('book-c');
+      const before = await dump();
+      expect(codeOf(await rejectsWith(h.admin.editNodeFields(n0.id, { expected_version: 0, fields: { hop: 3 } }, 'a')))).toBe('edit_requires_tables_mode');
+      expect(await dump()).toBe(before);
+    });
+
+    it('the tombstone diff is derived read-only from the real tables', async () => {
+      const { h, archivedId } = await withArchived();
+      const before = await live();
+      const r: any = await h.service.restoreDataset(archivedId, 'u');
+      expect(r.apply_plan.tombstones.nodes_archived).toEqual([expect.objectContaining({ slug: 'book-e' })]);
+      expect(r.apply_plan.tombstones.edges_retired).toEqual([expect.objectContaining({ public_id: 'x-book-e' })]);
+      const after = await live();
+      expect(after).toBe(before); // planning touched no graph table
+    });
+
+    it('the throwaway-URL guard accepts only local 55432 / 55434', () => {
+      for (const ok of ['postgresql://postgres:x@127.0.0.1:55432/recs_pr0', 'postgresql://postgres:x@127.0.0.1:55434/recs_versb', 'postgres://u:p@localhost:55434/d_1']) expect(isThrowawayUrl(ok)).toBe(true);
+      for (const bad of [
+        'postgresql://postgres:x@127.0.0.1:5432/recs', 'postgresql://postgres:x@127.0.0.1:55433/recs', 'postgresql://postgres:x@db.example.com:55434/recs',
+        'postgresql://postgres:x@ep-x.neon.tech:55434/recs', 'postgresql://postgres:x@127.0.0.1:554340/recs', 'postgresql://postgres:x@127.0.0.1.evil.com:55434/recs', undefined, '',
+      ]) expect(isThrowawayUrl(bad as any)).toBe(false);
     });
   });
 });

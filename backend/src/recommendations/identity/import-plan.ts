@@ -3,6 +3,11 @@ import { z } from 'zod';
 /** Operator decisions stored on the dataset row (PRD 17, 8.5). Strict: unknown keys are rejected. */
 const slugKey = z.string().min(1).max(120);
 
+/** Node fields an admin may edit (and a dataset must not silently overwrite). Never identity, slug, status or merge state. */
+export const EDITABLE_NODE_FIELDS = ['url', 'public_note', 'tone', 'cautions', 'hop', 'publisher', 'genre', 'indie_status'] as const;
+export type EditableNodeField = (typeof EDITABLE_NODE_FIELDS)[number];
+const editableField = z.enum(EDITABLE_NODE_FIELDS);
+
 export const ImportPlanNodeSchema = z
   .object({
     action: z.enum(['bind', 'new', 'merge', 'reclaim']).optional(),
@@ -12,6 +17,8 @@ export const ImportPlanNodeSchema = z
     rename_to: z.string().max(120).regex(/^[a-z0-9-]+$/).optional(),
     /** Strong identifiers (`kind:value`) the operator chose to drop instead of resolving an identifier_conflict. */
     skip_identifiers: z.array(z.string().max(260)).max(20).optional(),
+    /** Per admin-edited field: keep the admin's value, or take the dataset's. Unanswered = a blocking `field_conflict`. */
+    field_conflicts: z.partialRecord(editableField, z.enum(['keep_admin', 'accept_incoming'])).optional(),
   })
   .strict()
   .superRefine((d, ctx) => {
@@ -29,6 +36,11 @@ export const ImportPlanSchema = z
         merges: z.array(slugKey).max(500).default([]),
         /** Explicit confirmation that the nodes absent from the snapshot are archived (required whenever any would be). */
         mass_archive: z.boolean().default(false),
+        /**
+         * The number of archived nodes the operator confirmed. Required to match when the archive is "large" (above the
+         * applicable threshold, which is lower for a stale or unknown base), so a confirmation cannot be reused for a bigger archive.
+         */
+        archive_count: z.number().int().min(0).max(100000).optional(),
         reclaim_merged_alias: z.array(slugKey).max(500).default([]),
         /** Acknowledges that admin merges / identifier edits happened since the snapshot's base revision. */
         stale_base: z.boolean().default(false),

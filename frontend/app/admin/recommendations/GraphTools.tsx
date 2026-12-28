@@ -21,11 +21,25 @@ export interface PlanSummary {
   edges_added: number; edges_updated: number; edges_retired: number; identifiers_added: number; shortlist_changed: number;
 }
 interface BlockingItem { code: string; slug?: string; readers?: number; options?: string[]; [k: string]: unknown }
-interface ApplyPlan { blocking: boolean; blocking_items: BlockingItem[]; warnings: { code: string; slug?: string; message: string }[]; summary: PlanSummary }
+interface TombstoneNode { uid: string; slug: string; name: string }
+interface TombstoneEdge { id: string; public_id: string; from: string; to: string; relation: string }
+interface MergedResolution { slug: string; via: 'alias' | 'uid' | 'decision'; loser?: TombstoneNode; survivor: TombstoneNode }
+/** Read-only diff of what the plan does to archived / merged / retired rows. Lists are capped; `totals` are the real counts. */
+export interface Tombstones {
+  nodes_reactivated: TombstoneNode[]; nodes_archived: TombstoneNode[]; merged_resolved: MergedResolution[];
+  edges_reactivated: TombstoneEdge[]; edges_retired: TombstoneEdge[];
+  totals: { nodes_reactivated: number; nodes_archived: number; merged_resolved: number; edges_reactivated: number; edges_retired: number };
+}
+export interface ArchiveGuard {
+  threshold: number; applied: 'standard' | 'stale'; standard_threshold: number; stale_threshold: number;
+  base_status: string | null; active_nodes: number; would_archive: number; large: boolean;
+}
+interface ApplyPlan { blocking: boolean; blocking_items: BlockingItem[]; warnings: { code: string; slug?: string; message: string }[]; summary: PlanSummary; tombstones?: Tombstones; archive_guard?: ArchiveGuard }
 interface StoredPlan {
   version: 1;
-  nodes: Record<string, { action?: string; uid?: string; merge_into?: string; slug_collision?: string; rename_to?: string; skip_identifiers?: string[] }>;
-  ack: { merges: string[]; mass_archive: boolean; reclaim_merged_alias: string[]; stale_base: boolean };
+  nodes: Record<string, { action?: string; uid?: string; merge_into?: string; slug_collision?: string; rename_to?: string; skip_identifiers?: string[]; field_conflicts?: Record<string, 'keep_admin' | 'accept_incoming'> }>;
+  /** `archive_count` is the number of archived nodes the operator confirmed (a large archive must carry its exact count). */
+  ack: { merges: string[]; mass_archive: boolean; archive_count?: number; reclaim_merged_alias: string[]; stale_base: boolean };
   /** Server-set audit fields; null/absent until the operator has saved decisions. */
   saved_at?: string | null;
   saved_by?: string | null;
@@ -37,13 +51,18 @@ interface PlanResponse {
   apply_plan: ApplyPlan;
   /** GET /plan only, drafts only: where the draft's base stands against the live graph. */
   base?: { base_revision: number | null; graph_revision: number; last_publish_revision: number; base_status: 'current' | 'stale_soft' | 'stale_hard' | 'unknown' } | null;
+  /** Set when the draft is a restore of an archived dataset. */
+  lineage?: { restores_dataset_id: string; restores_revision: number | null } | null;
 }
 
 const emptyPlan = (): StoredPlan => ({ version: 1, nodes: {}, ack: { merges: [], mass_archive: false, reclaim_merged_alias: [], stale_base: false } });
 const hydratePlan = (p: StoredPlan | null | undefined): StoredPlan => ({
   version: 1,
   nodes: p?.nodes ?? {},
-  ack: { merges: p?.ack?.merges ?? [], mass_archive: p?.ack?.mass_archive ?? false, reclaim_merged_alias: p?.ack?.reclaim_merged_alias ?? [], stale_base: p?.ack?.stale_base ?? false },
+  ack: {
+    merges: p?.ack?.merges ?? [], mass_archive: p?.ack?.mass_archive ?? false, ...(p?.ack?.archive_count !== undefined ? { archive_count: p.ack.archive_count } : {}),
+    reclaim_merged_alias: p?.ack?.reclaim_merged_alias ?? [], stale_base: p?.ack?.stale_base ?? false,
+  },
 });
 
 const SUMMARY_LABELS: [keyof PlanSummary, string][] = [
@@ -63,26 +82,39 @@ const BLOCK_HELP: Record<string, string> = {
   mass_archive: 'Nodes missing from this snapshot will be archived (hidden from the live graph, kept in the database).',
   kind_change_with_readers: 'A node changes kind while readers have it saved.',
   merge_unacknowledged: 'A merge needs your acknowledgement. Merging cannot be undone.',
+  field_conflict: 'An admin edited these fields by hand and this dataset has different values. Nothing is overwritten until you choose.',
 };
 
 /** Explicit, counted confirmation that nodes absent from the snapshot get archived. Required for even one node. */
 function ArchiveConfirm({ item, checked, onChange }: { item: BlockingItem; checked: boolean; onChange: (v: boolean) => void }) {
   const n = Number(item.archive_count ?? 0);
   const threshold = Number(item.threshold ?? 0);
+  const standard = Number(item.standard_threshold ?? threshold);
+  const stale = item.threshold_applied === 'stale';
+  const baseStatus = typeof item.base_status === 'string' ? item.base_status : 'unknown';
   const sample = Array.isArray(item.sample) ? (item.sample as string[]) : [];
   const large = item.large === true;
   return (
     <div className="space-y-1">
       {large && (
         <p role="alert" className="font-semibold text-red-700">
-          Large share of the graph: {n} nodes would be archived (the usual limit is {threshold}). This is often a partial or filtered snapshot. Check the file before confirming.
+          {stale
+            ? `Large share of the graph: ${n} nodes would be archived (the limit is ${threshold}, lowered from ${standard} because this draft's base is ${baseStatus === 'unknown' ? 'unknown' : 'stale'}). This is often a partial or filtered snapshot. Check the file before confirming.`
+            : `Large share of the graph: ${n} nodes would be archived (the usual limit is ${threshold}). This is often a partial or filtered snapshot. Check the file before confirming.`}
         </p>
+      )}
+      {item.reason === 'count_mismatch' && (
+        <p className="font-semibold text-red-700">The saved confirmation does not match this archive ({n} nodes). Confirm again.</p>
       )}
       {sample.length > 0 && (
         <p>
           Would be archived: <span className="font-mono">{sample.join(', ')}{n > sample.length ? `, … and ${n - sample.length} more` : ''}</span>
         </p>
       )}
+      <p className="text-text-muted" data-testid="archive-threshold">
+        Archive guard: any archived node needs this confirmation; a warning applies above {threshold} node{threshold === 1 ? '' : 's'}
+        {stale ? ` (lowered from ${standard}: base ${baseStatus.replace('_', ' ')})` : ' (standard)'}.
+      </p>
       <label className="flex items-center gap-2">
         <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
         I confirm that {n} node{n === 1 ? '' : 's'} will be archived{large ? ' (a large share of the graph)' : ''}
@@ -91,29 +123,104 @@ function ArchiveConfirm({ item, checked, onChange }: { item: BlockingItem; check
   );
 }
 
-/** Decisions for one draft: shows the dry-run plan, saves operator decisions, rehearses. Nothing here publishes. */
+const refSlug = (n: { slug: string; name?: string }) => (n.name && n.name !== n.slug ? `${n.slug} (${n.name})` : n.slug);
+
+/** What this draft does to archived, merged and retired rows, derived read-only from the live tables by the server. */
+export function TombstoneDiffView({ t }: { t: Tombstones | undefined }) {
+  if (!t) return null;
+  const tot = t.totals;
+  const any = Object.values(tot).some((v) => v > 0);
+  const more = (shown: number, total: number) => (total > shown ? `, … and ${total - shown} more` : '');
+  const Line = ({ label, items, total }: { label: string; items: string[]; total: number }) =>
+    total > 0 ? (
+      <p>
+        <span className="font-semibold">{label} ({total}): </span>
+        <span className="font-mono">{items.join(', ')}{more(items.length, total)}</span>
+      </p>
+    ) : null;
+  return (
+    <details className="rounded border border-border p-2" open={any} aria-label="Archived, merged and retired rows">
+      <summary className="cursor-pointer font-semibold">Archived, merged and retired rows</summary>
+      <div className="mt-1 space-y-1">
+        {!any && <p className="text-text-muted">This draft reactivates, archives, retires or resolves nothing.</p>}
+        <Line label="Archived nodes that would be reactivated" total={tot.nodes_reactivated} items={t.nodes_reactivated.map(refSlug)} />
+        <Line label="Active nodes that would be archived" total={tot.nodes_archived} items={t.nodes_archived.map(refSlug)} />
+        <Line
+          label="Incoming nodes that resolve to merged nodes"
+          total={tot.merged_resolved}
+          items={t.merged_resolved.map((m) => `${m.slug} → ${refSlug(m.survivor)}${m.via === 'uid' ? ' (by uid)' : ''}`)}
+        />
+        <Line label="Retired edges that would be reactivated" total={tot.edges_reactivated} items={t.edges_reactivated.map((e) => `${e.public_id}: ${e.from} → ${e.to}`)} />
+        <Line label="Edges that would be retired" total={tot.edges_retired} items={t.edges_retired.map((e) => `${e.public_id}: ${e.from} → ${e.to}`)} />
+        {tot.merged_resolved > 0 && <p className="text-text-muted">Merges are permanent: the merged node stays merged; incoming entries are applied to the surviving node.</p>}
+      </div>
+    </details>
+  );
+}
+
+const showValue = (v: unknown) => (v === null || v === undefined || v === '' ? '(empty)' : String(v));
+
+/** One admin-edited field: the operator keeps the admin value or takes the dataset's. */
+function FieldConflict({ item, plan, setField }: { item: BlockingItem; plan: StoredPlan; setField: (slug: string, field: string, choice: string) => void }) {
+  const slug = item.slug as string;
+  const fields = (Array.isArray(item.fields) ? item.fields : []) as { field: string; admin_value: unknown; incoming_value: unknown; edited_at?: string | null; revision?: number | null }[];
+  return (
+    <div className="space-y-1">
+      {fields.map((f) => (
+        <div key={f.field} className="grid gap-1 rounded border border-border p-1 sm:grid-cols-[8rem_1fr_1fr_auto] sm:items-center">
+          <span className="font-mono">{f.field}</span>
+          <span>Admin{f.revision != null ? ` (r${f.revision})` : ''}: <span className="font-mono">{showValue(f.admin_value)}</span></span>
+          <span>Dataset: <span className="font-mono">{showValue(f.incoming_value)}</span></span>
+          <select
+            aria-label={`Decision for ${slug} ${f.field}`}
+            value={plan.nodes[slug]?.field_conflicts?.[f.field] ?? ''}
+            onChange={(e) => setField(slug, f.field, e.target.value)}
+            className="rounded border border-border bg-background p-1"
+          >
+            <option value="">Choose…</option>
+            <option value="keep_admin">Keep the admin value</option>
+            <option value="accept_incoming">Use the dataset value</option>
+          </select>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * Decisions for one draft: shows the dry-run plan, saves operator decisions, rehearses. Nothing here publishes.
+ * Keyed by dataset id so switching datasets always starts from a clean slate (no decisions, acks or messages leak across drafts).
+ */
 export function PlanPanel({ datasetId, onChanged }: { datasetId: string; onChanged: () => void }) {
-  const { data, mutate } = useSWR<PlanResponse>(`/recommendations/admin/datasets/${datasetId}/plan`, fetcher);
+  return <PlanPanelFor key={datasetId} datasetId={datasetId} onChanged={onChanged} />;
+}
+
+function PlanPanelFor({ datasetId, onChanged }: { datasetId: string; onChanged: () => void }) {
+  const { data, error, isValidating, mutate } = useSWR<PlanResponse>(`/recommendations/admin/datasets/${datasetId}/plan`, fetcher);
   const [plan, setPlan] = useState<StoredPlan>(emptyPlan);
   const [confirmed, setConfirmed] = useState(false);
+  const [ready, setReady] = useState(false);
   const hydrated = useRef(false);
-  // Seed local decisions from what the server already has, once. Later revalidations must not clobber in-progress edits.
+  // Seed local decisions from what the server has, once, and only from a FRESH response: a cached plan from an earlier visit
+  // (older decisions, older base) is never used for hydration, and later revalidations must not clobber in-progress edits.
   useEffect(() => {
-    if (!data || hydrated.current) return;
+    if (!data || isValidating || hydrated.current) return;
     hydrated.current = true;
     // Decisions carried over from a superseded draft are stored unconfirmed (no saved_at): show them, but the owner
     // must still confirm again (Rehearse stays disabled). Acknowledgements are never carried, so they stay unchecked.
     if (data.import_plan) {
-      const hydrated = hydratePlan(data.import_plan);
+      const hydratedPlan = hydratePlan(data.import_plan);
       if (data.import_plan.saved_at) {
-        setPlan(hydrated);
+        setPlan(hydratedPlan);
         setConfirmed(true);
       } else {
-        setPlan({ ...hydrated, ack: { ...hydrated.ack, mass_archive: false, stale_base: false } });
+        const { archive_count: _c, ...ack } = hydratedPlan.ack;
+        setPlan({ ...hydratedPlan, ack: { ...ack, mass_archive: false, stale_base: false } });
       }
       if (!data.import_plan.saved_at && Object.keys(data.import_plan.nodes ?? {}).length > 0) setCarried(true);
     }
-  }, [data]);
+    setReady(true);
+  }, [data, isValidating]);
   const [carried, setCarried] = useState(false);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<Msg>(null);
@@ -121,6 +228,20 @@ export function PlanPanel({ datasetId, onChanged }: { datasetId: string; onChang
 
   const setNode = (slug: string, patch: Record<string, unknown>) =>
     setPlan((p) => ({ ...p, nodes: { ...p.nodes, [slug]: { ...p.nodes[slug], ...patch } } }));
+  const setField = (slug: string, field: string, choice: string) =>
+    setPlan((p) => {
+      const cur = { ...(p.nodes[slug]?.field_conflicts ?? {}) } as Record<string, 'keep_admin' | 'accept_incoming'>;
+      if (choice) cur[field] = choice as 'keep_admin' | 'accept_incoming';
+      else delete cur[field];
+      const { field_conflicts: _old, ...rest } = p.nodes[slug] ?? {};
+      return { ...p, nodes: { ...p.nodes, [slug]: Object.keys(cur).length ? { ...rest, field_conflicts: cur } : rest } };
+    });
+  /** The counted acknowledgement: remembers how many nodes the operator confirmed. */
+  const setArchiveAck = (v: boolean, count: number) =>
+    setPlan((p) => {
+      const { archive_count: _c, ...ack } = p.ack;
+      return { ...p, ack: { ...ack, mass_archive: v, ...(v ? { archive_count: count } : {}) } };
+    });
 
   const save = async () => {
     setBusy(true);
@@ -128,7 +249,7 @@ export function PlanPanel({ datasetId, onChanged }: { datasetId: string; onChang
     try {
       const { saved_at: _a, saved_by: _b, ...body } = plan;
       const res = await adminApi.post<PlanResponse>(`/recommendations/admin/datasets/${datasetId}/resolve`, { import_plan: body });
-      await mutate({ dataset_id: datasetId, import_plan: res.data.import_plan, apply_plan: res.data.apply_plan, base: res.data.base ?? data?.base ?? null }, { revalidate: false });
+      await mutate({ dataset_id: datasetId, import_plan: res.data.import_plan, apply_plan: res.data.apply_plan, base: res.data.base ?? data?.base ?? null, lineage: res.data.lineage ?? data?.lineage ?? null }, { revalidate: false });
       setCarried(false);
       setConfirmed(true);
       setMsg({ kind: 'ok', text: res.data.apply_plan.blocking ? 'Decisions saved. Some items still need a decision.' : 'Plan confirmed.' });
@@ -155,13 +276,21 @@ export function PlanPanel({ datasetId, onChanged }: { datasetId: string; onChang
     }
   };
 
+  if (error && !data) return <p role="alert" className="text-xs text-red-500">Could not load the plan: {getErrorMessage(error)}</p>;
   if (!data) return <p className="text-xs text-text-muted">Loading plan…</p>;
   if (!data.apply_plan) return <p role="alert" className="text-xs text-red-500">The plan response was not in the expected shape.</p>;
+  if (!ready) return <p className="text-xs text-text-muted">Loading plan…</p>;
   const { summary, warnings = [], blocking_items: blockingItems = [] } = data.apply_plan;
 
   return (
     <div className="mt-2 space-y-3 rounded-lg border border-border bg-surface p-3 text-left text-xs" aria-label="Apply plan">
       <p className="font-semibold">Apply plan: <SummaryLine s={summary} /></p>
+      {data.lineage && (
+        <p className="rounded border border-border p-2" data-testid="restore-lineage">
+          This draft restores dataset <span className="font-mono">{data.lineage.restores_dataset_id.slice(0, 8)}</span>
+          {data.lineage.restores_revision != null ? ` (published at r${data.lineage.restores_revision})` : ''}. It is a new draft on the live graph: the old dataset is not re-published, and merges made since are not undone.
+        </p>
+      )}
       {carried && !confirmed && (
         <p className="text-amber-700">Decisions carried over from the superseded draft; review and confirm again.</p>
       )}
@@ -185,8 +314,9 @@ export function PlanPanel({ datasetId, onChanged }: { datasetId: string; onChang
         </div>
       )}
       {data.base?.base_status === 'unknown' && (
-        <p className="text-text-muted">This draft was uploaded without a base revision, so it cannot be checked against later changes.</p>
+        <p className="text-text-muted">This draft was uploaded without a base revision, so it cannot be checked against later changes. The archive warning threshold is lowered for it.</p>
       )}
+      <TombstoneDiffView t={data.apply_plan.tombstones} />
       {blockingItems.map((b, i) => (
         <div key={`${b.code}-${b.slug ?? i}`} className="rounded border border-red-500/40 bg-red-500/10 p-2 space-y-1">
           <p className="font-semibold">{b.code.replace(/_/g, ' ')}{b.slug ? <span className="font-mono"> · {b.slug}</span> : null}</p>
@@ -205,8 +335,9 @@ export function PlanPanel({ datasetId, onChanged }: { datasetId: string; onChang
           {b.code === 'slug_collision' && b.slug && plan.nodes[b.slug]?.slug_collision === 'new_work_rename' && (
             <input aria-label={`New slug for ${b.slug}`} value={plan.nodes[b.slug]?.rename_to ?? ''} onChange={(e) => setNode(b.slug!, { rename_to: e.target.value })} className="ml-2 rounded border border-border bg-background p-1 font-mono" placeholder="new-slug" />
           )}
+          {b.code === 'field_conflict' && b.slug && <FieldConflict item={b} plan={plan} setField={setField} />}
           {b.code === 'mass_archive' && (
-            <ArchiveConfirm item={b} checked={plan.ack.mass_archive} onChange={(v) => setPlan((p) => ({ ...p, ack: { ...p.ack, mass_archive: v } }))} />
+            <ArchiveConfirm item={b} checked={plan.ack.mass_archive} onChange={(v) => setArchiveAck(v, Number(b.archive_count ?? 0))} />
           )}
           {b.code === 'merge_unacknowledged' && b.slug && (
             <label className="flex items-center gap-2">
@@ -260,10 +391,97 @@ export function TableApplyBanner({ status, defaulted, datasetId, onRetried }: { 
 }
 
 interface NodeRow { id: string; slug: string; kind: string; name: string; author_name?: string | null; status: string; reader_count: number }
-interface NodeDetail extends NodeRow { identifiers: { id: string; kind: string; value_raw?: string | null; value_norm: string }[]; slug_aliases: { slug: string }[] }
+interface FieldProv { source: 'admin' | 'dataset'; by?: string | null; at?: string | null; revision?: number | null; wave?: number | null }
+interface NodeDetail extends NodeRow {
+  identifiers: { id: string; kind: string; value_raw?: string | null; value_norm: string }[];
+  slug_aliases: { slug: string }[];
+  url?: string | null; public_note?: string | null; publisher?: string | null; genre?: string | null; hop?: number; indie_status?: string;
+  metadata?: { tone?: string; cautions?: string } | null;
+  field_provenance?: Record<string, FieldProv> | null;
+  /** The editor's optimistic-concurrency token. */
+  edit_version?: number;
+}
+
+const EDIT_FIELDS: { key: string; label: string; kind?: 'number' | 'select'; multiline?: boolean }[] = [
+  { key: 'url', label: 'URL' },
+  { key: 'public_note', label: 'Public note', multiline: true },
+  { key: 'tone', label: 'Tone' },
+  { key: 'cautions', label: 'Cautions' },
+  { key: 'publisher', label: 'Publisher' },
+  { key: 'genre', label: 'Genre' },
+  { key: 'hop', label: 'Hop', kind: 'number' },
+  { key: 'indie_status', label: 'Indie status', kind: 'select' },
+];
+const INDIE = ['indie', 'small-press', 'trad-exception', 'unknown'];
+const fieldValue = (n: NodeDetail, key: string): string => {
+  const v = key === 'tone' || key === 'cautions' ? n.metadata?.[key] : (n as unknown as Record<string, unknown>)[key];
+  return v === null || v === undefined ? '' : String(v);
+};
+const provText = (p: FieldProv | undefined) =>
+  !p ? '' : p.source === 'admin' ? `edited by an admin${p.at ? ` on ${new Date(p.at).toLocaleDateString()}` : ''}${p.revision != null ? ` (r${p.revision})` : ''}` : `from the dataset${p.wave != null ? ` (wave ${p.wave})` : ''}`;
+
+/**
+ * Edits curated fields of one node. The form snapshots the node (and its edit_version) when it mounts, so a save always
+ * carries the version the operator SAW: if anyone else changed the node since, the server answers 409 and nothing is
+ * overwritten. The parent remounts the form (new key) after a save or an explicit reload.
+ */
+function NodeFieldEditor({ node, onSaved, onReload }: { node: NodeDetail; onSaved: () => void | Promise<unknown>; onReload: () => void | Promise<unknown> }) {
+  const [loaded] = useState(node);
+  const [vals, setVals] = useState<Record<string, string>>(() => Object.fromEntries(EDIT_FIELDS.map((f) => [f.key, fieldValue(node, f.key)])));
+  const [msg, setMsg] = useState<Msg>(null);
+  const [conflict, setConflict] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const changed = EDIT_FIELDS.filter((f) => vals[f.key] !== fieldValue(loaded, f.key));
+  const save = async () => {
+    setBusy(true);
+    setMsg(null);
+    setConflict(false);
+    try {
+      const fields: Record<string, unknown> = {};
+      for (const f of changed) fields[f.key] = f.kind === 'number' ? Number(vals[f.key]) : vals[f.key] === '' && f.kind !== 'select' ? null : vals[f.key];
+      await adminApi.patch(`/recommendations/admin/nodes/${loaded.id}/fields`, { expected_version: loaded.edit_version ?? 0, fields });
+      await onSaved();
+    } catch (e) {
+      const code = (e as { response?: { data?: { code?: string } } })?.response?.data?.code;
+      setConflict(code === 'edit_conflict');
+      setMsg({ kind: 'error', text: getErrorMessage(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
+  const input = 'w-full rounded border border-border bg-background p-1 text-xs';
+  return (
+    <div className="space-y-2 border-t border-border pt-2" aria-label="Edit node fields">
+      <p className="font-semibold">Edit fields</p>
+      <p className="text-xs text-text-muted">Edits are live immediately and are protected: a later dataset that disagrees shows up as a conflict for you to resolve instead of overwriting them.</p>
+      {EDIT_FIELDS.map((f) => (
+        <div key={f.key}>
+          <label htmlFor={`edit-${f.key}`} className="block text-xs font-medium">{f.label}</label>
+          {f.kind === 'select' ? (
+            <select id={`edit-${f.key}`} value={vals[f.key]} onChange={(e) => setVals({ ...vals, [f.key]: e.target.value })} className={input}>
+              {INDIE.map((o) => <option key={o}>{o}</option>)}
+            </select>
+          ) : f.multiline ? (
+            <textarea id={`edit-${f.key}`} rows={2} maxLength={300} value={vals[f.key]} onChange={(e) => setVals({ ...vals, [f.key]: e.target.value })} className={input} />
+          ) : (
+            <input id={`edit-${f.key}`} type={f.kind === 'number' ? 'number' : 'text'} min={f.kind === 'number' ? 0 : undefined} value={vals[f.key]} onChange={(e) => setVals({ ...vals, [f.key]: e.target.value })} className={input} />
+          )}
+          {provText(loaded.field_provenance?.[f.key]) && <p className="text-xs text-text-muted" data-testid={`prov-${f.key}`}>{provText(loaded.field_provenance?.[f.key])}</p>}
+        </div>
+      ))}
+      <div className="flex flex-wrap items-center gap-2">
+        <button type="button" className={secondary} disabled={busy || changed.length === 0} onClick={save}>Save fields</button>
+        {conflict && <button type="button" className={secondary} onClick={onReload}>Load the latest values</button>}
+      </div>
+      <Message m={msg} />
+    </div>
+  );
+}
 
 function NodeDetailPane({ id, onClose }: { id: string; onClose: () => void }) {
   const { data, mutate } = useSWR<NodeDetail>(`/recommendations/admin/nodes/${id}`, fetcher);
+  const { data: flags } = useSWR<{ graph_source: 'dataset' | 'tables' }>('/recommendations/admin/flags', fetcher);
+  const [editorKey, setEditorKey] = useState(0);
   const [kind, setKind] = useState('isbn13');
   const [value, setValue] = useState('');
   const [loser, setLoser] = useState('');
@@ -312,6 +530,18 @@ function NodeDetailPane({ id, onClose }: { id: string; onClose: () => void }) {
           <button type="button" className={secondary} disabled={busy || !value.trim()} onClick={() => act(async () => { await adminApi.put(`/recommendations/admin/nodes/${id}/identifiers`, { kind, value }); setValue(''); }, 'Identifier added.')}>Add</button>
         </div>
       </div>
+      {data.status === 'active' && flags?.graph_source === 'tables' && (
+        <NodeFieldEditor
+          key={`${data.id}:${editorKey}`}
+          node={data}
+          // Remount only AFTER the fresh node (and its new edit_version) has loaded, so the new form never snapshots stale data.
+          onSaved={async () => { await mutate(); setMsg({ kind: 'ok', text: 'Fields saved.' }); setEditorKey((k) => k + 1); }}
+          onReload={async () => { await mutate(); setEditorKey((k) => k + 1); }}
+        />
+      )}
+      {data.status === 'active' && flags?.graph_source === 'dataset' && (
+        <p className="border-t border-border pt-2 text-xs text-text-muted">Fields can be edited once the graph source is switched to tables (Graph health).</p>
+      )}
       {data.status === 'active' && (
         <div className="space-y-1 border-t border-border pt-2">
           <p className="font-semibold">Merge a duplicate into this node</p>

@@ -5,7 +5,7 @@ import { Dataset } from './dataset.schema';
 import { ApplyFailedError, ApplyResult, PlanBlockedError, applyDataset } from './identity/apply-dataset';
 import { StoredImportPlan, readStoredPlan } from './identity/import-plan';
 import { Tx, buildReadModels, bumpRevision, loadState, nextPublishWave, writeReadModels } from './identity/db-state';
-import { ApplyMode, ApplyPlan, DefaultedDecision, PlanSummary, changeCount, planApply } from './identity/plan-apply';
+import { ApplyMode, ApplyPlan, BaseStatusLike, DefaultedDecision, PlanSummary, changeCount, planApply } from './identity/plan-apply';
 import { toPublicPayload } from './identity/public-payload';
 import { RECOMMENDATION_NODE_HOOKS, RecommendationNodeHook } from './identity/types';
 import { buildMatchIndex } from './identity/assemble';
@@ -40,7 +40,7 @@ export const apiError = (status: number, code: string, message: string, extra: R
 
 /** The plan without its execution internals: what the API returns as `apply_plan`. */
 export function publicPlan(plan: ApplyPlan) {
-  return { blocking: plan.blocking, blocking_items: plan.blocking_items, warnings: plan.warnings, summary: plan.summary };
+  return { blocking: plan.blocking, blocking_items: plan.blocking_items, warnings: plan.warnings, summary: plan.summary, tombstones: plan.tombstones, archive_guard: plan.archive_guard };
 }
 
 export const planBlockedError = (plan: ApplyPlan) =>
@@ -185,10 +185,10 @@ export class GraphEngine {
    * Dry-run plan against the current tables (read-only). The wave defaults to the one the next publish would
    * assign (never the client's number), so previews and rehearsals stamp exactly what a real publish stamps.
    */
-  async previewPlan(dataset: Dataset, importPlan: unknown, mode: ApplyMode = 'strict', wave?: number): Promise<ApplyPlan> {
+  async previewPlan(dataset: Dataset, importPlan: unknown, mode: ApplyMode = 'strict', wave?: number, baseStatus?: BaseStatusLike | null): Promise<ApplyPlan> {
     const state = await loadState(this.prisma);
     const stampWave = wave ?? (await nextPublishWave(this.prisma));
-    return planApply({ dataset: { ...dataset, wave: stampWave }, importPlan: readStoredPlan(importPlan), state, mode });
+    return planApply({ dataset: { ...dataset, wave: stampWave }, importPlan: readStoredPlan(importPlan), state, mode, baseStatus });
   }
 
   /**
@@ -202,11 +202,11 @@ export class GraphEngine {
     row: { id: string; wave: number; payload: unknown; import_plan: unknown; import_report?: unknown },
     kind: 'publish' | 'backfill' | 'reapply',
     mode: ApplyMode,
-    opts: { bump?: boolean } = {},
+    opts: { bump?: boolean; baseStatus?: BaseStatusLike | null } = {},
   ): Promise<{ report: ImportReport; result: ApplyResult; revision: number | null }> {
     const dataset = row.payload as Dataset;
     const importPlan: StoredImportPlan = readStoredPlan(row.import_plan);
-    const result = await applyDataset(tx, dataset, { mode, importPlan, hooks: this.hooks, wave: row.wave });
+    const result = await applyDataset(tx, dataset, { mode, importPlan, hooks: this.hooks, wave: row.wave, baseStatus: opts.baseStatus });
     // A publish always bumps (and becomes the latest publish). A backfill / reapply only bumps when it actually changed
     // the graph: a no-op re-apply is not a mutation and must not make every open draft look stale.
     const mutated = kind === 'publish' || changeCount(result.summary) > 0;

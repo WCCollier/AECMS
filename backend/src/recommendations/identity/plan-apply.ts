@@ -1,10 +1,10 @@
 import * as crypto from 'crypto';
 import { Dataset, DatasetEdge, DatasetNode } from '../dataset.schema';
 import { normalizeUrlForCompare } from '../url-hygiene';
-import { StoredImportPlan, emptyImportPlan } from './import-plan';
+import { EDITABLE_NODE_FIELDS, EditableNodeField, StoredImportPlan, emptyImportPlan } from './import-plan';
 import { NormalizedIdentifier, STRONG_IDENTIFIER_KINDS, matchKey, normAuthor, normTitle, normalizeIdentifier } from './normalize';
 import { canonicalJson, sha256Hex } from './public-payload';
-import { AliasRow, EdgeRow, GraphState, GroupRow, ItemRow, NodeRow } from './types';
+import { AliasRow, EdgeRow, FieldProvenance, GraphState, GroupRow, ItemRow, NodeRow } from './types';
 
 /**
  * The pure, read-only wave planner (PRD 17, 8.5). planApply(dataset, import_plan, tables) -> an ApplyPlan.
@@ -98,7 +98,57 @@ export interface ApplyPlan {
   bindings: Map<string, string>;
   edges: EdgePlan;
   shortlist: ShortlistPlan;
+  /** Read-only description of what this plan does to archived / merged / retired rows (review UI). */
+  tombstones: TombstoneDiff;
+  /** The mass-archive guard that applies to this plan (the threshold depends on the draft's base status). */
+  archive_guard: ArchiveGuard;
 }
+
+export type BaseStatusLike = 'current' | 'stale_soft' | 'stale_hard' | 'unknown';
+
+/** The mass-archive threshold. Never weaker for a stale or unknown base. Any archive at all still needs acknowledgement. */
+export const STANDARD_ARCHIVE_FLOOR = 20;
+export const STANDARD_ARCHIVE_SHARE = 0.1;
+export const STALE_ARCHIVE_FLOOR = 5;
+export const STALE_ARCHIVE_SHARE = 0.05;
+export function archiveThreshold(activeCount: number, base?: BaseStatusLike | null): { threshold: number; applied: 'standard' | 'stale'; standard: number; stale: number } {
+  const standard = Math.max(STANDARD_ARCHIVE_FLOOR, Math.floor(activeCount * STANDARD_ARCHIVE_SHARE));
+  const stale = Math.max(STALE_ARCHIVE_FLOOR, Math.floor(activeCount * STALE_ARCHIVE_SHARE));
+  const isStale = !!base && base !== 'current';
+  return { threshold: isStale ? Math.min(stale, standard) : standard, applied: isStale ? 'stale' : 'standard', standard, stale };
+}
+
+export interface ArchiveGuard {
+  threshold: number;
+  applied: 'standard' | 'stale';
+  standard_threshold: number;
+  stale_threshold: number;
+  base_status: BaseStatusLike | null;
+  active_nodes: number;
+  would_archive: number;
+  large: boolean;
+}
+
+export interface TombstoneNodeRef { uid: string; slug: string; name: string }
+export interface TombstoneEdgeRef { id: string; public_id: string; from: string; to: string; relation: string }
+export interface MergedResolution {
+  /** the incoming dataset slug */
+  slug: string;
+  via: 'alias' | 'uid' | 'decision';
+  /** the merged tombstone (when known) */
+  loser?: TombstoneNodeRef;
+  survivor: TombstoneNodeRef;
+}
+/** Each list is capped (see TOMBSTONE_LIST_CAP); `*_total` are the real counts. */
+export interface TombstoneDiff {
+  nodes_reactivated: TombstoneNodeRef[];
+  nodes_archived: TombstoneNodeRef[];
+  merged_resolved: MergedResolution[];
+  edges_reactivated: TombstoneEdgeRef[];
+  edges_retired: TombstoneEdgeRef[];
+  totals: { nodes_reactivated: number; nodes_archived: number; merged_resolved: number; edges_reactivated: number; edges_retired: number };
+}
+export const TOMBSTONE_LIST_CAP = 100;
 
 export interface PlanInput {
   dataset: Dataset;
@@ -108,6 +158,8 @@ export interface PlanInput {
   /** distinct reader counts per node id (PR 1 hook); empty in PR 0 */
   readers?: Map<string, number>;
   newId?: () => string;
+  /** Where the draft's base stands against the live graph; a stale or unknown base lowers the mass-archive threshold. */
+  baseStatus?: BaseStatusLike | null;
 }
 
 export const MAX_SLUG = 120;
@@ -230,8 +282,13 @@ export function planApply(input: PlanInput): ApplyPlan {
   const mk = (n: DatasetNode, idx: number, b: Partial<Binding>): Binding => ({
     slug: n.id, idx, node: null, newId: null, how: 'new', reactivate: false, secondary: false, blocked: false, forcedNew: false, ...b,
   });
+  const mergedResolved = new Map<string, MergedResolution>();
+  const ref = (x: NodeRow): TombstoneNodeRef => ({ uid: x.id, slug: x.slug, name: x.name });
   const bindExisting = (n: DatasetNode, idx: number, node: NodeRow, how: string): Binding => {
     const target = survivorOf(node);
+    if (node.status === 'merged' && target.id !== node.id) {
+      mergedResolved.set(n.id, { slug: n.id, via: how === 'uid' ? 'uid' : how === 'decision_bind' || how === 'decision_merge' ? 'decision' : 'alias', loser: ref(node), survivor: ref(target) });
+    }
     const secondary = claimed.has(target.id) && claimed.get(target.id) !== n.id;
     if (!secondary) claimed.set(target.id, n.id);
     return mk(n, idx, { node: target, how, reactivate: target.status === 'archived', secondary });
@@ -371,7 +428,10 @@ export function planApply(input: PlanInput): ApplyPlan {
             });
             return blockedBinding(n, idx);
           }
-        } else return checkKindChange(n, idx, bindExisting(n, idx, sv, 'uid'));
+        } else {
+          if (target.status === 'merged' && sv.id !== target.id) mergedResolved.set(n.id, { slug: n.id, via: 'uid', loser: ref(target), survivor: ref(sv) });
+          return checkKindChange(n, idx, bindExisting(n, idx, sv, 'uid'));
+        }
       }
     }
     // 3. slug equals a node's current slug or an alias
@@ -384,6 +444,9 @@ export function planApply(input: PlanInput): ApplyPlan {
       }
       if (corroborates(h.node, n) || mergedKeys.get(n.id) === wantKey(n) || h.node.status === 'merged') {
         const b = bindExisting(n, idx, h.node, 'alias');
+        if (mergedOrigin.has(n.id) && b.node && !mergedResolved.has(n.id)) {
+          mergedResolved.set(n.id, { slug: n.id, via: 'alias', survivor: ref(b.node) });
+        }
         // An alias made by a merge resolves to the survivor and must not rename it back to the loser's slug.
         if (mergedOrigin.has(n.id) && b.node) b.slugOverride = b.node.slug;
         return checkKindChange(n, idx, b);
@@ -540,6 +603,51 @@ export function planApply(input: PlanInput): ApplyPlan {
     };
   };
 
+  // ── admin-edited fields are never silently overwritten ──────────────────
+  const fieldCur = (node: NodeRow, f: EditableNodeField): unknown =>
+    f === 'tone' || f === 'cautions' ? node.metadata?.[f] ?? null : (node as any)[f] ?? null;
+  const fieldInc = (d: Record<string, any>, f: EditableNodeField): unknown =>
+    f === 'tone' || f === 'cautions' ? d.metadata?.[f] ?? null : d[f] ?? null;
+  const restoreField = (d: Record<string, any>, node: NodeRow, f: EditableNodeField) => {
+    if (f === 'tone' || f === 'cautions') {
+      if (node.metadata?.[f] === undefined) delete d.metadata[f];
+      else d.metadata[f] = node.metadata[f];
+    } else d[f] = (node as any)[f];
+  };
+  /**
+   * For a bound node: a field whose last writer was an admin and which the dataset would change is a CONFLICT. The
+   * operator's per-field decision (`field_conflicts`) is honoured; without one, strict mode blocks (and keeps the admin
+   * value), shadow mode keeps the admin value and records the default. Mutates `d` (the desired fields) so a kept
+   * admin value is not patched; returns the provenance entries for fields the dataset DID write.
+   */
+  const resolveAdminFields = (slug: string, node: NodeRow, d: Record<string, any>): Record<string, FieldProvenance> => {
+    const written: Record<string, FieldProvenance> = {};
+    const prov = node.field_provenance ?? {};
+    const open: { field: string; admin_value: unknown; incoming_value: unknown; edited_at: string | null; edited_by: string | null; revision: number | null }[] = [];
+    for (const f of EDITABLE_NODE_FIELDS) {
+      const cur = fieldCur(node, f);
+      const inc = fieldInc(d, f);
+      if (canonicalJson(cur) === canonicalJson(inc)) continue;
+      const p = prov[f];
+      if (p?.source === 'admin') {
+        const choice = decisions[slug]?.field_conflicts?.[f];
+        if (choice === 'accept_incoming') {
+          written[f] = { source: 'dataset', wave };
+        } else {
+          restoreField(d, node, f);
+          if (!choice) open.push({ field: f, admin_value: cur, incoming_value: inc, edited_at: p.at ?? null, edited_by: p.by ?? null, revision: p.revision ?? null });
+        }
+      } else {
+        written[f] = { source: 'dataset', wave };
+      }
+    }
+    if (open.length) {
+      if (shadow) defaulted.push({ code: 'field_conflict', slug, applied: 'keep_admin', count: open.length });
+      else blocking.push({ code: 'field_conflict', slug, uid: node.id, name: node.name, fields: open, options: ['keep_admin', 'accept_incoming'] });
+    }
+    return written;
+  };
+
   // strong-identifier ownership while adding: key -> owning node id (active nodes only)
   const owner = new Map<string, string>();
   for (const [k, ids] of strongOwners) for (const id of ids) if (nodeById.get(id)?.status === 'active') owner.set(k, id);
@@ -561,12 +669,14 @@ export function planApply(input: PlanInput): ApplyPlan {
     if (b.node) {
       const node = b.node;
       nodeId = node.id;
-      const d = desiredFields(n, b.idx, want, node.metadata ?? {}, rank);
+      const d: Record<string, any> = desiredFields(n, b.idx, want, node.metadata ?? {}, rank);
+      const provPatch = resolveAdminFields(slug, node, d);
       const patch: Partial<NodeRow> = {};
       for (const [k, v] of Object.entries(d)) {
         const cur = (node as any)[k];
         if (k === 'metadata' ? canonicalJson(cur ?? {}) !== canonicalJson(v) : cur !== v) (patch as any)[k] = v;
       }
+      if (Object.keys(provPatch).length && Object.keys(patch).length) patch.field_provenance = { ...(node.field_provenance ?? {}), ...provPatch };
       if (node.status !== 'active') {
         Object.assign(patch, { status: 'active', archived_in_wave: null, archived_at: null });
         summary.reactivated++;
@@ -630,21 +740,30 @@ export function planApply(input: PlanInput): ApplyPlan {
   for (const b of bindings.values()) if (b.node) boundIds.add(b.node.id);
   const archives = state.nodes.filter((n) => n.status === 'active' && !boundIds.has(n.id) && !loserIds.has(n.id)).map((n) => n.id);
   const activeCount = state.nodes.filter((n) => n.status === 'active').length;
-  const threshold = Math.max(20, Math.floor(activeCount * 0.1));
+  const th = archiveThreshold(activeCount, input.baseStatus);
+  const threshold = th.threshold;
+  const wouldArchive = archives.length;
   // Archiving is never silent: ANY archived node needs the operator's explicit acknowledgement.
-  // `large` marks the old mass-archive case (more than max(20, 10%) of the active graph) so the UI can warn harder.
+  // `large` marks more than the applicable threshold (max(20, 10%) normally; max(5, 5%) when the draft's base is stale
+  // or unknown) of the active graph: the UI warns harder AND the acknowledgement must carry the exact count, so a
+  // confirmation cannot be reused for a bigger archive. This can only make the guard stricter than a plain boolean ack.
   // Strict mode blocks until acknowledged. Shadow mode (the automatic apply after a dataset-mode publish) must not
   // fail the publish, so without the acknowledgement it leaves those nodes active and records the skip.
   let archiveSkipped = false;
-  if (archives.length > 0) {
-    const large = archives.length > threshold;
-    if (!ack.mass_archive) {
+  const large = wouldArchive > threshold;
+  if (wouldArchive > 0) {
+    const acknowledged = ack.mass_archive && (!large || ack.archive_count === wouldArchive);
+    if (!acknowledged) {
       if (shadow) {
         archiveSkipped = true;
-        defaulted.push({ code: 'archive_not_acknowledged', slug: '*', applied: 'not_performed', count: archives.length });
+        defaulted.push({ code: 'archive_not_acknowledged', slug: '*', applied: 'not_performed', count: wouldArchive });
       } else {
         const sample = archives.slice(0, 20).map((id) => nodeById.get(id)?.slug ?? id);
-        blocking.push({ code: 'mass_archive', archive_count: archives.length, threshold, large, sample, options: ['ack.mass_archive'] });
+        blocking.push({
+          code: 'mass_archive', archive_count: wouldArchive, threshold, threshold_applied: th.applied, standard_threshold: th.standard, stale_threshold: th.stale,
+          base_status: input.baseStatus ?? null, large, sample, options: ['ack.mass_archive'],
+          ...(ack.mass_archive && large ? { reason: 'count_mismatch' } : {}),
+        });
       }
     } else if (shadow && large) {
       defaulted.push({ code: 'mass_archive', slug: '*', applied: 'applied' });
@@ -669,10 +788,32 @@ export function planApply(input: PlanInput): ApplyPlan {
   const shortlist = planShortlist(dataset.shortlist, bound, state.groups, state.items);
   summary.shortlist_changed = shortlist.changed ? 1 : 0;
 
+  // ── read-only tombstone diff for the review UI ────────────────────────
+  const cap = <T>(l: T[]) => l.slice(0, TOMBSTONE_LIST_CAP);
+  const reactivatedNodes: TombstoneNodeRef[] = [];
+  for (const b of bindings.values()) if (b.node && !b.blocked && !b.secondary && b.node.status !== 'active') reactivatedNodes.push(ref(b.node));
+  const archivedNodes = archives.map((id) => nodeById.get(id)).filter((x): x is NodeRow => !!x).map(ref);
+  const edgeById = new Map(state.edges.map((e) => [e.id, e]));
+  const edgeRef = (e: EdgeRow): TombstoneEdgeRef => ({
+    id: e.id, public_id: e.public_id, from: nodeById.get(e.source_node_id)?.slug ?? e.source_node_id, to: nodeById.get(e.target_node_id)?.slug ?? e.target_node_id, relation: e.relation,
+  });
+  const edgesReactivated = edges.updates.filter((u) => u.patch.status === 'active').map((u) => edgeById.get(u.id)).filter((x): x is EdgeRow => !!x).map(edgeRef);
+  const edgesRetired = edges.retires.map((id) => edgeById.get(id)).filter((x): x is EdgeRow => !!x).map(edgeRef);
+  const resolved = [...mergedResolved.values()];
+  const tombstones: TombstoneDiff = {
+    nodes_reactivated: cap(reactivatedNodes), nodes_archived: cap(archivedNodes), merged_resolved: cap(resolved),
+    edges_reactivated: cap(edgesReactivated), edges_retired: cap(edgesRetired),
+    totals: { nodes_reactivated: reactivatedNodes.length, nodes_archived: archivedNodes.length, merged_resolved: resolved.length, edges_reactivated: edgesReactivated.length, edges_retired: edgesRetired.length },
+  };
+  const archive_guard: ArchiveGuard = {
+    threshold, applied: th.applied, standard_threshold: th.standard, stale_threshold: th.stale, base_status: input.baseStatus ?? null,
+    active_nodes: activeCount, would_archive: wouldArchive, large,
+  };
+
   return {
     mode, wave, blocking: blocking.length > 0, blocking_items: blocking, warnings, defaulted, error, summary,
     creates: creates.filter((c) => !c.id.startsWith('blocked:')), updates, slugRewrites, aliasAdds, aliasDeletes, identAdds,
-    merges: performed, archives, bindings: bound, edges, shortlist,
+    merges: performed, archives, bindings: bound, edges, shortlist, tombstones, archive_guard,
   };
 }
 
