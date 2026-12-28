@@ -1,11 +1,31 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { CalloutSettings, RecPayload } from '@/lib/recommendations';
+import type { CalloutSettings, ReadingListFlag, RecPayload } from '@/lib/recommendations';
 import GalaxyCanvas, { type ReadoutInfo } from './GalaxyCanvas';
 import { Catalogue } from './Catalogue';
 import { SupportCallouts } from './SupportCallouts';
 import { SuggestionForm } from './SuggestionForm';
+import { ReadingListProvider, useReadingList } from './ReadingListContext';
+import { ImportDrawer } from './ImportDrawer';
+import { FocusToggle } from './FocusToggle';
+import { FocusPills } from './FocusPills';
+import { useOverlay } from './useOverlay';
+import { closeTopOverlay } from '@/lib/overlayStack';
+import {
+  allRoles,
+  buildFocusModel,
+  effectivePill,
+  emphasizedRoles,
+  focusAnnouncement,
+  focusEligible,
+  pinSurvives,
+  readFocusPref,
+  readPillPref,
+  writeFocusPref,
+  writePillPref,
+  type FocusPill,
+} from '@/lib/readingList/focusSets';
 
 type DrawerMode = 'compact' | 'tall' | 'collapsed';
 
@@ -17,6 +37,8 @@ interface Props {
   callouts: CalloutSettings;
   turnstileSiteKey: string | null;
   wave?: number;
+  /** Public `features.reading_list`. Missing or `off`: no reading-list code runs and the markup is unchanged. */
+  readingList?: ReadingListFlag;
 }
 
 const hdrBtn = (active: boolean) =>
@@ -27,7 +49,45 @@ const hdrBtn = (active: boolean) =>
  * `lockedId` is the pinned node (a card click, or a click on a node in the galaxy). Hovering a node
  * inside the canvas is handled by the canvas and never changes either.
  */
-export function RecommendationsExplorer({ title, payload, callouts, turnstileSiteKey, wave }: Props) {
+/** The import drawer, mounted inside the provider (so it only exists when the reading list is not off). */
+function ImportHost({ nodes }: { nodes: RecPayload['nodes'] }) {
+  const rl = useReadingList();
+  if (!rl || !rl.userId || !rl.list) return null;
+  return (
+    <ImportDrawer
+      open={rl.importOpen}
+      onClose={() => rl.setImportOpen(false)}
+      userId={rl.userId}
+      existing={rl.list.items}
+      keepUnmatched={rl.list.profile.keep_unmatched}
+      nodes={nodes}
+      onDone={rl.reload}
+    />
+  );
+}
+
+export function RecommendationsExplorer({ title, payload, callouts, turnstileSiteKey, wave, readingList = 'off' }: Props) {
+  const body = <ExplorerBody title={title} payload={payload} callouts={callouts} turnstileSiteKey={turnstileSiteKey} wave={wave} />;
+  if (readingList === 'off') return body;
+  return (
+    <ReadingListProvider flag={readingList} nodes={payload.nodes} edges={payload.edges}>
+      {body}
+      <ImportHost nodes={payload.nodes} />
+    </ReadingListProvider>
+  );
+}
+
+/** Esc belongs to an editable field, unless that field lives inside an open dialog (the suggest form, the import drawer). */
+function ownsEscape(t: EventTarget | null): boolean {
+  const el = t as HTMLElement | null;
+  if (!el || !el.tagName) return false;
+  const editable = ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName) || el.isContentEditable || !!el.closest?.('[contenteditable=""],[contenteditable="true"]');
+  return editable && !el.closest?.('[role="dialog"]');
+}
+
+function ExplorerBody({ title, payload, callouts, turnstileSiteKey, wave }: Omit<Props, 'readingList'>) {
+  // Null while the reading list is off: no Focus code path then runs and the markup is exactly today's.
+  const rl = useReadingList();
   const [drawerMode, setDrawerMode] = useState<DrawerMode>('compact');
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [lockedId, setLockedId] = useState<string | null>(null);
@@ -35,6 +95,30 @@ export function RecommendationsExplorer({ title, payload, callouts, turnstileSit
   const [reveal, setReveal] = useState<{ id: string; seq: number } | null>(null);
   const [drawerPx, setDrawerPx] = useState(0);
   const drawerRef = useRef<HTMLDivElement>(null);
+
+  // ---- Graph Focus (PRD 17, section 10) ----
+  const [focusPref, setFocusPref] = useState(false); // the persisted `rec.focus`, applied only while eligible
+  const [pillPref, setPillPref] = useState<FocusPill | null>(null);
+  const [focusMsg, setFocusMsg] = useState('');
+  const hasRl = !!rl;
+  useEffect(() => {
+    if (!hasRl) return;
+    setFocusPref(readFocusPref());
+    setPillPref(readPillPref());
+  }, [hasRl]);
+  // Consecutive messages always differ (on, pill changes, off), so each change is spoken by the polite live region.
+  const announce = setFocusMsg;
+
+  const focusModel = useMemo(() => (rl?.scoring ? buildFocusModel(rl.scoring, payload.edges) : null), [rl?.scoring, payload.edges]); // eslint-disable-line react-hooks/exhaustive-deps
+  const signedInReady = rl?.slot === 'control';
+  const eligible = signedInReady && focusEligible(focusModel);
+  const focusOn = eligible && focusPref;
+  const pill: FocusPill = focusModel ? effectivePill(pillPref, focusModel.counts) : 'all';
+  const focusRoles = useMemo(() => {
+    if (!focusModel || !signedInReady) return undefined;
+    const roles = focusOn ? emphasizedRoles(focusModel, pill) : allRoles(focusModel);
+    return roles.size > 0 ? roles : undefined;
+  }, [focusModel, signedInReady, focusOn, pill]);
 
   const activeId = hoveredId ?? lockedId;
   const canSuggest = !!turnstileSiteKey && payload.nodes.some((n) => n.type !== 'book');
@@ -76,12 +160,50 @@ export function RecommendationsExplorer({ title, payload, callouts, turnstileSit
   );
   const toggleLock = useCallback((id: string) => setLockedId((prev) => (prev === id ? null : id)), []);
 
+  const exitFocus = useCallback(() => {
+    setFocusPref(false);
+    writeFocusPref(false);
+    announce('Focus off');
+  }, [announce]);
+  const toggleFocus = () => {
+    if (focusOn) return exitFocus();
+    if (!focusModel) return;
+    setFocusPref(true);
+    writeFocusPref(true);
+    announce(focusAnnouncement(focusModel, pill)); // any pin is kept as it is
+  };
+  const choosePill = (p: FocusPill) => {
+    if (!focusModel || p === pill) return;
+    setPillPref(p);
+    writePillPref(p);
+    // A pin outside the new emphasized set clears; Focus stays on.
+    if (lockedId && !pinSurvives(focusModel, p, lockedId)) setLockedId(null);
+    announce(focusAnnouncement(focusModel, p));
+  };
+
+  // The suggest form is an overlay like the import drawer and the popovers: Esc closes the topmost one only.
+  useOverlay(suggestOpen, () => setSuggestOpen(false));
+
+  // ONE ordered Escape handler (PRD 17, D21 / 10.3). Do not add a second keydown listener: one press must do one thing.
+  const escState = useRef({ focusOn, lockedId });
+  escState.current = { focusOn, lockedId };
   useEffect(() => {
-    if (!suggestOpen) return;
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setSuggestOpen(false);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      // 0. Fields own Esc (the catalogue search clears itself); so do IME composition and handled events.
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || ownsEscape(e.target)) return;
+      // 1. An open overlay closes first, the topmost only.
+      if (closeTopOverlay()) return;
+      const { focusOn: fOn, lockedId: pin } = escState.current;
+      // 2. Focus on with a pin: clear the pin and stay in Focus.
+      if (fOn && pin) return setLockedId(null);
+      // 3. Focus on, no pin: back to Ambient (same as the toggle).
+      if (fOn) return exitFocus();
+      // 4. Otherwise nothing.
+    };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [suggestOpen]);
+  }, [exitFocus]);
 
   const collapsed = drawerMode === 'collapsed';
 
@@ -114,6 +236,18 @@ export function RecommendationsExplorer({ title, payload, callouts, turnstileSit
             {lockedId && (
               <button type="button" onClick={() => setLockedId(null)} className={hdrBtn(false)}>Unpin</button>
             )}
+            {rl && !collapsed && (
+              <FocusToggle
+                slot={rl.slot}
+                eligible={!!eligible}
+                pressed={focusOn}
+                onToggle={toggleFocus}
+                signInHref={rl.signInHref}
+                registerHref={rl.registerHref}
+                hasOnlyOffGraph={!!rl.list && (rl.list.items.length > 0 || rl.list.counts.archived > 0 || rl.list.counts.unmatched > 0)}
+                onImport={() => rl.setImportOpen(true)}
+              />
+            )}
             {!collapsed && (
               <button type="button" onClick={() => setDrawerMode(drawerMode === 'compact' ? 'tall' : 'compact')} className={hdrBtn(drawerMode === 'tall')}>
                 {drawerMode === 'compact' ? 'Tall view' : 'Compact view'}
@@ -125,6 +259,8 @@ export function RecommendationsExplorer({ title, payload, callouts, turnstileSit
           </div>
         </div>
 
+        {focusOn && !collapsed && focusModel && <FocusPills value={pill} counts={focusModel.counts} onChange={choosePill} />}
+
         <GalaxyCanvas
           nodes={payload.nodes}
           edges={payload.edges}
@@ -135,6 +271,8 @@ export function RecommendationsExplorer({ title, payload, callouts, turnstileSit
           visible={!collapsed}
           pinned={!!lockedId}
           onCanvasClick={onCanvasClick}
+          focusEnabled={focusOn}
+          focusRoles={focusRoles}
         />
 
         <SupportCallouts settings={callouts} onSuggest={canSuggest ? () => setSuggestOpen(true) : undefined} />
@@ -142,6 +280,7 @@ export function RecommendationsExplorer({ title, payload, callouts, turnstileSit
 
       <div className="sr-only" role="status" aria-live="polite">
         {pinnedNode ? `Pinned ${pinnedNode.name}, ${degree.get(pinnedNode.id) ?? 0} connections.` : ''}
+        {rl && <span data-testid="focus-live">{focusMsg}</span>}
       </div>
 
       <div className="container mx-auto max-w-6xl px-4 pb-14 pt-5">

@@ -1,3 +1,4 @@
+import { clearReadingListDevice } from '@/lib/readingList/localStore';
 import axios, { AxiosError, InternalAxiosRequestConfig } from 'axios';
 
 // In the browser, use the proxy path so all requests stay on the same origin.
@@ -116,6 +117,7 @@ api.interceptors.response.use(
         setAccessToken(null);
         if (typeof window !== 'undefined') {
           localStorage.removeItem('refresh_token');
+          clearReadingListDevice(); // D23: every refresh_token-clearing path wipes the on-device reading-list store
           window.location.href = '/auth/login';
         }
       }

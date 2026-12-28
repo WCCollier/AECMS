@@ -362,7 +362,7 @@ export function Nodes() {
 interface Verify { ok: boolean; error?: string; counts: Record<string, number>; blocking_items?: number; defaulted_decisions?: number; second_apply_changes?: number; mode?: 'dataset_parity' | 'tables_integrity'; graph_revision?: number; changes_since_publish?: number; payload_comparison_informational?: boolean; read_model_matches_tables?: boolean; rehearsal: { recorded: boolean; kind: string | null; at: string | null } }
 
 export function GraphHealth() {
-  const { data: flags, mutate: mutateFlags } = useSWR<{ graph_source: 'dataset' | 'tables' }>('/recommendations/admin/flags', fetcher);
+  const { data: flags, mutate: mutateFlags } = useSWR<{ graph_source: 'dataset' | 'tables'; reading_list?: 'off' | 'owner' | 'on' }>('/recommendations/admin/flags', fetcher);
   const [verify, setVerify] = useState<Verify | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<Msg>(null);
@@ -391,6 +391,13 @@ export function GraphHealth() {
       await mutateFlags();
       setMsg({ kind: 'ok', text: `Graph source set to ${graph_source}. It can take a minute to apply.` });
     });
+  const setReadingList = (reading_list: 'off' | 'owner' | 'on') =>
+    act(async () => {
+      await adminApi.put('/recommendations/admin/flags', { reading_list });
+      await mutateFlags();
+      setMsg({ kind: 'ok', text: `Reading list set to ${reading_list}. It can take a minute to apply.` });
+    });
+  const readingList = flags?.reading_list ?? 'off';
   return (
     <div className="space-y-4">
       <h2 className="font-semibold">Graph health</h2>
@@ -418,6 +425,17 @@ export function GraphHealth() {
         <div className="flex gap-2">
           <button type="button" className={secondary} disabled={busy || flags?.graph_source === 'tables'} onClick={() => setSource('tables')}>Switch to tables</button>
           <button type="button" className={secondary} disabled={busy || flags?.graph_source === 'dataset'} onClick={() => setSource('dataset')}>Switch back to dataset</button>
+        </div>
+      </div>
+      <div className="space-y-1">
+        <p className="text-sm">Reading list: <strong>{flags ? readingList : '…'}</strong></p>
+        <p className="text-xs text-text-muted">Off hides every reading-list control. Owner shows it to the Owner account only. On shows it to every signed-in member.</p>
+        <div className="flex gap-2">
+          {(['off', 'owner', 'on'] as const).map((m) => (
+            <button key={m} type="button" className={secondary} disabled={busy || !flags || readingList === m} onClick={() => setReadingList(m)}>
+              {m === 'off' ? 'Turn off' : m === 'owner' ? 'Owner only' : 'Turn on'}
+            </button>
+          ))}
         </div>
       </div>
       <Message m={msg} />

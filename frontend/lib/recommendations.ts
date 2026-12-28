@@ -52,9 +52,20 @@ export interface RecPayload {
   shortlist?: RecShortlistGroup[];
 }
 
+/** Public tri-state of `recommendations.reading_list`: a rendering hint only, every endpoint enforces the key itself. */
+export type ReadingListFlag = 'off' | 'owner' | 'on';
+
 export interface RecGraphResponse {
   published: boolean;
+  /** Absent before Phase 32 PR 1 and in cached pages: treated as `off`. */
+  features?: { reading_list?: string };
   dataset: null | { id: string; wave: number; generated_at: string; published_at: string | null; payload: RecPayload; stats: unknown };
+}
+
+/** Missing or unrecognised means `off`. */
+export function readingListFlag(graph: Pick<RecGraphResponse, 'features'> | null | undefined): ReadingListFlag {
+  const v = graph?.features?.reading_list;
+  return v === 'owner' || v === 'on' ? v : 'off';
 }
 
 export const CALLOUT_DEFAULTS = {

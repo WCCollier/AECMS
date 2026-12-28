@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import api, { getErrorMessage } from '@/lib/api';
+import { peekReturnPath } from '@/lib/returnPath';
 import { Button, Input, Card, CardHeader, CardTitle, CardDescription, CardContent, CardFooter } from '@/components/ui';
 
 type VerificationStatus = 'loading' | 'success' | 'error' | 'no-token';
@@ -14,6 +15,9 @@ export function VerifyEmailPageClient() {
 
   const [status, setStatus] = useState<VerificationStatus>('loading');
   const [errorMessage, setErrorMessage] = useState('');
+  const [approvalPending, setApprovalPending] = useState(false);
+  // The path the visitor came from before registering (same browser only), carried to the sign-in link.
+  const [loginHref, setLoginHref] = useState('/auth/login');
   const [resendEmail, setResendEmail] = useState('');
   const [resendStatus, setResendStatus] = useState<'idle' | 'sending' | 'sent'>('idle');
 
@@ -25,7 +29,11 @@ export function VerifyEmailPageClient() {
 
     const verifyEmail = async () => {
       try {
-        await api.get(`/auth/verify-email?token=${encodeURIComponent(token)}`);
+        const res = await api.get<{ approval_pending?: boolean }>(`/auth/verify-email?token=${encodeURIComponent(token)}`);
+        const pending = res.data?.approval_pending === true;
+        setApprovalPending(pending);
+        const stored = peekReturnPath();
+        if (!pending && stored) setLoginHref(`/auth/login?from=${encodeURIComponent(stored)}`);
         setStatus('success');
       } catch (error) {
         setStatus('error');
@@ -77,7 +85,9 @@ export function VerifyEmailPageClient() {
             <div className="flex flex-col items-center gap-4 py-8">
               <SuccessIcon />
               <p className="text-foreground/70">
-                Your email has been successfully verified. You can now sign in to your account.
+                {approvalPending
+                  ? "Your account is awaiting approval. You'll need to sign in once it's approved."
+                  : 'Your email has been successfully verified. You can now sign in to your account.'}
               </p>
             </div>
           )}
@@ -134,13 +144,13 @@ export function VerifyEmailPageClient() {
 
         <CardFooter className="flex flex-col gap-4">
           {status === 'success' && (
-            <Link href="/auth/login" className="w-full">
+            <Link href={loginHref} className="w-full">
               <Button className="w-full">Sign In</Button>
             </Link>
           )}
 
           {needsResend && (
-            <Link href="/auth/login" className="w-full">
+            <Link href={peekReturnPath() ? `/auth/login?from=${encodeURIComponent(peekReturnPath() as string)}` : '/auth/login'} className="w-full">
               <Button variant="outline" className="w-full">
                 Back to Login
               </Button>

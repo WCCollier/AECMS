@@ -1,9 +1,9 @@
 import { NestFactory } from '@nestjs/core';
 import { ValidationPipe } from '@nestjs/common';
 import { AppModule } from './app.module';
-import express from 'express';
 import { config as dotenvConfig } from 'dotenv';
 import { resolve } from 'path';
+import { configureBodyParsers } from './body-parsers';
 
 // Load .env with override: true so file values win over Codespaces injected secrets.
 // This lets us update STRIPE_WEBHOOK_SECRET in .env without restarting the Codespace.
@@ -29,13 +29,7 @@ async function bootstrap() {
   // Stripe's signature verification requires the exact raw bytes of the body.
   const app = await NestFactory.create(AppModule, { bodyParser: false });
 
-  // Raw buffer for webhook signature verification — must be registered before express.json().
-  app.use('/payments/webhooks/stripe', express.raw({ type: 'application/json' }));
-  app.use('/email/webhooks/resend', express.raw({ type: 'application/json' }));
-
-  // JSON parser for all other endpoints.
-  app.use(express.json({ limit: '10mb' }));
-  app.use(express.urlencoded({ extended: true }));
+  configureBodyParsers(app);
 
   app.enableCors({
     origin: getAllowedOrigins(),

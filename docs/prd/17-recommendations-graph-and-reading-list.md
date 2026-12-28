@@ -1,6 +1,6 @@
 # PRD 17 — Recommendations Relational Graph, Reading List and Graph Focus
 
-**Phase 32 · Status: 🚧 IN PROGRESS** (PRD v3 signed off 2026-12-27; **PR 0 in development, not deployed**; PR 1 and PR 2 not started)
+**Phase 32 · Status: 🚧 IN PROGRESS** (PRD v3 signed off 2026-12-27; **PR 0, PR 1 and PR 2 built locally, not deployed**; PR 2 is frontend only and is stacked on PR 1)
 **Requested:** 2026-12-27
 **Deployed:** —
 **Plan:** `docs/phases/PHASE_32_PLAN.md`
@@ -19,9 +19,9 @@
   - PRD v1 was drafted from the blueprint.
   - QA round 1 produced v2.
   - QA round 2 produced this v3.
-- **State.** Signed off by Boss on 2026-12-27 and promoted to Phase 32. PR 0 is being built; PR 1 and PR 2 have not started. The remaining open items at the end of section 13 keep their stated defaults unless Boss overrides them.
+- **State.** Signed off by Boss on 2026-12-27 and promoted to Phase 32. PR 0, PR 1 and PR 2 are built locally and not yet deployed. The remaining open items at the end of section 13 keep their stated defaults unless Boss overrides them.
 - **Assumptions that remain open.** Each is tracked in section 13 and gated by a build-time check, not by further review:
-  1. **Goodreads and StoryGraph CSV headers [U] (R1).** They come from public documentation and memory. Pre-flight 9.0 validates them against real exports before any parser work.
+  1. **Goodreads and StoryGraph CSV headers (R1).** Goodreads is now **[V]** against a real export (9.0, 9.6). StoryGraph stays **[U]** and its adapter is deferred.
   2. **body-parser 2.2.2 skip behaviour [U] (R16).** The route-scoped 1 MB JSON parser relies on it. Two e2e tests pin the behaviour (12.2).
   3. **Prisma drift on guarded constraints [U] (R8).** The `DO $$ … duplicate_object` guards are unused elsewhere in the repo. They must pass `prisma migrate diff` in a throwaway database.
   4. **Neon cold-start duration [U] (R7).** The warm-up and timeouts are sized by assumption. Apply duration is monitored after Deploy A.
@@ -43,6 +43,8 @@ Today the recommendations graph is one JSON document per published dataset, and 
 | 2026-12-27 | draft | PRD v2: QA round 1 applied |
 | 2026-12-27 | draft | PRD v3: QA round 2 applied (rehearsal without publishing, re-cutover gate, owner-mode gap, off-memory expiry, Goodreads `detect()` subset, consistency sweep, review status) |
 | 2026-12-27 | in development | Boss promoted the whole 3-PR spec to Phase 32 ("Call the whole thing a new phase and start on 0"); filed as PRD 17. PR 0 build started. |
+| 2026-12-27 | in development | PR 1 (reading list) built locally on `feat/phase-recommendations-graph-pr1`; Goodreads header verified against a real export (9.0, 9.6); not deployed. |
+| 2026-12-27 | in development | PR 2 (Graph Focus and picking, frontend only) built locally on `feat/phase-recommendations-graph-pr2`, stacked on PR 1; not deployed. No backend, Prisma or migration change. |
 
 ---
 
@@ -872,13 +874,13 @@ docs/                                                          — see 12.1 item
 
 ## 9. PR 1: Logged-in Reading List
 
-### 9.0 Pre-flight (must complete before parser work)
+### 9.0 Pre-flight (completed 2026-12-27)
 
-1. Boss supplies a real Goodreads export CSV with review and private-note columns blanked, and ideally a StoryGraph export. They are committed as `frontend/lib/readingList/__fixtures__/goodreads-export.csv` (and `storygraph-export.csv`). They must contain no personal review text.
-2. Add a test that asserts the actual header row against the adapter's expected headers (the **9.6** table) and that `detect()` accepts the real fixture. **Any divergence is fixed in the adapter first.** If no StoryGraph fixture is supplied, only the adapter interface ships and the StoryGraph adapter is deferred.
-3. Run the `/account` page-slug check from 6.3.
-4. ~~Confirm `AuthContext.register()` stores no tokens~~ **Done (6.2, `AuthContext.tsx:85-93`).** A regression test replaces the manual check.
-5. Locate every code path that removes `refresh_token` from `localStorage` (for D23), for example the API client's refresh-failure handler.
+1. **Goodreads fixture: done.** Boss supplied a real export (3 data rows, review and private-note columns blank). It is committed byte-identical as `frontend/lib/readingList/__fixtures__/goodreads-export.csv`. **No StoryGraph export was supplied, so only the adapter interface ships and the StoryGraph adapter is deferred.**
+2. **Header test: done.** `frontend/__tests__/lib/readingList/goodreads.test.ts` asserts the real header row (23 columns, section 9.6) and that `detect()` accepts the fixture, accepts it with every optional column removed, rejects a StoryGraph-shaped header and rejects a header missing `Exclusive Shelf`.
+3. **`/account` page-slug check: not done (no access to staging or production from the build environment).** The Next route `app/(site)/account` wins over the catch-all regardless, and `account` is already pinned in `RESERVED_SLUGS` tests (`backend/src/pages/pages.service.spec.ts`). **Boss or the deployer must still run `pages WHERE parent_id IS NULL AND slug='account' AND deleted_at IS NULL` on staging and production before deploy.**
+4. ~~Confirm `AuthContext.register()` stores no tokens~~ Done; a regression test now guards it (`__tests__/contexts/AuthContext.readingList.test.tsx`).
+5. **`refresh_token` removal paths: located.** The API client's refresh-failure handler (`frontend/lib/api.ts`) and `AuthContext.logout`; account deletion calls `logout()`. Both now call `clearReadingListDevice()`.
 
 ### 9.1 Prisma schema (PR 1)
 
@@ -952,7 +954,7 @@ Flattened children (loser had merged children) run the same hook once per child,
 
 ### 9.2 SQL migration (PR 1)
 
-File: `backend/prisma/migrations/20261227120000_user_reading_items/migration.sql` (re-check that the timestamp sorts after PR 0's, and that PR 0 is deployed first because of the FK to `recommendation_nodes`). New tables only, with no `role_capabilities` writes (D1). The migration lint test from 8.7 applies.
+File: `backend/prisma/migrations/20261228120000_user_reading_items/migration.sql` (re-check that the timestamp sorts after PR 0's, and that PR 0 is deployed first because of the FK to `recommendation_nodes`). New tables only, with no `role_capabilities` writes (D1). The migration lint test from 8.7 applies.
 
 ```sql
 CREATE TABLE IF NOT EXISTS "user_reading_profiles" (
@@ -1146,11 +1148,13 @@ interface ImportedBook {
 }
 ```
 
-**Header lists are unverified and gated by pre-flight (D12).** Everything below in this subsection that names a column, a column order or a header row is **[U]**: it was reconstructed from public documentation and memory, and nothing in the repo confirms it. No parser or adapter work starts until pre-flight 9.0 compares it with a real export. Where the fixture differs, the fixture wins and this section is corrected first.
+**Goodreads header is verified [V]; StoryGraph is not (D12).** The Goodreads row below was checked against a real export (`frontend/lib/readingList/__fixtures__/goodreads-export.csv`: UTF-8, no BOM, LF line endings, 3 data rows). The fixture wins over any earlier text. The StoryGraph list stays **[U]** and its adapter is deferred until a fixture exists.
 
-*Goodreads library export* header row (**unverified [U]**), in order:
+*Goodreads library export* header row (**verified [V]**), 23 columns in this order:
 
-`Book Id, Title, Author, Author l-f, Additional Authors, ISBN, ISBN13, My Rating, Average Rating, Publisher, Binding, Number of Pages, Year Published, Original Publication Year, Date Read, Date Added, Bookshelves, Bookshelves with positions, Exclusive Shelf, My Review, Spoiler, Private Notes, Read Count, Recommended For, Recommended By, Owned Copies, Original Purchase Date, Original Purchase Location, Condition, Condition Description, BCID`
+`Book Id, Title, Author, Author l-f, Additional Authors, ISBN, ISBN13, My Rating, Publisher, Binding, Number of Pages, Year Published, Original Publication Year, Date Read, Date Added, Bookshelves, Bookshelves with positions, Exclusive Shelf, My Review, Spoiler, Private Notes, Read Count, Owned Copies`
+
+Findings: the real export has **no** `Average Rating`, `Recommended For`, `Recommended By`, `Original Purchase Date`, `Original Purchase Location`, `Condition`, `Condition Description` or `BCID` columns (the earlier list from memory had them). All four required and all five optional columns match verbatim. Raw ISBN cells appear as `"=""0999571222"""` and `"="""""` (empty); one row has an empty ISBN and ISBN13, and one has a 979- ISBN-13 with no ISBN-10. `My Review`, `Spoiler` and `Private Notes` were blank in the sample, and the `Bookshelves` columns carry tag-like text, not review text. Series suffixes seen in titles: `(After Moses #1)` (no comma) and `(The Shadows of Time Book 1)`; the `(Series, #3)` shape is covered by synthetic vectors. The normalizer's series rule is now `\s*\([^()]*(?:#\s*\d+|\bBook\s+\d+)[^()]*\)\s*$` (i), which strips all three shapes.
 
 - **`detect()` required subset: `Title`, `Author`, `My Rating`, `Exclusive Shelf`** (order-independent, trimmed, case-sensitive match; unknown extra columns are ignored). These four are the minimum needed to import the `read` shelf, and they tell a Goodreads file apart from a StoryGraph file (StoryGraph has `Authors` and `Read Status`, and neither `Author` nor `Exclusive Shelf`).
 - **`detect()` must not depend on any optional column.** The columns the adapter reads but tolerates being absent are `Book Id`, `ISBN`, `ISBN13`, `Additional Authors` and `Date Read`. When one is missing it is treated as empty: no `Book Id` → unmatched rows use a `tk:` key instead of `gr:`; no ISBN columns → matching falls to title and author; no `Date Read` → `read_at` is null. Pre-flight may adjust the required subset only by replacing a column with another one the real export always contains, and **never by adding a column the adapter treats as optional**.
@@ -1161,7 +1165,7 @@ interface ImportedBook {
 - `My Rating` `0` means unrated. `Date Read` `2023/05/14` → `2023-05-14`, and empty → null.
 - Title: strip a trailing series suffix `(Series, #3)` for the match key and keep the raw title for display. Author: use `Author` (First Last), not `Author l-f`. `Additional Authors` is stored for a secondary author match only.
 
-*StoryGraph export* header row (**unverified [U] and more uncertain; the adapter ships only with a fixture**):
+*StoryGraph export* header row (**unverified [U]; adapter deferred, no fixture supplied**):
 
 `Title, Authors, Contributors, ISBN/UID, Format, Read Status, Date Added, Last Date Read, Dates Read, Read Count, Moods, Pace, Character- or Plot-Driven?, Strong Character Development?, Loveable Characters?, Diverse Characters?, Flawed Characters?, Star Rating, Review, Content Warnings, Content Warning Description, Tags, Owned?`
 
@@ -1282,7 +1286,7 @@ Patch S ships separately and first; its files are listed in 9.5 (`frontend/lib/s
 
 ```
 backend/prisma/schema.prisma                                       — UserReadingItem, UserReadingProfile; User relations; RecommendationNode.reading_items
-backend/prisma/migrations/20261227120000_user_reading_items/migration.sql
+backend/prisma/migrations/20261228120000_user_reading_items/migration.sql
 backend/src/common/user-throttler.guard.ts                         — moved from digital-products (re-export left at old path)
 backend/src/recommendations/reading-list/reading-list.controller.ts— routes in 9.4 (+ match-index)
 backend/src/recommendations/reading-list/reading-list.constants.ts — exported import-route path constant (controller + main.ts)
@@ -1532,11 +1536,11 @@ Each item is checkable by an automated test unless tagged **(manual)**.
 - [ ] Worked examples 1, 2 and 3 in 9.8 are reproduced by the unit tests to 3 decimals, and the tests run over both weight sets (the default set is the negative one).
 
 **PR 2**
-- [ ] Focus is off by default, persists per browser, and is enabled only when the My Reads set is non-empty.
-- [ ] Pills are 12 / 20 / 40-capped, and a pill change clears a pin that is outside the new set.
-- [ ] Every state-machine row in 10.3 is covered by a test, including Esc: with an overlay open Esc closes only the overlay; with a pin Esc clears only the pin; with neither Esc exits Focus to Ambient and removes `rec.focus`; Esc in an input, during IME composition, or when `defaultPrevented` does nothing; a suggest form open together with a pin closes the form on the first Esc and clears the pin on the second; with Focus off Esc changes nothing.
-- [ ] `pickNode` with `focus` omitted passes every existing test. The new cases pass for touch 28, pen 22 and mouse 18.
-- [ ] Each of the three roles maps to a distinct marker geometry (unit test on the draw routine) and the aria-live region announces "Focus on: …" and "Focus off". Markers are static under `prefers-reduced-motion` (unit test on the animation flag). **(manual)** grayscale screenshot review.
+- [x] Focus is off by default, persists per browser, and is enabled only when the My Reads set is non-empty.
+- [x] Pills are 12 / 20 / 40-capped, and a pill change clears a pin that is outside the new set.
+- [x] Every state-machine row in 10.3 is covered by a test, including Esc: with an overlay open Esc closes only the overlay; with a pin Esc clears only the pin; with neither Esc exits Focus to Ambient and removes `rec.focus`; Esc in an input, during IME composition, or when `defaultPrevented` does nothing; a suggest form open together with a pin closes the form on the first Esc and clears the pin on the second; with Focus off Esc changes nothing.
+- [x] `pickNode` with `focus` omitted passes every existing test. The new cases pass for touch 28, pen 22 and mouse 18.
+- [x] Each of the three roles maps to a distinct marker geometry (unit test on the draw routine) and the aria-live region announces "Focus on: …" and "Focus off". Markers are static under `prefers-reduced-motion` (unit test on the animation flag). **(manual, still open)** grayscale screenshot review.
 - [ ] **(manual or browser runner)** At 375×667 the sticky drawer plus strip leaves card scrolling correct, with ≥44 px targets and no horizontal page scroll.
 
 ### 12.3 Test matrix
@@ -1574,7 +1578,7 @@ Each item is checkable by an automated test unless tagged **(manual)**.
 
 | # | Risk / open item | Mitigation / owner |
 |---|---|---|
-| R1 | **Goodreads and StoryGraph headers are unverified [U].** | Pre-flight 9.0. Boss supplies a sanitized export. No parser work before that. `detect()` depends only on a small required subset (9.6). |
+| R1 | **StoryGraph header is unverified [U]; Goodreads is verified [V] (9.0).** | Pre-flight 9.0. Boss supplies a sanitized export. No parser work before that. `detect()` depends only on a small required subset (9.6). |
 | R2 | **A merge cannot be undone in v1.** | Mandatory acknowledgement and an audit record that supports a future `unmerge`. A real `unmerge` is deferred. |
 | R3 | **Per-instance throttle counters.** | Accepted (as for Kindle). A multi-instance deployment gets a looser effective limit. |
 | R4 | **Dual-write window can create duplicate nodes from defaulted decisions.** | Accepted (no items exist yet). Defaults are listed, the gate requires zero defaulted decisions on the latest apply, and stray nodes are archived by the explicit apply (8.6). |
@@ -1599,7 +1603,7 @@ Each item is checkable by an automated test unless tagged **(manual)**.
 
 ## Completion Report
 
-**PR 0 (relational graph foundation): built on `feat/phase-recommendations-graph-pr0`, not pushed, not deployed.** PR 1 (reading list) and PR 2 (Graph Focus) are not started. The `recommendations.reading_list` flag does not exist; nothing new is in the public payload; Patch S is not included.
+**PR 0 (relational graph foundation): built on `feat/phase-recommendations-graph-pr0`, not pushed, not deployed.** The text in this paragraph describes PR 0 as built; PR 1 is reported in its own subsection below. Patch S is not included.
 
 ### What was built (PR 0)
 - **Schema:** 7 additive tables (`recommendation_nodes`, `_node_slug_aliases`, `_identifiers`, `_edges`, `_shortlist_groups`, `_shortlist_items`, `_published_graph`) plus `applied_at`/`import_plan`/`import_report` on datasets and `matched_anchor_ref` on suggestions. Migration `20261227100000_recommendation_graph_tables` is the 8.7 SQL, guarded and idempotent.
@@ -1634,9 +1638,77 @@ Each item is checkable by an automated test unless tagged **(manual)**.
 - Merge is irreversible in this version (by design).
 - The first real wave after cutover is the real test of the publish response path (R18).
 
+### PR 1 (logged-in reading list): built on `feat/phase-recommendations-graph-pr1`, stacked on PR 0, not pushed, not deployed
+
+**Status:** the code, tests and docs are complete locally. The flag `recommendations.reading_list` is unset (= `off`) by default, so a deploy changes nothing visible. No PR 2 code (Focus mode, `pickNode` extension) was added.
+
+**What was built**
+- **Schema:** `UserReadingItem` and `UserReadingProfile` with real FKs and the PRD CHECKs; migration `20261228120000_user_reading_items` is additive and guarded (idempotent).
+- **Backend** (`backend/src/recommendations/reading-list/`): `ReadingListGateGuard` (tri-state key, fail closed), `ReadingListService` (list with lazy 18-month sweep, summary, put/delete item, import with the D27 `source_key` trust rules in one transaction, profile, purge, post-publish housekeeping that re-matches by identifier then `match_key`, never fuzzy), `ReadingListNodeHook` (reader counts, repoint on merge in batches of 500 in the PRD 9.1 order, `afterPublish`), `ReadingListController` (`/recommendations/me/*`, `GET /recommendations/match-index` with ETag/304 and 503 `graph_not_ready`). Guards: `JwtAuthGuard → ReadingListGateGuard → UserThrottlerGuard`, with a module-local `ThrottlerModule`. Reading-list writers take the shared advisory lock; merge and publish take the exclusive one. `graph` now carries `features.reading_list`; `admin/flags` accepts `reading_list` (audited). `deleteAccount` is a transaction that also deletes reading rows. `verifyEmail` returns additive `approval_pending`. `configureBodyParsers` registers the scoped 1 MB JSON parser on the import path before the global 10 MB one.
+- **Frontend libs** (`frontend/lib/readingList/`): normalizer copy, RFC 4180 CSV reader (strict UTF-8 with Windows-1252 fallback), Goodreads adapter, matcher cascade, scoring (Taste Matches, Next Reads, provenance, caps), IndexedDB store for unmatched rows, remembered-404 memory, API client with chunked import and ETag match-index, export CSV; plus `safeReturnTo` and `returnPath`.
+- **Frontend UI:** reserved 44x44 slots from first paint when the flag is not `off`, `ReadControl` (one tap marks read and opens the rating popover), signed-out teaser popover (`on` only), For You tab with `ForYouPanel`, `ImportDrawer`, `FuzzyReview`; `/account` summary row (hidden on 404); `/account/reading-list` page (search, edit rating, remove, "No longer in the graph" group, virtualised above 200 rows, keep-unmatched toggle with privacy statement, client-side CSV export, delete-all); admin flag control in Graph health and reader counts in the Nodes tab; auth pages carry the return path (`from`, `aecms_return_to`).
+
+**Verification (Node 22)**
+- Backend `npm test` with `RL_TEST_DATABASE_URL` set to the throwaway container: 67 suites passed, 1 skipped (the PR 0 `graph.int.spec.ts`, which targets another port); 1103 tests passed, 8 skipped, 0 failed. DB integration suite `reading-list.int.spec.ts`: 32/32 passed.
+- Frontend `npm test`: 60 suites, 672 tests passed, 0 failed. `npm run lint` clean in the new code; `npm run build` passes in both packages.
+- `tsc --noEmit`: backend shows only the 2 pre-existing errors (`auth.service.spec.ts`, `access-model.spec.ts`); frontend has no errors outside `__tests__` (those lack jest types, pre-existing).
+- Throwaway DB: `prisma migrate deploy` applies all migrations; `prisma migrate diff --from-config-datasource --to-schema prisma/schema.prisma --exit-code` exits 0 ("No difference detected"); running the migration SQL twice is a no-op.
+
+**Deviations from design**
+- `configureBodyParsers` lives in `backend/src/body-parsers.ts`, not `main.ts`, so importing it in tests does not start the app.
+- FK and index names are Prisma's defaults (`user_reading_items_user_id_fkey`, `…_node_id_fkey`, `…_user_id_source_key_key`, `…_user_id_node_id_key`, `…_user_id_match_state_idx`, `…_node_id_idx`) so drift detection passes (R8 outcome); the PRD named some differently.
+- Import totals carry an extra `ratings_replaced`. `counts.matched` counts active books and `archived` is separate; `summary.total` is matched plus archived.
+- Match-index returns 503 `graph_not_ready` when the read-model tables are unpopulated.
+- The scoring example 1 prints TM(R1)=0.683; exact arithmetic is 0.68354, which rounds to 0.684 (the PRD figure is truncated). Tests assert 0.684; all other figures match to 3 decimals. Self-promotion is excluded from the edge tables but `indeg` follows the literal reading; Next Reads use the uncapped match set.
+- The node hook interface gained an optional `afterPublish` (re-match and sweep after a publish).
+- Reading-list writers take the shared advisory lock (`pg_advisory_xact_lock_shared`) so they serialise against merge and publish.
+- The normalizer series rule now also strips `Book N` suffixes. This changes `match_key` for such titles; safe because PR 0 is not deployed.
+- Read control UX: one tap marks read and opens a rating popover; tapping a read book reopens it, with "Not read" inside.
+- The StoryGraph adapter is deferred (no fixture).
+
+**Known limitations and open items**
+- The `/account` slug check against staging and production (9.0 item 3) was not run; it must be done before deploy.
+- The Goodreads sample had 3 rows, so performance on large exports is covered by synthetic tests only.
+- Manual browser walkthrough (Testing Guide below) was not performed in a real browser.
+
+### PR 2 (Graph Focus and picking): built on `feat/phase-recommendations-graph-pr2`, stacked on PR 1, not pushed, not deployed
+
+**Status:** the code, tests and docs are complete locally. **Frontend only**: nothing under `backend/`, no Prisma schema or migration, no database access. Focus exists only while the public flag `features.reading_list` is not `off` (same key as PR 1), so a deploy with the key unset changes nothing visible.
+
+**What was built**
+- **`pickNode`** (`frontend/lib/recommendationsGalaxy.ts`): optional `focus?: ArrayLike<number>` on `PickInput`. Resolution order is exactly 10.4: selected node's tight hit; nearest highlighted neighbour in the widened radius; **new** nearest emphasized `focus` node in the widened radius (touch 28 / pen 22 / mouse 18, exclusive bound, ranked by distance over radius, ties to larger `sz`, with or without a selection, only when no neighbour matched); then the tight rule across all nodes. With `focus` omitted the code path is untouched, so every earlier case passes.
+- **Sets** (`frontend/lib/readingList/focusSets.ts`): `buildFocusModel` turns the PR 1 scoring output into capped roles (12 / 20 / 40), per-pill primary-role counts, and `emphasizedRoles(model, pill)` per the D20 table; also pill fallback, pin survival, announcement text, and the guarded `localStorage` helpers for `rec.focus` and `rec.focusPill`.
+- **Canvas** (`GalaxyCanvas.tsx`): new props `focusEnabled`, `focusRoles`. Ambient: shape markers at reduced opacity, no dimming. Focus: emphasized nodes lit, all others at `depthFade * 0.22`, only vouching edges (a Taste Match to the read or next book it recommended) drawn between emphasized nodes, and a `Uint8Array` of emphasized nodes passed to `pickNode`. Three legend entries, shown only when the viewer has markers.
+- **Markers** (`frontend/lib/recommendationsMarkers.ts`): My Read = circle ring with a check, Taste Match = diamond ring, Next Read = square ring; ring radius `max(nodeRadius + 6, 9)`; static under `prefers-reduced-motion` (`markerPulse` is a constant 0); at most 72 per frame by construction of the caps.
+- **UI**: `FocusToggle` (button with `aria-pressed`, fixed-size reserved slot in the sticky header, teaser or "Import to start" prompt when ineligible) and `FocusPills` (radiogroup, roving tabindex, arrow/Home/End keys, shortened labels below 640 px, horizontal scroll, zero-count pills disabled). The strip is hidden while the drawer is collapsed.
+- **State and Esc** (`RecommendationsExplorer.tsx`): every row of the 10.3 state machine. **One** window `keydown` listener runs the ordered Esc handler (rule 0 editable/IME/handled guard, 1 topmost overlay, 2 clear pin, 3 exit Focus with "Focus off", 4 nothing). The suggest form, import drawer, teaser popover, rating popover and Focus prompt register in a small overlay stack (`frontend/lib/overlayStack.ts`, `useOverlay`) so the handler can close the topmost one.
+- **Live region**: "Focus on: 12 taste matches, 20 next reads" on toggle and pill change (pill-specific wording), "Focus off" on exit, plus the existing pin message.
+
+**Verification (Node 22)**
+- Frontend `npm test`: **63 suites, 753 tests passed, 0 failed** (PR 1 baseline 60 suites, 672 tests; PR 2 adds 3 suites and 81 tests). Of those, the Esc ordering and every state-machine row are in `__tests__/components/recommendations/focus.test.tsx`, the pick cases in `recommendationsGalaxy.test.ts`, the sets/caps/persistence in `focusSets.test.ts`, marker geometry and the animation flag in `recommendationsMarkers.test.ts`.
+- `npx tsc --noEmit`: no errors outside `__tests__` (those lack jest types, pre-existing).
+- `npm run build` and `eslint` on the changed files pass.
+- `git diff --stat feat/phase-recommendations-graph-pr1..HEAD` touches only `frontend/` and the docs (`CLAUDE.md`, this PRD, `docs/phases/PHASE_32_PLAN.md`).
+
+**Deviations from design**
+- **Overlay registry.** 10.3 rule 1 needs to know which overlays are open, but each popover owns its state and had its own `document` Esc listener. They now register in a shared stack and the explorer's single handler closes the topmost. The local Esc listeners in `TeaserPopover` and `ReadControl` were removed (the import drawer keeps its in-dialog `onKeyDown`, because it is also used on `/account/reading-list`, which has no explorer).
+- **Rule 0 and dialogs.** An editable target inside a `role="dialog"` does not block the handler. Without this the suggest form (whose fields are inputs) would no longer close on Esc, a regression from today's behaviour. Fields outside dialogs (the catalogue search) still own Esc.
+- **Overlay list.** There is no confirm dialog on the Recommendations page, and the "Is this the same book?" review is inline (For You panel, or inside the import drawer), not a separate drawer; the stack covers all the real overlays and any future one.
+- **Selected node.** The new focus widening skips the selected node itself, so a loose tap near the pinned node does not unpin it (the tight hit still does).
+- **Edges.** Drawn from the roles, not stored per pill: a Taste Match to the read or next book it recommends, when both ends are emphasized. For the Next Reads pill that includes every edge from the two top vouchers to the next reads, not only the edges for which they are among the top two. A pinned node's own lit edges still draw in Focus; background edges do not.
+- **Pinned node in Focus.** Emphasized nodes outside the pinned neighbourhood stay lit at 0.8 instead of dimming, so the next node stays easy to pick.
+- **Toggle when collapsed.** The toggle hides with the drawer ("Hide 3D Web"), like "Tall view"; the strip hides too.
+- **Preference vs eligibility.** `rec.focus` stays stored while the viewer is ineligible (signed out, or auth/overlay still loading) and applies again when eligible; only the toggle or Esc removes it.
+- **Pill strip layout.** The strip sits between the header and the canvas inside the sticky drawer. A persisted Focus appears after auth resolves, which grows the drawer; only the toggle slot is reserved (the PRD reserves only that).
+- **Catalogue sync** (optional in 10.6) was not done: the For You tab already lists the same people and books, with Pin buttons.
+
+**Known limitations and open items**
+- The manual checks below (375x667, touch, reduced motion, grayscale, keyboard in a real browser) were not performed; jsdom cannot measure layout.
+- No visual regression run; marker size and legend wrapping at 375 px are unverified on a device.
+
 ## Testing Guide
 
-> The acceptance criteria in 12.2 and the matrix in 12.3 remain the source of truth. Scenarios below cover PR 0 only; PR 1 and PR 2 scenarios are written when those PRs are built.
+> The acceptance criteria in 12.2 and the matrix in 12.3 remain the source of truth. Scenarios below cover PR 0, PR 1 and PR 2.
 
 **Prerequisites:** a staging instance with a published wave, `recommendations.graph_source` left at `dataset`, a Backstage login with `recommendations.publish`, and a Backstage login without it.
 
@@ -1652,6 +1724,48 @@ Each item is checkable by an automated test unless tagged **(manual)**.
 **C. Permission/access:** Guest, Member, and a Backstage user without `recommendations.publish` get 401/403 on every new route; a customer session is refused on the Backstage routes; the public payload contains no `uid`.
 
 **Automated:** `cd backend && npm test`; with a throwaway Postgres only, `RECS_TEST_DATABASE_URL=postgresql://postgres:throwaway@127.0.0.1:55432/recs_pr0 npx jest src/recommendations/graph.int.spec.ts --runInBand`.
+
+### PR 1 scenarios
+
+**Prerequisites:** PR 0 live with a published wave; `recommendations.graph_source = tables` (the reading list needs node uids); the flag starts unset.
+
+**A. Kill switch.** With the key unset or `off`: `/recommendations` looks exactly as before (no slots, no For You tab), `GET /recommendations/graph` shows `features.reading_list: "off"`, and `GET /recommendations/me/reading-list` and `/match-index` return 404 `reading_list_disabled`. The `/account` page shows no Reading list row.
+
+**B. Owner QA.** `PUT /recommendations/admin/flags {"reading_list":"owner"}` (or Graph health, "Owner only"). As Owner: slots appear on book cards, mark a book read, rate it, see For You. As any other member: no controls, and one 404 on first load (remembered for 10 minutes).
+
+**C. Import.** Turn the flag `on`. Sign in, open For You, Import, choose a Goodreads CSV. Check the summary counts, the fuzzy review step, and the privacy statement. Confirm that the browser network log shows no CSV upload and that only matched rows (node id, rating, source) are posted. Re-import and check that manually edited ratings are not replaced unless the box is ticked.
+
+**D. Unmatched rows.** With "keep unmatched" off, unmatched rows stay in IndexedDB (`aecms-reading-list`); log in as a different user and check that they are purged. Turn it on and check the rows now appear on the server (5,000 cap, swept after 18 months of inactivity).
+
+**E. Account page.** `/account/reading-list`: search, change a rating, remove a book, a book archived by a later wave appears under "No longer in the graph" and can still be re-rated or removed, Export my list downloads a CSV, Delete my reading list asks to confirm and empties the list and the device store.
+
+**F. Return path.** Signed out, tap the teaser, Register, verify the email, sign in: you land back on `/recommendations#for-you`. A hostile `?from=https://evil.test` is ignored. With the approval gate on, the verify page says the account awaits approval.
+
+**G. Permissions.** Signed out and Guest get 401/403 on `/me/*`; a user cannot read or delete another user's item by id (404); the 11th import in a minute returns 429; an import over 500 items returns 400; a body over 1 MB returns 413.
+
+**H. Admin.** Merge two nodes that both have readers: reader rows repoint to the survivor, with collisions resolved to a single row. The Nodes tab shows reader counts only (no per-user list).
+
+**Automated:** `cd backend && npm test`; with the throwaway Postgres only, `RL_TEST_DATABASE_URL=postgresql://postgres:throwaway@127.0.0.1:55433/recs_pr1 npx jest src/recommendations/reading-list/reading-list.int.spec.ts --runInBand`; `cd frontend && npm test`.
+
+### PR 2 scenarios
+
+**Prerequisites:** PR 1 live with `recommendations.reading_list = owner` or `on`; a signed-in member with at least two in-graph read books (some rated 4-5 stars) in a wave with reviewer edges; a second account with an empty list; a signed-out window.
+
+**A. Toggle and eligibility.** Signed out (`on`): "Focus" sits at the end of the drawer header buttons; click it for the sign-in popover. In `owner` mode a non-owner sees an empty reserved gap, no toggle. Signed in with an empty list: click gives "Import to start"; with a list that holds only archived books the copy says none are in the graph. With reads: the button is enabled, `aria-pressed` flips, `rec.focus` is `1` in localStorage; reload keeps it; sign out keeps the key but shows Ambient. With the key unset (`off`) there is no toggle and the page is unchanged.
+
+**B. Ambient and Focus.** Ambient: small ring markers on your reads (circle with check), taste matches (diamond) and next reads (square), nothing dims, signed-out sees none. Focus: those nodes are lit, everything else is dim, and only lines from a taste match to the read or next book it recommended are drawn. Legend shows the three shapes with text.
+
+**C. Pills.** All / Taste Matches / Next Reads / My Reads with counts; zero-count pills are disabled; arrow keys move and select, Tab leaves the group; the choice persists in `rec.focusPill`. A member with one read book and no matches can still use Focus (All and My Reads). Changing the pill clears a pin that falls outside the new set. A screen reader hears "Focus on: N taste matches, N next reads" and "Focus off".
+
+**D. Picking.** Desktop mouse: hover ring unchanged, click picks within 18 px. Phone (touch): in Focus, a tap within 28 px of a lit node pins it even with a dim star closer; a clean tap on a dim star still selects it; empty tap clears the pin and stays in Focus.
+
+**E. Esc.** With the suggest form open and a pin set: Esc closes the form, a second Esc clears the pin, a third leaves Focus. Esc in the catalogue search clears the search only. Esc while typing in an input or composing text does nothing else. Ambient Esc does nothing.
+
+**F. 375x667.** Sticky drawer plus pill strip stays within `--rec-scroll-offset`; revealed cards clear it; the strip scrolls sideways; buttons and pills are at least 44 px tall; no horizontal page scroll; legend wraps without covering the readout.
+
+**G. Reduced motion and grayscale.** With `prefers-reduced-motion` the markers do not pulse and the camera does not drift. In a grayscale screenshot the three roles are still distinguishable by shape, and Focus-dimmed nodes by brightness.
+
+**Automated:** `cd frontend && npm test` (focus, picking, sets, markers).
 
 ## Outstanding Issues
 

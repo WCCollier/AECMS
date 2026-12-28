@@ -48,9 +48,13 @@ function collapseInitials(tokens: string[]): string[] {
 
 const ARTICLES = new Set(['the', 'a', 'an']);
 
-/** Drops one trailing parenthetical that carries a series number, e.g. "(Ashfall, #3)". */
+/**
+ * Drops one trailing parenthetical that carries a series number, in the three shapes real exports use:
+ * "(Ashfall, #3)", "(After Moses #1)" and "(The Shadows of Time Book 1)". Other parentheticals such as
+ * "(A Novel)" or "(Illustrated Edition)" are subtitles and stay.
+ */
 function stripSeries(title: string): string {
-  return title.replace(/\s*\([^()]*#\s*\d+[^()]*\)\s*$/u, '');
+  return title.replace(/\s*\([^()]*(?:#\s*\d+|\bBook\s+\d+)[^()]*\)\s*$/iu, '');
 }
 
 export function normTitle(title: string): string {

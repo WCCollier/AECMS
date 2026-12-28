@@ -4,6 +4,7 @@ import React, { createContext, useContext, useState, useEffect, useCallback, Rea
 import { mutate } from 'swr';
 import api, { setAccessToken, getAccessToken, getErrorMessage, getSessionId, resetSessionId } from '@/lib/api';
 import type { User, AuthUser, LoginCredentials, RegisterData, AuthTokens } from '@/types';
+import { clearReadingListDevice, unmatchedStore } from '@/lib/readingList/localStore';
 
 interface AuthContextType {
   user: User | null;
@@ -64,6 +65,8 @@ export function AuthProvider({ children }: AuthProviderProps) {
         localStorage.setItem('refresh_token', refreshToken);
       }
       setUser(userData as unknown as User);
+      // D23: a login by a different user id purges every on-device reading-list record that is not theirs.
+      if (userData?.id) void unmatchedStore().purgeOtherUsers(String(userData.id)).catch(() => undefined);
 
       // Merge anonymous cart items into the user's account cart, then refresh
       if (sessionId) {
@@ -104,6 +107,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
       setAccessToken(null);
       if (typeof window !== 'undefined') {
         localStorage.removeItem('refresh_token');
+        clearReadingListDevice(); // unmatched reading-list rows and the remembered-404 memory (D23)
         // Generate a fresh anonymous session so the cart starts empty after logout
         resetSessionId();
       }

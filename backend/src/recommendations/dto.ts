@@ -93,4 +93,8 @@ export class FlagsDto {
   @IsOptional()
   @IsIn(['dataset', 'tables'])
   graph_source?: 'dataset' | 'tables';
+
+  @IsOptional()
+  @IsIn(['off', 'owner', 'on'])
+  reading_list?: 'off' | 'owner' | 'on';
 }

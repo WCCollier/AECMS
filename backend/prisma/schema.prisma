@@ -84,6 +84,8 @@ model User {
   orders                Order[]
   cart_items            CartItem[]
   kindle_devices        KindleDevice[]
+  reading_items         UserReadingItem[]
+  reading_profile       UserReadingProfile?
   digital_entitlements  DigitalEntitlement[]
   audit_logs            AuditLog[]
   media_uploads         Media[]       @relation("MediaUploader")
@@ -1188,6 +1190,7 @@ model RecommendationNode {
   edges_in        RecommendationEdge[]          @relation("EdgeTarget")
   shortlist_items RecommendationShortlistItem[]
   suggestions     RecommendationSuggestion[]
+  reading_items   UserReadingItem[]
 
   @@index([status, kind])
   @@index([match_key])
@@ -1338,4 +1341,46 @@ model SingAlongSongTag {
   @@id([song_id, tag_id])
   @@index([tag_id])
   @@map("sing_along_song_tags")
+}
+
+// ── Phase 32 PR 1: member reading list (PRD 17, 9.1) ────────────────────────
+model UserReadingItem {
+  id            String    @id @default(uuid())
+  user_id       String
+  node_id       String?
+  source_key    String    @db.VarChar(80)
+  status        String    @default("read") @db.VarChar(12)
+  rating        Int?
+  rating_source String?   @db.VarChar(8)
+  read_at       DateTime? @db.Date
+  source        String    @db.VarChar(16)
+  match_method  String?   @db.VarChar(20)
+  match_state   String    @default("matched") @db.VarChar(12)
+  title         String?   @db.VarChar(300)
+  author        String?   @db.VarChar(200)
+  identifiers   Json?
+  created_at    DateTime  @default(now())
+  updated_at    DateTime  @updatedAt
+
+  user User                @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  node RecommendationNode? @relation(fields: [node_id], references: [id], onDelete: Restrict)
+
+  @@unique([user_id, source_key])
+  @@unique([user_id, node_id])
+  @@index([user_id, match_state])
+  @@index([node_id])
+  @@map("user_reading_items")
+}
+
+model UserReadingProfile {
+  user_id            String    @id
+  keep_unmatched     Boolean   @default(false)
+  consented_at       DateTime?
+  last_import_at     DateTime?
+  last_import_source String?   @db.VarChar(16)
+  created_at         DateTime  @default(now())
+  updated_at         DateTime  @updatedAt
+  user               User      @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@map("user_reading_profiles")
 }
