@@ -32,28 +32,25 @@ export function SelfNodeControl({ node }: { node: RecNode }) {
     }
   };
 
+  // One link at a time: while a node is linked, every other Person card hides the toggle (unlink there, or on the account page).
+  if (linked && !isMe) return null;
+
   return (
     <span className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs" onClick={(e) => e.stopPropagation()}>
-      {isMe ? (
-        <>
-          <span className="text-text-muted" data-testid="self-linked">
-            Linked as you{linked.status !== 'active' ? ' (no longer in the graph)' : ''} ·
-          </span>
-          <button type="button" disabled={busy} onClick={() => void run(null)} className={BTN} aria-label={`Unlink ${node.name} from you`}>
-            Unlink
-          </button>
-        </>
-      ) : (
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => void run(node.uid as string)}
-          className={BTN}
-          aria-label={linked ? `This is me: switch my link from ${linked.name} to ${node.name}` : `This is me: link ${node.name} to you`}
-          title="Private to you: keeps this person out of your own Taste Matches and Next Reads"
-        >
-          This is me
-        </button>
+      <button
+        type="button"
+        disabled={busy}
+        aria-pressed={isMe}
+        onClick={() => void run(isMe ? null : (node.uid as string))}
+        className={`${BTN} ${isMe ? 'border-accent bg-accent/15 text-accent' : ''}`}
+        title="Private to you: keeps this person out of your own Taste Matches and Next Reads"
+      >
+        {isMe ? '✓ This is me' : 'This is me'}
+      </button>
+      {isMe && (
+        <span className="text-text-muted" data-testid="self-linked">
+          Linked as you{linked.status !== 'active' ? ' (no longer in the graph)' : ''}
+        </span>
       )}
       {error && <span role="alert" className="text-red-600">{error}</span>}
     </span>

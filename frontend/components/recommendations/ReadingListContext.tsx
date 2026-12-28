@@ -34,7 +34,7 @@ interface Ctx {
   setRating: (node: RecNode, rating: number | null) => Promise<void>;
   remove: (node: RecNode) => Promise<void>;
   reload: () => Promise<void>;
-  /** "This is me": link, switch (another node id) or unlink (null). Scoring and Focus update at once. */
+  /** "This is me": link (node id) or unlink (null). Scoring and Focus update at once. */
   linkSelf: (nodeId: string | null) => Promise<void>;
   /** Marks the offered self-node books as read (create-if-absent on the server), then refreshes the list. */
   markSelfRead: (nodeIds: string[]) => Promise<void>;

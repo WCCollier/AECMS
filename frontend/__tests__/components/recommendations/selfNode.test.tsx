@@ -61,8 +61,9 @@ it('"This is me" links the node, shows the linked state and the prompt, without 
   const prompt = await screen.findByRole('region', { name: 'Your graphed reviews' });
   expect(prompt).toHaveTextContent('You have 2 graphed reviews under Reviewer A');
   expect(within(prompt).getByText(/Sword Book/)).toBeInTheDocument();
-  // the other reviewer now offers a clean switch
-  expect(within(card('Reviewer B')).getByRole('button', { name: /switch my link from Reviewer A to Reviewer B/ })).toBeInTheDocument();
+  expect(within(card('Reviewer A')).getByRole('button', { name: /This is me/ })).toHaveAttribute('aria-pressed', 'true');
+  // one link at a time: the other reviewer no longer offers the toggle
+  expect(within(card('Reviewer B')).queryByRole('button', { name: /This is me/ })).toBeNull();
 });
 
 it('"Mark all as read" sends the offered ids then refreshes the list; the prompt goes away', async () => {
@@ -82,17 +83,33 @@ it('"Not now" dismisses the offered ids and hides the prompt', async () => {
   await waitFor(() => expect(screen.queryByRole('region', { name: 'Your graphed reviews' })).toBeNull());
 });
 
-it('Unlink sends null and the card returns to "This is me"', async () => {
-  await open({ self_node: self('uid-rev', 'Reviewer A', 'rev') });
-  put.mockResolvedValue({ data: { self_node: null, unmarked_self_books: [] } });
-  fireEvent.click(within(card('Reviewer A')).getByRole('button', { name: /Unlink/ }));
-  await waitFor(() => expect(put).toHaveBeenCalledWith('/recommendations/me/reading-list/self-node', { node_id: null }));
-  expect(await within(card('Reviewer A')).findByRole('button', { name: /This is me/ })).toBeInTheDocument();
+it('the toggle is off (aria-pressed false) on every Person card when nothing is linked, and never on book cards', async () => {
+  await open();
+  for (const n of ['Reviewer A', 'Reviewer B']) {
+    expect(within(card(n)).getByRole('button', { name: /This is me/ })).toHaveAttribute('aria-pressed', 'false');
+  }
+  fireEvent.click(screen.getByRole('tab', { name: /Books/ }));
+  expect(screen.queryByRole('button', { name: /This is me/ })).toBeNull();
 });
 
-it('a linked node that left the graph shows gracefully, with Unlink, and no prompt', async () => {
+it('toggling the on-state off unlinks (null) and the toggle reappears on every Person card without a reload', async () => {
+  await open({ self_node: self('uid-rev', 'Reviewer A', 'rev') });
+  expect(within(card('Reviewer B')).queryByRole('button', { name: /This is me/ })).toBeNull();
+  put.mockResolvedValue({ data: { self_node: null, unmarked_self_books: [] } });
+  fireEvent.click(within(card('Reviewer A')).getByRole('button', { name: /This is me/, pressed: true }));
+  await waitFor(() => expect(put).toHaveBeenCalledWith('/recommendations/me/reading-list/self-node', { node_id: null }));
+  expect(await within(card('Reviewer A')).findByRole('button', { name: /This is me/, pressed: false })).toBeInTheDocument();
+  expect(within(card('Reviewer B')).getByRole('button', { name: /This is me/, pressed: false })).toBeInTheDocument();
+});
+
+it('a link to a node absent from the payload hides the toggle on all rendered cards', async () => {
+  await open({ self_node: { ...self('uid-gone', 'Gone Person', 'gone'), status: 'archived' } });
+  expect(screen.queryByRole('button', { name: /This is me/ })).toBeNull();
+});
+
+it('a linked node that left the graph shows gracefully, still untoggleable, and no prompt', async () => {
   await open({ self_node: { ...self('uid-rev', 'Reviewer A', 'rev'), status: 'archived' } });
   expect(within(card('Reviewer A')).getByTestId('self-linked')).toHaveTextContent('no longer in the graph');
-  expect(within(card('Reviewer A')).getByRole('button', { name: /Unlink/ })).toBeInTheDocument();
+  expect(within(card('Reviewer A')).getByRole('button', { name: /This is me/, pressed: true })).toBeInTheDocument();
   expect(screen.queryByRole('region', { name: 'Your graphed reviews' })).toBeNull();
 });
