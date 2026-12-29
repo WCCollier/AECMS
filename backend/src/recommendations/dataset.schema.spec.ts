@@ -1,4 +1,4 @@
-import { analyzeReachability, computeStats, diffDatasets, parseDataset } from './dataset.schema';
+import { MAX_DATASET_BYTES, MAX_DATASET_EDGES, MAX_DATASET_NODES, analyzeReachability, computeStats, diffDatasets, parseDataset } from './dataset.schema';
 import { validDataset } from './fixtures';
 
 const errorsFor = (mut: (d: any) => void) => {
@@ -63,19 +63,67 @@ describe('dataset schema', () => {
     expect(errorsFor((d) => (d.nodes[0].name = ''))).toContain('name');
   });
 
-  it('caps node count and payload size', () => {
-    const many = validDataset();
-    many.nodes = Array.from({ length: 2001 }, (_, i) => ({ id: `n${i}`, type: 'book', name: 'x', indie_status: 'indie', hop: 1 }));
-    many.seeds = [];
-    many.edges = [];
-    many.shortlist = [];
-    expect(parseDataset(many).ok).toBe(false);
-    const big = validDataset();
-    big.nodes[0].tone = 'x'.repeat(1000);
-    big.padding = 'y'.repeat(2 * 1024 * 1024);
-    const r = parseDataset(big);
-    expect(r.ok).toBe(false);
-    if (!r.ok) expect(r.errors[0]).toContain('2 MB');
+  describe('size caps', () => {
+    const MiB5 = 5 * 1024 * 1024;
+    const nodeRow = (i: number) => ({ id: `n${i}`, type: 'book', name: 'x', indie_status: 'indie', hop: 1 });
+    const withCounts = (nodes: number, edges: number) => {
+      const d: any = validDataset();
+      d.nodes = Array.from({ length: nodes }, (_, i) => nodeRow(i));
+      d.edges = Array.from({ length: edges }, (_, i) => ({
+        id: `e${i}`, from: `n${i % nodes}`, to: `n${(i + 1) % nodes}`, relation: 'recommends', edge_type: 'explicit-recommendation',
+        source_url: 'https://example.com/x', date_found: '2026-01-01',
+      }));
+      d.seeds = [];
+      d.shortlist = [];
+      return d;
+    };
+    /** A dataset whose compact JSON is exactly `bytes` long, padded through an unknown top-level key (zod strips it). */
+    const sizedTo = (bytes: number) => {
+      const d: any = validDataset();
+      d.padding = '';
+      d.padding = 'y'.repeat(bytes - Buffer.byteLength(JSON.stringify(d)));
+      expect(Buffer.byteLength(JSON.stringify(d))).toBe(bytes);
+      return d;
+    };
+
+    it('exports the caps', () => {
+      expect(MAX_DATASET_NODES).toBe(4000);
+      expect(MAX_DATASET_EDGES).toBe(10000);
+      expect(MAX_DATASET_BYTES).toBe(MiB5);
+    });
+
+    it('accepts exactly 4000 nodes and rejects 4001', () => {
+      expect(parseDataset(withCounts(4000, 0)).ok).toBe(true);
+      const r = parseDataset(withCounts(4001, 0));
+      expect(r.ok).toBe(false);
+      if (!r.ok) expect(r.errors.join()).toContain('nodes');
+    });
+
+    it('accepts exactly 10000 edges and rejects 10001', () => {
+      expect(parseDataset(withCounts(50, 10000)).ok).toBe(true);
+      const r = parseDataset(withCounts(50, 10001));
+      expect(r.ok).toBe(false);
+      if (!r.ok) expect(r.errors.join()).toContain('edges');
+    });
+
+    it('accepts a payload of exactly 5 MiB (object and string) and rejects one byte more', () => {
+      const atLimit = sizedTo(MiB5);
+      expect(parseDataset(atLimit).ok).toBe(true);
+      expect(parseDataset(JSON.stringify(atLimit)).ok).toBe(true);
+      const over = sizedTo(MiB5 + 1);
+      for (const input of [over, JSON.stringify(over)]) {
+        const r = parseDataset(input);
+        expect(r.ok).toBe(false);
+        if (!r.ok) expect(r.errors[0]).toBe('Dataset is larger than 5 MB');
+      }
+    });
+
+    it('accepts 3 MiB (over the old 2 MiB cap) and rejects 6 MiB with the 5 MB message', () => {
+      expect(parseDataset(sizedTo(3 * 1024 * 1024)).ok).toBe(true);
+      const r = parseDataset(sizedTo(6 * 1024 * 1024));
+      expect(r.ok).toBe(false);
+      if (!r.ok) expect(r.errors[0]).toContain('5 MB');
+    });
   });
 
   it('computes stats and diffs', () => {

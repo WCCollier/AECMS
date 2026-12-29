@@ -1,7 +1,11 @@
 import { z } from 'zod';
 
 /** Largest accepted dataset, measured on its JSON text. */
-export const MAX_DATASET_BYTES = 2 * 1024 * 1024;
+/** Dataset caps. Raised from 2000 nodes / 5000 edges / 2 MiB; the reading-list scoring and the UI stay linear in these. */
+export const MAX_DATASET_NODES = 4000;
+export const MAX_DATASET_EDGES = 10000;
+export const MAX_DATASET_BYTES = 5 * 1024 * 1024;
+const DATASET_TOO_LARGE = `Dataset is larger than ${MAX_DATASET_BYTES / (1024 * 1024)} MB`;
 
 const HTML_TAG = /<\/?[a-z!][^>]*>/i;
 
@@ -106,8 +110,8 @@ export const DatasetSchema = z
     generated_at: z.iso.datetime({ offset: true }),
     wave: z.number().int().min(1),
     seeds: z.array(z.string()),
-    nodes: z.array(NodeSchema).max(2000),
-    edges: z.array(EdgeSchema).max(5000),
+    nodes: z.array(NodeSchema).max(MAX_DATASET_NODES),
+    edges: z.array(EdgeSchema).max(MAX_DATASET_EDGES),
     shortlist: z.array(ShortlistSchema).default([]),
   })
   .superRefine((d, ctx) => {
@@ -150,7 +154,7 @@ export type ParseResult = { ok: true; data: Dataset } | { ok: false; errors: str
 export function parseDataset(input: unknown): ParseResult {
   let raw = input;
   if (typeof input === 'string') {
-    if (Buffer.byteLength(input) > MAX_DATASET_BYTES) return { ok: false, errors: ['Dataset is larger than 2 MB'] };
+    if (Buffer.byteLength(input) > MAX_DATASET_BYTES) return { ok: false, errors: [DATASET_TOO_LARGE] };
     try {
       raw = JSON.parse(input);
     } catch {
@@ -163,7 +167,7 @@ export function parseDataset(input: unknown): ParseResult {
     } catch {
       return { ok: false, errors: ['Dataset is not valid JSON'] };
     }
-    if (size > MAX_DATASET_BYTES) return { ok: false, errors: ['Dataset is larger than 2 MB'] };
+    if (size > MAX_DATASET_BYTES) return { ok: false, errors: [DATASET_TOO_LARGE] };
   }
   const res = DatasetSchema.safeParse(raw);
   if (res.success) return { ok: true, data: res.data };

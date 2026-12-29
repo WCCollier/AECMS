@@ -27,9 +27,9 @@ A public `/recommendations` page showing who recommends whom in indie SF/F: an i
 ### Data format (dataset schema_version 1)
 Validated by `backend/src/recommendations/dataset.schema.ts` (zod). Shared by the admin upload and the MCP tool.
 
-- `nodes` (max 2000): `id` (`[a-z0-9-]+`, unique), `type` reviewer|author|book, `name`, `indie_status` (indie | small-press | trad-exception | unknown; `trad-excluded` is rejected), `hop`, optional `url` (https), `public_note` (≤300), etc.
-- `edges` (max 5000): `from`/`to` must be nodes; `relation` × `edge_type`; `co-publishes` requires `authorship`; `source_url` required https; `archive_url` optional https; `source_status` live | archived | dead-no-archive | unverified.
-- `seeds`, `shortlist` reference existing nodes. Plain text only: HTML-looking text is rejected. Payload ≤ 2 MB. The same wave number may be uploaded again.
+- `nodes` (max 4000): `id` (`[a-z0-9-]+`, unique), `type` reviewer|author|book, `name`, `indie_status` (indie | small-press | trad-exception | unknown; `trad-excluded` is rejected), `hop`, optional `url` (https), `public_note` (≤300), etc.
+- `edges` (max 10000): `from`/`to` must be nodes; `relation` × `edge_type`; `co-publishes` requires `authorship`; `source_url` required https; `archive_url` optional https; `source_status` live | archived | dead-no-archive | unverified.
+- `seeds`, `shortlist` reference existing nodes. Plain text only: HTML-looking text is rejected. Payload ≤ 5 MB. The same wave number may be uploaded again.
 
 ### Storage
 `recommendation_datasets` (status `draft` → `published` → `archived`; exactly one published) and `recommendation_suggestions` (`new | reviewed | applied | dismissed`, `ip_hash` only). Migration `20261225130000_add_recommendations` is additive (`CREATE ... IF NOT EXISTS`).
