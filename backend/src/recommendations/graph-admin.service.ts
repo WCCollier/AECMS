@@ -80,6 +80,11 @@ export class GraphAdminService {
     return this.prisma.recommendationDataset.findFirst({ where: { status: 'published' }, orderBy: { published_at: 'desc' } });
   }
 
+  /** The published row's metadata only: callers that never read the payload must not pay for loading it. */
+  private publishedMeta() {
+    return this.prisma.recommendationDataset.findFirst({ where: { status: 'published' }, orderBy: { published_at: 'desc' }, select: { id: true, wave: true, label: true, published_at: true } });
+  }
+
   private async dataset(id: string) {
     const row = await this.prisma.recommendationDataset.findUnique({ where: { id } });
     if (!row) throw new NotFoundException('Dataset not found');
@@ -402,7 +407,7 @@ export class GraphAdminService {
 
   /** Live revision, what is published, counts, the graph source and every open draft (so twins are visible). */
   async getStatus() {
-    const [gstate, d, source] = await Promise.all([readGraphState(this.prisma), this.published(), this.engine.getGraphSource()]);
+    const [gstate, d, source] = await Promise.all([readGraphState(this.prisma), this.publishedMeta(), this.engine.getGraphSource()]);
     const count = (where: Record<string, unknown>) => this.prisma.recommendationNode.count({ where });
     const [active, archived, merged, edgesActive, seeds, drafts, superseded] = await Promise.all([
       count({ status: 'active' }),
@@ -410,7 +415,12 @@ export class GraphAdminService {
       count({ status: 'merged' }),
       this.prisma.recommendationEdge.count({ where: { status: 'active' } }),
       count({ status: 'active', is_seed: true }),
-      this.prisma.recommendationDataset.findMany({ where: { status: 'draft' }, orderBy: { created_at: 'desc' }, take: 50 }),
+      this.prisma.recommendationDataset.findMany({
+        where: { status: 'draft' },
+        orderBy: { created_at: 'desc' },
+        take: 50,
+        select: { id: true, label: true, wave: true, created_at: true, base_revision: true, content_hash: true, summary: true, supersedes_id: true, import_plan: true, restores_dataset_id: true, restores_revision: true },
+      }),
       this.prisma.recommendationDataset.count({ where: { status: 'superseded' } }),
     ]);
     return {

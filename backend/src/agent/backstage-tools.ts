@@ -16,6 +16,7 @@ import { contentToText } from './content-text';
 import { markdownToTiptapJson } from './markdown-to-tiptap';
 import { MCP_INSTRUCTIONS, runTool } from './mcp-runtime';
 import { RecommendationsService } from '../recommendations/recommendations.service';
+import { MAX_DATASET_BYTES } from '../recommendations/dataset.schema';
 import { GraphAdminService } from '../recommendations/graph-admin.service';
 import { SingAlongService } from '../sing-along/sing-along.service';
 import { lyricsTracksSchema, slugSchema, timingDataSchema } from '../sing-along/song.schema';
@@ -292,7 +293,7 @@ export function buildBackstageServer(principal: AgentPrincipal, d: BackstageTool
         description:
           'Validates a recommendations graph dataset (schema_version 1: nodes, edges, shortlist) and stores it as a draft. The owner reviews and publishes it. Nodes may optionally carry uid, identifiers [{kind, value}], aliases, previous_ids and merges (dataset-only fields, never public). Workflow: call get_recommendation_graph_status (and export_recommendation_graph) first, then submit with base_revision = the graph_revision you built on, and supersedes_draft_id = your earlier open draft if this replaces it (that draft is retired, never deleted, and its decisions carry over unconfirmed). An identical resubmission returns the existing draft (deduplicated: true). `wave` is only a label: the server assigns the real wave at publish. Returns the draft id, label, deduplicated, base_status (current | stale_soft | stale_hard | unknown), stats, a diff against the live dataset, and apply_plan {summary, blocking}.',
         inputSchema: {
-          dataset: z.union([z.string().max(2 * 1024 * 1024), z.record(z.string(), z.unknown())]).describe('The dataset as a JSON object or JSON string'),
+          dataset: z.union([z.string().max(MAX_DATASET_BYTES), z.record(z.string(), z.unknown())]).describe('The dataset as a JSON object or JSON string'),
           label: z.string().max(120).optional().describe('Descriptive label for the owner (defaults to "wave N")'),
           summary: z.string().max(2000).optional().describe('Short changelog for the owner'),
           base_revision: z.number().int().min(0).optional().describe('graph_revision from get_recommendation_graph_status / export_recommendation_graph that this snapshot was built from'),
