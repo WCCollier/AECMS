@@ -97,6 +97,14 @@ export function validateDraftMeta(m: DraftMeta): {
 export const RATE_LIMIT_MAX = 5;
 export const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
 
+/** Every recommendation_datasets column except `payload` (the list endpoint only needs the payload of drafts and the published row). */
+const DATASET_LIST_SELECT = {
+  id: true, wave: true, generated_at: true, status: true, stats: true, created_by: true, published_by: true, published_at: true,
+  applied_at: true, import_plan: true, import_report: true, label: true, content_hash: true, base_revision: true, base_dataset_id: true,
+  supersedes_id: true, published_revision: true, summary: true, client_run_id: true, restores_dataset_id: true, restores_revision: true,
+  created_at: true, updated_at: true,
+} as const;
+
 const HTML_TAG = /<\/?[a-z!][^>]*>/i;
 const ci = (v: string | null | undefined) => (v ?? '').trim().toLowerCase();
 
@@ -274,7 +282,7 @@ export class RecommendationsService {
     }
     const base_status = baseStatusOf(m.base_revision, gstate);
 
-    const supersedeTarget = m.supersedes_draft_id ? await this.prisma.recommendationDataset.findUnique({ where: { id: m.supersedes_draft_id } }) : null;
+    const supersedeTarget = m.supersedes_draft_id ? await this.prisma.recommendationDataset.findUnique({ where: { id: m.supersedes_draft_id }, select: { id: true, status: true } }) : null;
     if (m.supersedes_draft_id) {
       if (!supersedeTarget) throw apiError(404, 'supersede_target_not_found', 'The draft named in supersedes_draft_id does not exist');
       if (supersedeTarget.status !== 'draft') {
@@ -545,11 +553,22 @@ export class RecommendationsService {
   }
 
   async listDatasets() {
-    const rows = await this.prisma.recommendationDataset.findMany({
+    // Metadata only: payloads are the bulk of each row, and only open drafts (plus the published row, to diff them) use one.
+    const metaRows = await this.prisma.recommendationDataset.findMany({
       orderBy: { created_at: 'desc' },
       take: 100,
+      select: DATASET_LIST_SELECT,
     });
-    const published = rows.find((r) => r.status === 'published') ?? null;
+    const publishedMeta = metaRows.find((r) => r.status === 'published') ?? null;
+    const draftIds = metaRows.filter((r) => r.status === 'draft').map((r) => r.id);
+    const payloads = new Map<string, unknown>();
+    if (draftIds.length) {
+      const ids = publishedMeta ? [...draftIds, publishedMeta.id] : draftIds;
+      for (const p of await this.prisma.recommendationDataset.findMany({ where: { id: { in: ids } }, select: { id: true, payload: true } })) payloads.set(p.id, p.payload);
+    }
+    const withPayload = (r: (typeof metaRows)[number]) => ({ ...r, payload: payloads.get(r.id) });
+    const rows = metaRows.map(withPayload);
+    const published = publishedMeta ? withPayload(publishedMeta) : null;
     let state: Awaited<ReturnType<typeof loadState>> | null = null;
     if (this.engine && rows.some((r) => r.status === 'draft')) {
       try {
@@ -777,7 +796,7 @@ export class RecommendationsService {
   }
 
   async deleteDraft(id: string, userId?: string) {
-    const row = await this.prisma.recommendationDataset.findUnique({ where: { id } });
+    const row = await this.prisma.recommendationDataset.findUnique({ where: { id }, select: { id: true, status: true, wave: true } });
     if (!row) throw new NotFoundException('Dataset not found');
     if (row.status !== 'draft') throw new BadRequestException('Only drafts can be deleted');
     await this.prisma.recommendationDataset.delete({ where: { id } });
