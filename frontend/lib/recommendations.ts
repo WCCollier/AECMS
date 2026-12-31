@@ -84,17 +84,29 @@ export type CalloutSettings = Record<keyof typeof CALLOUT_DEFAULTS, string>;
 
 const BACKEND = process.env.BACKEND_URL ?? 'http://localhost:4000';
 
-async function getJson<T>(path: string): Promise<T | null> {
+/**
+ * Small public JSON read through the Next.js Data Cache (5 minutes).
+ *
+ * Never use this for a payload that can approach 1.5 MB: the Data Cache stores the body base64-encoded and
+ * silently refuses any entry over 2 MiB, and the entry it already holds for that URL is then served stale forever.
+ */
+async function getJson<T>(path: string, init: RequestInit & { next?: { revalidate?: number } } = { next: { revalidate: 300 } }): Promise<T | null> {
   try {
-    const res = await fetch(`${BACKEND}${path}`, { next: { revalidate: 300 } });
+    const res = await fetch(`${BACKEND}${path}`, init);
     return res.ok ? ((await res.json()) as T) : null;
   } catch {
     return null;
   }
 }
 
+/**
+ * The published graph is intentionally NOT put in the Next.js Data Cache. It grows with every wave (about 1.8 MB at
+ * 2,200 nodes; the backend allows up to 5 MiB), and Next refuses to cache an entry over 2 MiB after base64 encoding
+ * (about 1.5 MB of JSON) without any log in production, while leaving the previous, smaller entry in place to be
+ * served stale indefinitely. The backend already caches this endpoint (60 s in memory, plus Cache-Control).
+ */
 export async function getRecommendationsGraph(): Promise<RecGraphResponse> {
-  return (await getJson<RecGraphResponse>('/recommendations/graph')) ?? { published: false, dataset: null };
+  return (await getJson<RecGraphResponse>('/recommendations/graph', { cache: 'no-store' })) ?? { published: false, dataset: null };
 }
 
 export async function getCalloutSettings(): Promise<CalloutSettings> {
